@@ -5,6 +5,11 @@ import {
 } from '../../domain/recommendation/SelfLearningDiscoveryEngine';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
 import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { MPE_CURRENT_ENGINE_VERSION, MusicalPerceptionEngine } from '../../domain/mpe/MusicalPerceptionEngine';
+import { extractPerceptionSummary } from '../../domain/mpe/ForYouMpeBridge';
+import { SupabaseMpeRepository } from '../../domain/mpe/SupabaseMpeRepository';
+import { isSupabaseLive } from '../../config/supabase';
+import { buildDeterministicTrackId, buildNormalizedMatchKey } from '../../domain/identity/trackIdentity';
 
 const router = Router();
 
@@ -97,7 +102,14 @@ router.post('/daily-drop', requireAuthInProduction, async (req: Request, res: Re
       spotifyAccessToken: rawSpotifyToken.length >= 20 ? rawSpotifyToken : undefined,
       yesterdayOutcomes: Array.isArray(body.yesterdayOutcomes) ? body.yesterdayOutcomes : [],
       playedFeedback: toStringArray(body.playedFeedback, 50),
-      dismissedFeedback: toStringArray(body.dismissedFeedback, 50)
+      dismissedFeedback: toStringArray(body.dismissedFeedback, 50),
+      enableMpe: typeof body.enableMpe === 'boolean' ? body.enableMpe : true,
+      applyMpeExperimentalRerank: typeof body.applyMpeExperimentalRerank === 'boolean'
+        ? body.applyMpeExperimentalRerank
+        : process.env.MPE_FOR_YOU_RERANK === 'true',
+      scheduleMpeBackground: typeof body.scheduleMpeBackground === 'boolean'
+        ? body.scheduleMpeBackground
+        : isSupabaseLive()
     });
 
     let updatedEntitlement = entitlement;
@@ -199,6 +211,156 @@ router.get('/insights', requireAuthInProduction, async (req: Request, res: Respo
       status: 'error',
       message: (error as Error).message
     });
+  }
+});
+
+/**
+ * GET /api/v1/discovery/mpe/status
+ * Reports MPE v1 storage metrics, engine version, and MERT capability state for For You.
+ */
+router.get('/mpe/status', requireAuthInProduction, async (_req: Request, res: Response) => {
+  const engine = MusicalPerceptionEngine.getInstance();
+  const supabaseStats = await SupabaseMpeRepository.getStatusStats();
+  res.json({
+    status: 'ok',
+    engineVersion: MPE_CURRENT_ENGINE_VERSION,
+    contractVersion: 'tunemind.ttmr/v0.1',
+    learnedEmbeddingsDefaultState: 'deferred_not_provisioned',
+    localWorkerAvailable: engine.hasLocalPythonWorker(),
+    rerankEnabledByDefault: process.env.MPE_FOR_YOU_RERANK === 'true',
+    storage: engine.getStorageMetrics(),
+    supabase: supabaseStats
+  });
+});
+
+/**
+ * GET /api/v1/discovery/mpe/ttmr?title=...&artist=...&trackKey=...
+ * Returns the cached TTMR v0.1 representation for a For You candidate recording if available.
+ */
+router.get('/mpe/ttmr', requireAuthInProduction, async (req: Request, res: Response) => {
+  const trackKey = typeof req.query.trackKey === 'string' ? req.query.trackKey : undefined;
+  const title = typeof req.query.title === 'string' ? req.query.title : undefined;
+  const artist = typeof req.query.artist === 'string' ? req.query.artist : undefined;
+  const trackId = typeof req.query.trackId === 'string' ? req.query.trackId : '';
+
+  if (!trackKey && !title) {
+    res.status(400).json({ status: 'error', message: 'trackKey or title is required' });
+    return;
+  }
+
+  const engine = MusicalPerceptionEngine.getInstance();
+  const doc = engine.getCachedRepresentation({
+    canonicalTrackKey: trackKey,
+    trackId: trackId || trackKey || buildDeterministicTrackId(title, artist, 'disc'),
+    title,
+    artist
+  });
+  if (doc) {
+    res.json({
+      status: 'ok',
+      source: 'local_store',
+      summary: extractPerceptionSummary(doc),
+      ttmr: doc
+    });
+    return;
+  }
+
+  const resolvedKey = (trackKey || buildNormalizedMatchKey(title, artist)).trim().toLowerCase();
+  const remote = resolvedKey ? await SupabaseMpeRepository.fetchStoredRecordByKey(resolvedKey) : null;
+  if (!remote) {
+    res.status(404).json({ status: 'not_found', message: 'No cached TTMR v0.1 analysis for this recording' });
+    return;
+  }
+  res.json({
+    status: 'ok',
+    source: 'supabase',
+    summary: remote.summary,
+    ttmr: remote.ttmrGlobal
+  });
+});
+
+/**
+ * POST /api/v1/discovery/mpe/analyze
+ * Runs or returns cached MPE v1 perception for an authorized For You candidate recording.
+ */
+router.post('/mpe/analyze', requireAuthInProduction, async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const artist = typeof body.artist === 'string' ? body.artist.trim() : '';
+    const trackId =
+      typeof body.trackId === 'string' && body.trackId.trim()
+        ? body.trackId.trim()
+        : buildDeterministicTrackId(title, artist, 'disc');
+
+    if (!title && !body.canonicalTrackKey) {
+      res.status(400).json({ status: 'error', message: 'title or canonicalTrackKey is required' });
+      return;
+    }
+
+    const engine = MusicalPerceptionEngine.getInstance();
+    const resolvedKey =
+      typeof body.canonicalTrackKey === 'string' && body.canonicalTrackKey.trim()
+        ? body.canonicalTrackKey.trim().toLowerCase()
+        : buildNormalizedMatchKey(title, artist);
+
+    if (!body.forceReanalyze && !engine.hasLocalPythonWorker() && isSupabaseLive()) {
+      const remote = resolvedKey ? await SupabaseMpeRepository.fetchStoredRecordByKey(resolvedKey) : null;
+      if (remote) {
+        res.json({
+          status: 'ok',
+          cacheHit: true,
+          source: 'supabase',
+          summary: remote.summary,
+          ttmr: remote.ttmrGlobal
+        });
+        return;
+      }
+      const queued = await SupabaseMpeRepository.enqueueTracksForAnalysis([
+        {
+          canonicalTrackKey: resolvedKey,
+          trackId,
+          spotifyUri: typeof body.spotifyUri === 'string' ? body.spotifyUri : null,
+          title: title || resolvedKey,
+          artist: artist || 'Unknown Artist',
+          audiusStreamUrl: typeof body.audiusStreamUrl === 'string' ? body.audiusStreamUrl : null,
+          previewUrl: typeof body.previewUrl === 'string' ? body.previewUrl : null,
+          priority: 10
+        }
+      ]);
+      res.status(202).json({
+        status: queued > 0 ? 'queued' : 'audio_unavailable',
+        message:
+          queued > 0
+            ? 'Queued for external MPE worker processing into Supabase.'
+            : 'No authorized audio URL provided or already queued.'
+      });
+      return;
+    }
+
+    const outcome = await engine.analyzeTrack({
+      canonicalTrackKey: typeof body.canonicalTrackKey === 'string' ? body.canonicalTrackKey : undefined,
+      trackId,
+      spotifyUri: typeof body.spotifyUri === 'string' ? body.spotifyUri : null,
+      title: title || null,
+      artist: artist || null,
+      audiusStreamUrl: typeof body.audiusStreamUrl === 'string' ? body.audiusStreamUrl : null,
+      previewUrl: typeof body.previewUrl === 'string' ? body.previewUrl : null,
+      authorizedUrl: typeof body.authorizedUrl === 'string' ? body.authorizedUrl : null,
+      authorizationBasis: typeof body.authorizationBasis === 'string' ? body.authorizationBasis : undefined,
+      forceReanalyze: Boolean(body.forceReanalyze)
+    });
+
+    res.json({
+      status: 'ok',
+      cacheHit: outcome.cacheHit,
+      validationErrors: outcome.validationErrors,
+      summary: extractPerceptionSummary(outcome.ttmr),
+      ttmr: outcome.ttmr
+    });
+  } catch (error) {
+    console.error('[discovery.ts] MPE analyze error:', error);
+    res.status(500).json({ status: 'error', message: (error as Error).message });
   }
 });
 

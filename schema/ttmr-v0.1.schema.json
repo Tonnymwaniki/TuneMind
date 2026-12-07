@@ -1,0 +1,418 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://tunemind.app/schema/ttmr-v0.1.schema.json",
+  "title": "TuneMind Temporal Musical Representation (TTMR v0.1)",
+  "description": "Typed, time-aligned musical perception contract for TuneMind MPE v1. Separates recording-intrinsic musical characteristics from listener behavior.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "analysisId",
+    "revision",
+    "createdAtIso",
+    "recordingIdentity",
+    "provenance",
+    "audioFormat",
+    "analysisStatus",
+    "extractorVersions",
+    "quality",
+    "globalFeatures",
+    "temporalMeasurements",
+    "musicalEvents",
+    "structuralSections",
+    "learnedEmbeddings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "tunemind.ttmr/v0.1"
+    },
+    "analysisId": { "type": "string", "minLength": 1 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "supersedesAnalysisId": { "type": ["string", "null"] },
+    "createdAtIso": { "type": "string", "format": "date-time" },
+    "processingDurationMs": { "type": ["number", "null"], "minimum": 0 },
+    "recordingIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canonicalTrackKey", "trackId"],
+      "properties": {
+        "canonicalTrackKey": { "type": "string", "minLength": 1 },
+        "trackId": { "type": "string", "minLength": 1 },
+        "spotifyUri": { "type": ["string", "null"] },
+        "title": { "type": ["string", "null"] },
+        "artist": { "type": ["string", "null"] },
+        "fingerprintSha256": { "type": ["string", "null"] },
+        "pcmFingerprintSha256": { "type": ["string", "null"] },
+        "durationMs": { "type": ["integer", "null"], "minimum": 1 },
+        "analyzedDurationMs": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceType", "sourceScope", "authorized", "acquiredAtIso"],
+      "properties": {
+        "sourceType": {
+          "type": "string",
+          "enum": ["audius_stream", "itunes_preview", "local_authorized_file", "os_live_capture", "authorized_url"]
+        },
+        "sourceScope": {
+          "type": "string",
+          "enum": ["full_recording", "preview_clip", "live_window"]
+        },
+        "sourceLabel": { "type": "string" },
+        "sourceUrlHash": { "type": ["string", "null"] },
+        "authorized": { "type": "boolean" },
+        "authorizationBasis": { "type": "string" },
+        "acquiredAtIso": { "type": "string", "format": "date-time" },
+        "audioRetainedPermanently": { "type": "boolean", "const": false }
+      }
+    },
+    "audioFormat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["analysisSampleRateHz", "analysisChannels"],
+      "properties": {
+        "analysisSampleRateHz": { "type": ["integer", "null"], "minimum": 1 },
+        "originalSampleRateHz": { "type": ["integer", "null"], "minimum": 1 },
+        "analysisChannels": { "type": ["integer", "null"], "minimum": 1 },
+        "originalChannels": { "type": ["integer", "null"], "minimum": 1 },
+        "codec": { "type": ["string", "null"] },
+        "byteSize": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "analysisStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "warnings"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["complete", "partial", "failed", "audio_unavailable"]
+        },
+        "failureReason": { "type": ["string", "null"] },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "extractorVersions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engineVersion", "modules"],
+      "properties": {
+        "engineVersion": { "type": "string" },
+        "modules": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["name", "version", "library", "status"],
+            "properties": {
+              "name": { "type": "string" },
+              "version": { "type": "string" },
+              "library": { "type": "string" },
+              "status": { "type": "string", "enum": ["ok", "partial", "unavailable", "failed"] },
+              "notes": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["overallConfidence", "domainConfidences"],
+      "properties": {
+        "overallConfidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "clippingRatio": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "silenceRatio": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "estimatedSnrDb": { "type": ["number", "null"] },
+        "domainConfidences": {
+          "type": "object",
+          "additionalProperties": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "globalFeatures": {
+      "type": "object",
+      "required": ["rhythm", "vocals", "melody", "harmony", "instrumentation", "energy", "acoustics"],
+      "properties": {
+        "rhythm": {
+          "type": "object",
+          "properties": {
+            "primaryBpm": { "type": ["number", "null"] },
+            "primaryBpmConfidence": { "type": ["number", "null"] },
+            "tempoHypotheses": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["bpm", "confidence"],
+                "properties": {
+                  "bpm": { "type": "number" },
+                  "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+                  "relation": { "type": "string" }
+                }
+              }
+            },
+            "meanOnsetRatePerSec": { "type": ["number", "null"] },
+            "rhythmicStability": { "type": ["number", "null"] },
+            "beatCount": { "type": ["integer", "null"] }
+          }
+        },
+        "vocals": {
+          "type": "object",
+          "properties": {
+            "vocalPresenceRatio": { "type": ["number", "null"] },
+            "predominantVocalPitchHz": { "type": ["number", "null"] },
+            "vocalPitchRangeSemitones": { "type": ["number", "null"] },
+            "deliveryVariance": { "type": ["number", "null"] },
+            "singerIdentitySupported": { "type": "boolean", "const": false }
+          }
+        },
+        "melody": {
+          "type": "object",
+          "properties": {
+            "predominantPitchHz": { "type": ["number", "null"] },
+            "pitchRangeSemitones": { "type": ["number", "null"] },
+            "contourDirectionBias": { "type": ["number", "null"] },
+            "voicedPitchRatio": { "type": ["number", "null"] }
+          }
+        },
+        "harmony": {
+          "type": "object",
+          "properties": {
+            "estimatedKey": { "type": ["string", "null"] },
+            "estimatedScale": { "type": ["string", "null"] },
+            "keyConfidence": { "type": ["number", "null"] },
+            "harmonicChangeRatePerMin": { "type": ["number", "null"] }
+          }
+        },
+        "instrumentation": {
+          "type": "object",
+          "properties": {
+            "harmonicEnergyRatio": { "type": ["number", "null"] },
+            "percussiveEnergyRatio": { "type": ["number", "null"] },
+            "familyProbabilities": {
+              "type": "object",
+              "additionalProperties": { "type": ["number", "null"] }
+            },
+            "timbralBrightness": { "type": ["number", "null"] }
+          }
+        },
+        "energy": {
+          "type": "object",
+          "properties": {
+            "meanRmsDb": { "type": ["number", "null"] },
+            "peakDb": { "type": ["number", "null"] },
+            "dynamicRangeDb": { "type": ["number", "null"] },
+            "crestFactor": { "type": ["number", "null"] },
+            "energyVariance": { "type": ["number", "null"] }
+          }
+        },
+        "acoustics": {
+          "type": "object",
+          "properties": {
+            "spectralCentroidHzMean": { "type": ["number", "null"] },
+            "spectralRolloffHzMean": { "type": ["number", "null"] },
+            "spectralFluxMean": { "type": ["number", "null"] },
+            "spectralFlatnessMean": { "type": ["number", "null"] },
+            "mfccMean": { "type": ["array", "null"], "items": { "type": "number" } },
+            "frequencyBandDistribution": {
+              "type": ["object", "null"],
+              "additionalProperties": { "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "temporalMeasurements": {
+      "type": "object",
+      "required": ["frameHopMs", "windowMs", "frames", "denseStreams"],
+      "properties": {
+        "frameHopMs": { "type": ["number", "null"] },
+        "windowMs": { "type": ["number", "null"] },
+        "frames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timeMs"],
+            "properties": {
+              "timeMs": { "type": "integer", "minimum": 0 },
+              "endTimeMs": { "type": "integer", "minimum": 0 },
+              "rmsDb": { "type": ["number", "null"] },
+              "energyNorm": { "type": ["number", "null"] },
+              "onsetDensityPerSec": { "type": ["number", "null"] },
+              "localBpm": { "type": ["number", "null"] },
+              "vocalActivityProb": { "type": ["number", "null"] },
+              "vocalPitchHz": { "type": ["number", "null"] },
+              "melodicPitchHz": { "type": ["number", "null"] },
+              "melodicContourSlope": { "type": ["number", "null"] },
+              "spectralCentroidHz": { "type": ["number", "null"] },
+              "spectralRolloffHz": { "type": ["number", "null"] },
+              "spectralFlux": { "type": ["number", "null"] },
+              "percussiveRatio": { "type": ["number", "null"] },
+              "dominantChord": { "type": ["string", "null"] },
+              "chordConfidence": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "denseStreams": {
+          "type": "object",
+          "properties": {
+            "binarySidecarPath": { "type": ["string", "null"] },
+            "binaryByteSize": { "type": ["integer", "null"] },
+            "streams": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name", "dtype", "shape", "hopMs", "byteOffset", "byteLength"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "dtype": { "type": "string", "enum": ["float32"] },
+                  "shape": { "type": "array", "items": { "type": "integer" } },
+                  "hopMs": { "type": "number" },
+                  "byteOffset": { "type": "integer" },
+                  "byteLength": { "type": "integer" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "musicalEvents": {
+      "type": "object",
+      "required": ["beatsMs", "onsetsMs", "vocalSegments", "chordChanges", "energyTransitions", "rhythmicChanges"],
+      "properties": {
+        "beatsMs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timeMs"],
+            "properties": {
+              "timeMs": { "type": "integer", "minimum": 0 },
+              "strength": { "type": ["number", "null"] },
+              "isDownbeatCandidate": { "type": ["boolean", "null"] }
+            }
+          }
+        },
+        "onsetsMs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timeMs"],
+            "properties": {
+              "timeMs": { "type": "integer", "minimum": 0 },
+              "strength": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "vocalSegments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["startMs", "endMs", "confidence"],
+            "properties": {
+              "startMs": { "type": "integer", "minimum": 0 },
+              "endMs": { "type": "integer", "minimum": 0 },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+              "medianPitchHz": { "type": ["number", "null"] },
+              "pitchContourDirection": { "type": ["string", "null"] },
+              "deliveryStyleHint": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "chordChanges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timeMs", "chord", "confidence"],
+            "properties": {
+              "timeMs": { "type": "integer", "minimum": 0 },
+              "endMs": { "type": ["integer", "null"] },
+              "chord": { "type": "string" },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+              "alternatives": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["chord", "probability"],
+                  "properties": {
+                    "chord": { "type": "string" },
+                    "probability": { "type": "number" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "energyTransitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timeMs", "direction", "deltaDb", "confidence"],
+            "properties": {
+              "timeMs": { "type": "integer", "minimum": 0 },
+              "direction": { "type": "string", "enum": ["increase", "decrease"] },
+              "deltaDb": { "type": "number" },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          }
+        },
+        "rhythmicChanges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timeMs", "changeType", "confidence"],
+            "properties": {
+              "timeMs": { "type": "integer", "minimum": 0 },
+              "changeType": { "type": "string" },
+              "beforeValue": { "type": ["number", "null"] },
+              "afterValue": { "type": ["number", "null"] },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "structuralSections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["sectionIndex", "startMs", "endMs", "label", "labelCertainty", "confidence"],
+        "properties": {
+          "sectionIndex": { "type": "integer", "minimum": 0 },
+          "startMs": { "type": "integer", "minimum": 0 },
+          "endMs": { "type": "integer", "minimum": 0 },
+          "label": { "type": "string" },
+          "labelCertainty": {
+            "type": "string",
+            "enum": ["acoustic_boundary_only", "heuristic_role", "low_confidence"]
+          },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "meanEnergyDb": { "type": ["number", "null"] },
+          "dominantTexture": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "learnedEmbeddings": {
+      "type": "object",
+      "required": ["status", "modelId"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["available", "deferred_not_provisioned", "failed"]
+        },
+        "modelId": { "type": ["string", "null"] },
+        "modelVersion": { "type": ["string", "null"] },
+        "dimensions": { "type": ["integer", "null"] },
+        "segmentHopMs": { "type": ["integer", "null"] },
+        "binarySidecarPath": { "type": ["string", "null"] },
+        "binaryByteSize": { "type": ["integer", "null"] },
+        "notes": { "type": ["string", "null"] }
+      }
+    },
+    "extensions": {
+      "type": "object"
+    }
+  }
+}

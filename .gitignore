@@ -16,6 +16,13 @@ backend/node_modules/
 backend/dist/
 backend/.env
 backend/*.js.map
+backend/mpe_worker/.venv/
+backend/mpe_worker/__pycache__/
+backend/mpe_worker/**/__pycache__/
+backend/data/mpe_cache/
+backend/data/mpe_store/
+backend/data/mpe_eval_dataset/
+backend/data/mpe_eval_reports/
 
 # ─── Environment / secrets ─────────────────────────────────────────────────
 *.env

@@ -1223,6 +1223,23 @@ private fun ForYouGenreTrackCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val mpeSonicChip = rec.telemetryBasisSummary
+                    .takeIf { it.startsWith("MPE:") }
+                    ?.removePrefix("MPE:")
+                    ?.trim()
+                if (!mpeSonicChip.isNullOrBlank()) {
+                    Text(
+                        text = mpeSonicChip,
+                        color = Color(0xFF67E8F9).copy(alpha = 0.85f),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    )
+                }
                 if (!rec.previewUrl.isNullOrBlank()) {
                     SmallActionChip(
                         icon = Icons.Rounded.GraphicEq,

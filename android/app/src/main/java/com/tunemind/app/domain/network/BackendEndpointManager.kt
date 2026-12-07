@@ -100,6 +100,11 @@ object BackendEndpointManager {
         if (custom.isNotBlank() && custom.startsWith("https://") && !custom.contains(".loca.lt")) {
             return custom
         }
+        if (BuildConfig.DEBUG && custom.isNotBlank() &&
+            (custom.startsWith("http://localhost") || custom.startsWith("http://127.0.0.1"))
+        ) {
+            return custom
+        }
         return PRIMARY_PRODUCTION_URL
     }
 

@@ -823,6 +823,8 @@ object ClaudeReasoningEngine {
                 })
             }
             put("yesterdayOutcomes", outcomesArray)
+            put("enableMpe", true)
+            put("scheduleMpeBackground", true)
         }
 
         // Route via backend SelfLearningDiscoveryEngine (/api/v1/discovery/daily-drop)
@@ -922,9 +924,37 @@ object ClaudeReasoningEngine {
                             val subTier = item.optString("subTier", "GENRE_PICK").trim().ifBlank { "GENRE_PICK" }
                             val isWildcard = item.optBoolean("isWildcard", subTier == "GLOBAL_WILDCARD")
                             val confidence = item.optDouble("confidence", 0.91).toFloat().coerceIn(0.65f, 0.99f)
-                            val mlScoreRaw = item.optDouble("mlScore", confidence.toDouble())
+                            val mlScoreRaw = item.optDouble("mpeExperimentalScore", item.optDouble("mlScore", confidence.toDouble()))
                             val matchPercent = (mlScoreRaw * 100.0).roundToInt().coerceIn(72, 99)
                             val previewUrl = item.optString("previewUrl", "").trim().takeIf { it.startsWith("http") }
+                            val mpeObj = item.optJSONObject("mpePerception")
+                            val mpeSummaryLabel = if (mpeObj != null) {
+                                buildList {
+                                    val bpm = mpeObj.optDouble("primaryBpm", Double.NaN)
+                                    val bpmConf = mpeObj.optDouble("primaryBpmConfidence", 0.0)
+                                    if (!bpm.isNaN() && bpm > 0.0 && bpmConf >= 0.45) {
+                                        add("${bpm.roundToInt()} BPM")
+                                    }
+                                    val voc = mpeObj.optDouble("vocalPresenceRatio", Double.NaN)
+                                    if (!voc.isNaN()) {
+                                        when {
+                                            voc >= 0.55 -> add("Vocal")
+                                            voc <= 0.15 -> add("Instrumental")
+                                        }
+                                    }
+                                    val keyName = mpeObj.optString("estimatedKey", "").trim()
+                                    val scaleName = mpeObj.optString("estimatedScale", "").trim()
+                                    val keyConf = mpeObj.optDouble("keyConfidence", 0.0)
+                                    if (keyName.isNotBlank() && scaleName.isNotBlank() && keyConf >= 0.60) {
+                                        add("$keyName $scaleName")
+                                    }
+                                }.take(3).joinToString(" · ")
+                            } else ""
+                            val telemetrySummary = if (mpeSummaryLabel.isNotBlank()) {
+                                "MPE:$mpeSummaryLabel"
+                            } else {
+                                "Demonstrated Rotation: $artistsSummary"
+                            }
 
                             list.add(
                                 AiRecommendationEntity(
@@ -940,7 +970,7 @@ object ClaudeReasoningEngine {
                                     timeSlotLabel = timeSlotLabel,
                                     recommendedAtMs = nowMs - i,
                                     suggestedProviderId = preferredProviderId,
-                                    telemetryBasisSummary = "Demonstrated Rotation: $artistsSummary",
+                                    telemetryBasisSummary = telemetrySummary,
                                     genreTag = genreTag,
                                     dropDateKey = noonCycleKey,
                                     matchScorePercent = matchPercent,

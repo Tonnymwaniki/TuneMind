@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { callOpenAISingleShot, isOpenAIActive } from '../reasoning/OpenAIAdapter';
-import { getLiveSupabaseClient } from '../../config/supabase';
+import { getLiveSupabaseClient, isSupabaseLive } from '../../config/supabase';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { TrackCardStore } from '../storage/TrackCardStore';
 import { EventStore } from '../events/EventStore';
@@ -19,6 +19,12 @@ import {
   normalizeSpotifyUri,
   resolveCanonicalTrackIdentity
 } from '../identity/trackIdentity';
+import {
+  ForYouMpeBridge,
+  type ForYouMpeExperimentReport,
+  type ForYouMpePerceptionSummary
+} from '../mpe/ForYouMpeBridge';
+import { SupabaseMpeRepository } from '../mpe/SupabaseMpeRepository';
 
 export type RecommendationOutcomeType =
   | 'PENDING'
@@ -140,10 +146,13 @@ export interface ScoredDiscoveryTrack {
   mlScore: number;
   isWildcard: boolean;
   previewUrl?: string;
+  audiusStreamUrl?: string;
   albumArtUrl?: string;
   durationMs?: number;
   bpm?: number;
   acousticCosineScore?: number;
+  mpePerception?: ForYouMpePerceptionSummary;
+  mpeExperimentalScore?: number;
 }
 
 export interface DailyDropRequest {
@@ -175,6 +184,9 @@ export interface DailyDropRequest {
   maxTotalRecommendations?: number;
   supabaseUrl?: string;
   supabaseKey?: string;
+  enableMpe?: boolean;
+  applyMpeExperimentalRerank?: boolean;
+  scheduleMpeBackground?: boolean;
 }
 
 export interface DailyDropResponse {
@@ -187,6 +199,7 @@ export interface DailyDropResponse {
   learningSummary: LearningSummary;
   genreAllocation: Array<{ genre: string; slots: number; score: number }>;
   recommendations: ScoredDiscoveryTrack[];
+  mpeExperiment?: ForYouMpeExperimentReport;
 }
 
 const DEFAULT_FALLBACK_GENRES = ['Afrobeats', 'Bongo Flava', 'Hip-Hop', 'R&B', 'Pop'];
@@ -1266,6 +1279,7 @@ export class SelfLearningDiscoveryEngine {
     let matchedSpotifyUri = baseIdentity.spotifyUri;
     let matchedTrackId = baseIdentity.trackId;
     let matchedPreviewUrl = candidate.previewUrl;
+    let matchedAudiusStreamUrl = candidate.audiusStreamUrl;
     let matchedAlbumArtUrl = candidate.albumArtUrl;
     let matchedDurationMs = candidate.durationMs;
     let matchedBpm = candidate.bpm;
@@ -1324,6 +1338,7 @@ export class SelfLearningDiscoveryEngine {
         }
         if (!matchedAlbum && profile.albumName) matchedAlbum = profile.albumName;
         if (!matchedPreviewUrl && profile.previewUrl) matchedPreviewUrl = profile.previewUrl;
+        if (!matchedAudiusStreamUrl && profile.audiusStreamUrl) matchedAudiusStreamUrl = profile.audiusStreamUrl;
         if (!matchedAlbumArtUrl && profile.albumArtUrl) matchedAlbumArtUrl = profile.albumArtUrl;
         if (!options?.spotifyClient || !matchedSpotifyUri) {
           matchedTitle = profile.cleanTitle || matchedTitle;
@@ -1359,6 +1374,7 @@ export class SelfLearningDiscoveryEngine {
         artist: matchedArtist,
         album: matchedAlbum,
         previewUrl: matchedPreviewUrl,
+        audiusStreamUrl: matchedAudiusStreamUrl,
         albumArtUrl: matchedAlbumArtUrl,
         durationMs: matchedDurationMs
       }
@@ -1836,6 +1852,85 @@ export class SelfLearningDiscoveryEngine {
 
     const activeGenresLower = new Set(genreAllocation.map((g) => g.genre.toLowerCase()));
 
+    const mpeBridge = payload.enableMpe !== false ? new ForYouMpeBridge() : null;
+    const positiveHistory = [
+      ...(payload.recentTracks || []).filter(
+        (t) =>
+          coerceNonNegativePlayCount(t.playCount) > 0 &&
+          (typeof t.completionRatio !== 'number' || t.completionRatio >= 0.6)
+      ),
+      ...(payload.yesterdayOutcomes || []).filter(
+        (o) => o.outcome === 'SAVED' || o.outcome === 'COMPLETED' || o.outcome === 'PLAYED'
+      )
+    ].map((t) => ({
+      trackId: t.trackId,
+      title: t.title,
+      artist: t.artist,
+      previewUrl: (t as any).previewUrl as string | undefined,
+      audiusStreamUrl: (t as any).audiusStreamUrl as string | undefined
+    }));
+
+    const preloadedHistoryMpe = mpeBridge && positiveHistory.length > 0
+      ? await mpeBridge.preloadSummariesForTracks(positiveHistory, supabaseOverride)
+      : new Map<string, ForYouMpePerceptionSummary>();
+    const preClaudeMpeProfile = mpeBridge
+      ? mpeBridge.buildUserPreferenceProfile(positiveHistory, preloadedHistoryMpe)
+      : null;
+    const mpePromptContext = ForYouMpeBridge.formatUserProfileForAiPrompt(preClaudeMpeProfile);
+
+    const shouldScheduleMpe = typeof payload.scheduleMpeBackground === 'boolean'
+      ? payload.scheduleMpeBackground
+      : isSupabaseLive(supabaseOverride?.supabaseUrl, supabaseOverride?.supabaseKey);
+    const shouldApplyMpeRerank = typeof payload.applyMpeExperimentalRerank === 'boolean'
+      ? payload.applyMpeExperimentalRerank
+      : process.env.MPE_FOR_YOU_RERANK === 'true';
+
+    // Non-blocking resolution of positive history tracks so Render-free users build an MPE profile asynchronously
+    if (shouldScheduleMpe && mpeBridge && positiveHistory.length > 0) {
+      const missingHistory = positiveHistory
+        .filter((h) => !mpeBridge.lookupCachedPerception({ trackId: h.trackId || h.title, title: h.title, artist: h.artist }, preloadedHistoryMpe))
+        .slice(0, 5);
+      if (missingHistory.length > 0) {
+        void (async () => {
+          const queueBatch: Array<{
+            canonicalTrackKey: string;
+            trackId?: string;
+            title: string;
+            artist: string;
+            previewUrl?: string | null;
+            audiusStreamUrl?: string | null;
+            priority: number;
+          }> = [];
+          for (const h of missingHistory) {
+            const cKey = buildNormalizedMatchKey(h.title, h.artist);
+            let pUrl = h.previewUrl || null;
+            let aUrl = h.audiusStreamUrl || null;
+            if (!pUrl && !aUrl) {
+              const prof = await resolveUniversalTrackProfile(h.title, h.artist).catch(() => null);
+              if (prof) {
+                pUrl = prof.previewUrl || null;
+                aUrl = prof.audiusStreamUrl || null;
+              }
+            }
+            if (pUrl || aUrl) {
+              queueBatch.push({
+                canonicalTrackKey: cKey,
+                trackId: h.trackId,
+                title: h.title,
+                artist: h.artist,
+                previewUrl: pUrl,
+                audiusStreamUrl: aUrl,
+                priority: 10
+              });
+            }
+          }
+          if (queueBatch.length > 0) {
+            await SupabaseMpeRepository.enqueueTracksForAnalysis(queueBatch, supabaseOverride);
+          }
+        })();
+      }
+    }
+
     const desiredWildcards = 3;
     const genreTargetCount = genreAllocation.reduce((sum, g) => sum + g.slots, 0); // Always 12 across active user genres
     const totalTargetCount = genreTargetCount + desiredWildcards;
@@ -1872,7 +1967,7 @@ export class SelfLearningDiscoveryEngine {
       const prompt = `TuneMind Daily Drop (${dropDate}, ${timeSlot}, Vol ${payload.avgVolumeRatio ? Math.round(payload.avgVolumeRatio * 100) : learningSummary.avgVolumePercent}%).
 Top Artists: ${(payload.topArtists || []).concat(payload.userTasteAnchors || []).slice(0, 8).join(', ') || 'Diverse global'}
 Feedback: ${outcomeFeedback.split('\n').slice(0, 6).join('; ') || 'Calibrating'}
-STRICT ACCURACY RULE: Every song MUST have its 100% authentic exact official title and exact official artist. NEVER guess or swap artists.
+${mpePromptContext ? `${mpePromptContext}\n` : ''}STRICT ACCURACY RULE: Every song MUST have its 100% authentic exact official title and exact official artist. NEVER guess or swap artists.
 Quota (${totalTargetCount} UNHEARD real songs = ${genreTargetCount} across your genres + 3 global wildcards):
 ${allocationInstruction}
 - 3 "GLOBAL_WILDCARD" songs in 3 COMPLETELY NEW DISTINCT genres across the world NOT in [${genreAllocation.map((g) => g.genre).join(', ')}] (e.g., ${foreignSceneHints.slice(0, 5).join(', ')}), each with 1 crisp bridge reason.
@@ -2186,11 +2281,33 @@ Return ONLY a raw JSON array:
         return b.mlScore - a.mlScore;
       });
 
-    const verified = requestedCap
+    const verifiedBase = requestedCap
       ? rankedVerified.filter((tr) => !tr.isWildcard).slice(0, requestedCap).length >= requestedCap
         ? rankedVerified.filter((tr) => !tr.isWildcard).slice(0, requestedCap)
         : rankedVerified.slice(0, requestedCap)
       : rankedVerified;
+
+    // Isolated MPE v1 integration: enrich with cached TTMR perception (local or Supabase), compare baseline vs MPE ranking,
+    // and optionally schedule authorized background perception without blocking the For You response.
+    let verified = verifiedBase;
+    let mpeExperiment: ForYouMpeExperimentReport | undefined;
+    if (mpeBridge) {
+      const preloadedCandMpe = await mpeBridge.preloadSummariesForTracks(verifiedBase, supabaseOverride);
+      const mergedPreloaded = new Map<string, ForYouMpePerceptionSummary>([
+        ...preloadedHistoryMpe.entries(),
+        ...preloadedCandMpe.entries()
+      ]);
+
+      const mpeEval = mpeBridge.evaluateCandidatesAndScheduleBackground({
+        candidates: verifiedBase,
+        positiveHistoryTracks: positiveHistory,
+        preloadedSummaries: mergedPreloaded,
+        scheduleBackground: shouldScheduleMpe,
+        applyExperimentalRerank: shouldApplyMpeRerank
+      });
+      verified = mpeEval.candidates;
+      mpeExperiment = mpeEval.experiment;
+    }
 
     // Permanently remember every emitted track so future days NEVER repeat them even after 14+ days
     const updatedKeys = new Set<string>(model.recommendedTrackKeys || []);
@@ -2231,7 +2348,10 @@ Return ONLY a raw JSON array:
             this.normalizeKey(String(r.track_title || ''), String(r.artist || ''))
           )
         );
-        const rowsToInsert = verified
+        const rankCompByTrackKey = new Map(
+          (mpeExperiment?.rankComparisons || []).map((rc) => [`${rc.title.toLowerCase()}|${rc.artist.toLowerCase()}`, rc])
+        );
+        const rowsBase = verified
           .filter((item) => !existingSet.has(this.normalizeKey(item.title, item.artist)))
           .map((item) => ({
             user_id: userId,
@@ -2254,8 +2374,24 @@ Return ONLY a raw JSON array:
             preview_url: item.previewUrl || null,
             album_art_url: item.albumArtUrl || null
           }));
-        if (rowsToInsert.length > 0) {
-          await sb.from('discovery_recommendation_outcomes').insert(rowsToInsert);
+        if (rowsBase.length > 0) {
+          const rowsWithMpe = rowsBase.map((row) => {
+            const matching = verified.find(
+              (v) => v.title === row.track_title && v.artist === row.artist
+            );
+            const comp = rankCompByTrackKey.get(`${row.track_title.toLowerCase()}|${row.artist.toLowerCase()}`);
+            return {
+              ...row,
+              mpe_has_ttmr: Boolean(matching?.mpePerception),
+              mpe_similarity: comp?.mpeFeatureSimilarity ?? null,
+              mpe_bpm: matching?.mpePerception?.primaryBpm ?? null,
+              mpe_vocal_ratio: matching?.mpePerception?.vocalPresenceRatio ?? null
+            };
+          });
+          const ins = await sb.from('discovery_recommendation_outcomes').insert(rowsWithMpe);
+          if (ins.error) {
+            await sb.from('discovery_recommendation_outcomes').insert(rowsBase);
+          }
         }
       } catch {
         // Safe non-blocking fallback if table wasn't provisioned yet
@@ -2271,7 +2407,8 @@ Return ONLY a raw JSON array:
       wildcardCount: verified.filter((r) => r.isWildcard).length,
       learningSummary: this.buildLearningSummary(model, timeSlot),
       genreAllocation,
-      recommendations: verified
+      recommendations: verified,
+      ...(mpeExperiment ? { mpeExperiment } : {})
     };
   }
 }
