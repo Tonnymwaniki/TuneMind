@@ -6,7 +6,8 @@ import {
   MusicalPerceptionEngine
 } from './MusicalPerceptionEngine';
 import { ForYouMpeBridge, type ForYouMpePerceptionSummary } from './ForYouMpeBridge';
-import { buildCompactTtmrPayload, extractSummaryFromTtmr } from './SupabaseMpeRepository';
+import { buildCompactTtmrPayload, extractSummaryFromTtmr, SupabaseMpeRepository } from './SupabaseMpeRepository';
+import { SelfLearningDiscoveryEngine } from '../recommendation/SelfLearningDiscoveryEngine';
 import { buildNormalizedMatchKey } from '../identity/trackIdentity';
 import { validateTtmrDocument } from './ttmr';
 
@@ -416,4 +417,69 @@ describe('MPE v1.1.0 Accuracy Regression Suite', () => {
       emptyEngine.shutdownWorker();
     }
   }, 30_000);
+
+  it('ingests on-device MPE summary into repository cache and reinforces time-slot MPE weights on outcomes', async () => {
+    const ingestTitle = `OnDeviceGroove_${Date.now()}`;
+    const ingestArtist = 'LocalTestArtist';
+    const key = buildNormalizedMatchKey(ingestTitle, ingestArtist);
+
+    const saved = await SupabaseMpeRepository.upsertSummaryRecord({
+      canonicalTrackKey: key,
+      title: ingestTitle,
+      artist: ingestArtist,
+      durationMs: 185000,
+      sourceType: 'android_local_file',
+      engineVersion: 'mpe-android-v1',
+      summary: {
+        analysisId: 'mpe_dev_test_1',
+        schemaVersion: 'tunemind.ttmr/v0.1',
+        sourceScope: 'preview_clip',
+        primaryBpm: 112,
+        primaryBpmConfidence: 0.82,
+        estimatedKey: 'A',
+        estimatedScale: 'minor',
+        keyConfidence: 0.78,
+        vocalPresenceRatio: 0.68,
+        percussiveEnergyRatio: 0.45,
+        timbralBrightness: 0.52,
+        dynamicRangeDb: 11.4,
+        meanRmsDb: -14.2,
+        spectralCentroidHzMean: 1650,
+        sectionCount: 1,
+        overallConfidence: 0.79
+      }
+    });
+    expect(saved.cachedInMemory).toBe(true);
+
+    const fetched = await SupabaseMpeRepository.fetchCachedSummariesByKeys([key]);
+    expect(fetched.get(key)?.primaryBpm).toBe(112);
+
+    const discovery = new SelfLearningDiscoveryEngine();
+    const uid = `mpe-learn-${Date.now()}`;
+    await discovery.recordFeedback({
+      userId: uid,
+      title: ingestTitle,
+      artist: ingestArtist,
+      genre: 'Afrobeats',
+      outcome: 'COMPLETED',
+      listenedMs: 170000,
+      durationMs: 185000,
+      volumeRatio: 0.75,
+      timeSlot: 'Evening'
+    });
+
+    const insights = await discovery.getInsights(uid);
+    expect(insights.summary.evaluatedOutcomes).toBeGreaterThanOrEqual(1);
+    const drop = await discovery.generateDailyForYouDrop({
+      userId: uid,
+      dropDate: '2026-12-07@12PM',
+      timeSlot: 'Evening',
+      skipClaude: true,
+      enableMpe: true,
+      recentTracks: [{ title: ingestTitle, artist: ingestArtist, genre: 'Afrobeats', playCount: 2 }]
+    });
+    expect(drop.status).toBe('ok');
+    expect(drop.mpeExperiment?.userMpeProfile?.meanBpm).toBe(112);
+    expect(drop.mpeExperiment?.userMpeProfile?.preferredKeys).toContain('A minor');
+  }, 45_000);
 });

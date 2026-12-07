@@ -364,4 +364,82 @@ router.post('/mpe/analyze', requireAuthInProduction, async (req: Request, res: R
   }
 });
 
+/**
+ * POST /api/v1/discovery/mpe/ingest
+ * Accepts compact MPE musical perception extracted on-device from local or live Android playback.
+ * Stores ONLY recording-intrinsic acoustic features in Supabase (`mpe_track_representations`),
+ * never user IDs or permanent raw audio.
+ */
+router.post('/mpe/ingest', requireAuthInProduction, async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const artist = typeof body.artist === 'string' ? body.artist.trim() : '';
+    if (!title) {
+      res.status(400).json({ status: 'error', message: 'title is required' });
+      return;
+    }
+
+    const canonicalTrackKey = (
+      typeof body.canonicalTrackKey === 'string' && body.canonicalTrackKey.trim()
+        ? body.canonicalTrackKey.trim().toLowerCase()
+        : buildNormalizedMatchKey(title, artist)
+    );
+    const clamp = (val: unknown, min: number, max: number): number | null => {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return null;
+      return Number(Math.max(min, Math.min(max, n)).toFixed(4));
+    };
+
+    const sourceScope = body.sourceScope === 'full_recording' ? 'full_recording' : 'preview_clip';
+    const sourceType = typeof body.sourceType === 'string' && body.sourceType.trim()
+      ? body.sourceType.trim().slice(0, 64)
+      : 'android_on_device_local';
+
+    const summary = {
+      analysisId: typeof body.analysisId === 'string' && body.analysisId.trim()
+        ? body.analysisId.trim().slice(0, 64)
+        : `mpe_dev_${Date.now().toString(36)}`,
+      schemaVersion: 'tunemind.ttmr/v0.1',
+      sourceScope,
+      primaryBpm: clamp(body.primaryBpm, 35, 240),
+      primaryBpmConfidence: clamp(body.primaryBpmConfidence, 0, 1),
+      estimatedKey: typeof body.estimatedKey === 'string' && body.estimatedKey.trim() ? body.estimatedKey.trim().slice(0, 8) : null,
+      estimatedScale: body.estimatedScale === 'major' || body.estimatedScale === 'minor' ? body.estimatedScale : null,
+      keyConfidence: clamp(body.keyConfidence, 0, 1),
+      vocalPresenceRatio: clamp(body.vocalPresenceRatio, 0, 1),
+      percussiveEnergyRatio: clamp(body.percussiveEnergyRatio, 0, 1),
+      timbralBrightness: clamp(body.timbralBrightness, 0, 1),
+      dynamicRangeDb: clamp(body.dynamicRangeDb, 0, 60),
+      meanRmsDb: clamp(body.meanRmsDb, -80, 0),
+      spectralCentroidHzMean: clamp(body.spectralCentroidHzMean, 20, 11025),
+      sectionCount: typeof body.sectionCount === 'number' && body.sectionCount >= 1 ? Math.round(body.sectionCount) : 1,
+      overallConfidence: clamp(body.overallConfidence, 0, 1) ?? 0.65
+    };
+
+    const saved = await SupabaseMpeRepository.upsertSummaryRecord({
+      canonicalTrackKey,
+      trackId: typeof body.trackId === 'string' ? body.trackId.trim() : buildDeterministicTrackId(title, artist, 'trk'),
+      spotifyUri: typeof body.spotifyUri === 'string' ? body.spotifyUri.trim() : null,
+      title,
+      artist: artist || 'Unknown Artist',
+      durationMs: typeof body.durationMs === 'number' && body.durationMs > 0 ? Math.round(body.durationMs) : null,
+      sourceType,
+      engineVersion: typeof body.engineVersion === 'string' && body.engineVersion.trim()
+        ? body.engineVersion.trim().slice(0, 32)
+        : 'mpe-android-v1',
+      summary
+    });
+
+    res.json({
+      status: 'ok',
+      canonicalTrackKey,
+      ...saved
+    });
+  } catch (error) {
+    console.error('[discovery.ts] MPE ingest error:', error);
+    res.status(500).json({ status: 'error', message: (error as Error).message });
+  }
+});
+
 export default router;

@@ -308,6 +308,12 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                 )
 
                 visualRepo.enqueueVisualEnrichment(listOf(session.title to session.artist))
+                com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.enqueueIfLocalAudioMatches(
+                    context = appContext,
+                    title = session.title,
+                    artist = session.artist,
+                    trackId = session.trackId
+                )
                 if (shouldIncrementCount) {
                     com.tunemind.app.data.supabase.SupabaseIntelligenceSyncManager
                         .triggerRelationalTrackCardsSyncAsync(appContext)

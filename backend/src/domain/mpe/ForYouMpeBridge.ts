@@ -286,16 +286,18 @@ export class ForYouMpeBridge {
       audiusStreamUrl?: string;
     }>;
     preloadedSummaries?: Map<string, ForYouMpePerceptionSummary>;
+    learnedProfileFallback?: UserMpePreferenceProfile | null;
     scheduleBackground?: boolean;
     applyExperimentalRerank?: boolean;
   }): {
     candidates: Array<T & { mpePerception?: ForYouMpePerceptionSummary; mpeExperimentalScore?: number }>;
     experiment: ForYouMpeExperimentReport;
   } {
-    const userProfile = this.buildUserPreferenceProfile(
+    const builtProfile = this.buildUserPreferenceProfile(
       params.positiveHistoryTracks,
       params.preloadedSummaries
     );
+    const userProfile = builtProfile || params.learnedProfileFallback || null;
     const toSchedule: Array<{
       canonicalTrackKey: string;
       trackId: string;

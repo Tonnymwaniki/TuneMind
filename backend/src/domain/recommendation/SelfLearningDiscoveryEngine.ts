@@ -22,7 +22,8 @@ import {
 import {
   ForYouMpeBridge,
   type ForYouMpeExperimentReport,
-  type ForYouMpePerceptionSummary
+  type ForYouMpePerceptionSummary,
+  type UserMpePreferenceProfile
 } from '../mpe/ForYouMpeBridge';
 import { SupabaseMpeRepository } from '../mpe/SupabaseMpeRepository';
 
@@ -94,6 +95,18 @@ export interface AcousticCentroid {
   sampleCount: number;
 }
 
+export interface MpeTimeSlotCentroid {
+  targetBpm: number | null;
+  targetVocalPresence: number | null;
+  targetPercussiveRatio: number | null;
+  targetBrightness: number | null;
+  targetDynamicRangeDb: number | null;
+  preferredKeys: string[];
+  positiveSamples: number;
+  negativeSamples: number;
+  lastUpdatedMs: number;
+}
+
 export interface UserTasteModel {
   userId: string;
   learningIterations: number;
@@ -104,6 +117,7 @@ export interface UserTasteModel {
   volumeByTimeSlot: Record<string, number>;
   artistGenreMap?: Record<string, string>;
   acousticByTimeSlot?: Record<string, AcousticCentroid>;
+  mpeByTimeSlot?: Record<string, MpeTimeSlotCentroid>;
   recentDrops: DailyDropRecord[];
   recommendedTrackKeys?: string[];
   recommendedTrackIds?: string[];
@@ -1385,6 +1399,18 @@ export class SelfLearningDiscoveryEngine {
     const userId = SelfLearningDiscoveryEngine.normalizeUserId(event.userId);
     const model = await this.getOrCreateModel(userId, supabaseOverride);
     this.applyOutcomeUpdate(model, event);
+
+    // Self-learning MPE reinforcement: pull time-slot sonic target toward liked songs, repel gently on skips
+    const feedbackSlot = event.timeSlot || 'Evening';
+    const outcomeKey = buildNormalizedMatchKey(event.title, event.artist);
+    if (outcomeKey) {
+      const mpeMap = await SupabaseMpeRepository.fetchCachedSummariesByKeys([outcomeKey], supabaseOverride);
+      const trackMpe = mpeMap.get(outcomeKey);
+      if (trackMpe) {
+        this.reinforceMpeCentroid(model, feedbackSlot, trackMpe, event.outcome);
+      }
+    }
+
     await this.saveModel(model, supabaseOverride);
 
     const dropDate = event.dropDate || SelfLearningDiscoveryEngine.getTodayDateKey();
@@ -1468,6 +1494,59 @@ export class SelfLearningDiscoveryEngine {
     }
 
     return this.buildLearningSummary(model, event.timeSlot || 'Evening');
+  }
+
+  private reinforceMpeCentroid(
+    model: UserTasteModel,
+    timeSlot: string,
+    summary: ForYouMpePerceptionSummary,
+    outcome: RecommendationOutcomeType
+  ): void {
+    if (!model.mpeByTimeSlot) model.mpeByTimeSlot = {};
+    const current: MpeTimeSlotCentroid = model.mpeByTimeSlot[timeSlot] || {
+      targetBpm: null,
+      targetVocalPresence: null,
+      targetPercussiveRatio: null,
+      targetBrightness: null,
+      targetDynamicRangeDb: null,
+      preferredKeys: [],
+      positiveSamples: 0,
+      negativeSamples: 0,
+      lastUpdatedMs: Date.now()
+    };
+
+    const isPositive = outcome === 'SAVED' || outcome === 'COMPLETED' || outcome === 'PLAYED';
+    const isNegative = outcome === 'SKIPPED' || outcome === 'DISMISSED';
+    if (!isPositive && !isNegative) return;
+
+    const emaMove = (prev: number | null, sample: number | null, min: number, max: number): number | null => {
+      if (sample === null || !Number.isFinite(sample)) return prev;
+      if (prev === null) return isPositive ? Number(sample.toFixed(4)) : null;
+      if (isPositive) {
+        const rate = current.positiveSamples < 3 ? 0.35 : 0.22;
+        return Number(Math.max(min, Math.min(max, prev * (1 - rate) + sample * rate)).toFixed(4));
+      }
+      // Gentle negative repulsion (keeps preferences stable while steering away from skipped extremes)
+      return Number(Math.max(min, Math.min(max, prev + (prev - sample) * 0.08)).toFixed(4));
+    };
+
+    current.targetBpm = emaMove(current.targetBpm, summary.primaryBpm, 45, 210);
+    current.targetVocalPresence = emaMove(current.targetVocalPresence, summary.vocalPresenceRatio, 0, 1);
+    current.targetPercussiveRatio = emaMove(current.targetPercussiveRatio, summary.percussiveEnergyRatio, 0, 1);
+    current.targetBrightness = emaMove(current.targetBrightness, summary.timbralBrightness, 0, 1);
+    current.targetDynamicRangeDb = emaMove(current.targetDynamicRangeDb, summary.dynamicRangeDb, 1, 45);
+
+    if (isPositive) {
+      current.positiveSamples += 1;
+      if (summary.estimatedKey && summary.estimatedScale) {
+        const kLabel = `${summary.estimatedKey} ${summary.estimatedScale}`;
+        current.preferredKeys = Array.from(new Set([kLabel, ...(current.preferredKeys || [])])).slice(0, 3);
+      }
+    } else {
+      current.negativeSamples += 1;
+    }
+    current.lastUpdatedMs = Date.now();
+    model.mpeByTimeSlot[timeSlot] = current;
   }
 
   public async getInsights(userIdRaw?: string, supabaseOverride?: { supabaseUrl?: string; supabaseKey?: string }): Promise<{
@@ -1873,9 +1952,25 @@ export class SelfLearningDiscoveryEngine {
     const preloadedHistoryMpe = mpeBridge && positiveHistory.length > 0
       ? await mpeBridge.preloadSummariesForTracks(positiveHistory, supabaseOverride)
       : new Map<string, ForYouMpePerceptionSummary>();
+    for (const summary of preloadedHistoryMpe.values()) {
+      this.reinforceMpeCentroid(model, timeSlot, summary, 'PLAYED');
+    }
+    const storedSlotCentroid = model.mpeByTimeSlot?.[timeSlot];
+    const learnedSlotProfile: UserMpePreferenceProfile | null =
+      storedSlotCentroid && storedSlotCentroid.positiveSamples > 0
+        ? {
+            sampleCount: storedSlotCentroid.positiveSamples,
+            meanBpm: storedSlotCentroid.targetBpm,
+            meanPercussiveRatio: storedSlotCentroid.targetPercussiveRatio,
+            meanVocalPresence: storedSlotCentroid.targetVocalPresence,
+            meanBrightness: storedSlotCentroid.targetBrightness,
+            meanDynamicRangeDb: storedSlotCentroid.targetDynamicRangeDb,
+            preferredKeys: storedSlotCentroid.preferredKeys || []
+          }
+        : null;
     const preClaudeMpeProfile = mpeBridge
-      ? mpeBridge.buildUserPreferenceProfile(positiveHistory, preloadedHistoryMpe)
-      : null;
+      ? mpeBridge.buildUserPreferenceProfile(positiveHistory, preloadedHistoryMpe) || learnedSlotProfile
+      : learnedSlotProfile;
     const mpePromptContext = ForYouMpeBridge.formatUserProfileForAiPrompt(preClaudeMpeProfile);
 
     const shouldScheduleMpe = typeof payload.scheduleMpeBackground === 'boolean'
@@ -2302,6 +2397,7 @@ Return ONLY a raw JSON array:
         candidates: verifiedBase,
         positiveHistoryTracks: positiveHistory,
         preloadedSummaries: mergedPreloaded,
+        learnedProfileFallback: learnedSlotProfile,
         scheduleBackground: shouldScheduleMpe,
         applyExperimentalRerank: shouldApplyMpeRerank
       });

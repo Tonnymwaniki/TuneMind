@@ -252,6 +252,10 @@ class TuneMindListenerService : NotificationListenerService() {
             private set
 
         @Volatile
+        var latestSnapshot: com.tunemind.app.media.ActivePlaybackSnapshot? = null
+            private set
+
+        @Volatile
         var onPlaybackSnapshotUpdated: ((com.tunemind.app.media.ActivePlaybackSnapshot) -> Unit)? = null
 
         private val snapshotListeners = java.util.concurrent.CopyOnWriteArraySet<(com.tunemind.app.media.ActivePlaybackSnapshot) -> Unit>()
@@ -265,6 +269,7 @@ class TuneMindListenerService : NotificationListenerService() {
         }
 
         fun dispatchPlaybackSnapshot(snap: com.tunemind.app.media.ActivePlaybackSnapshot) {
+            latestSnapshot = snap
             onPlaybackSnapshotUpdated?.invoke(snap)
             snapshotListeners.forEach { listener ->
                 runCatching { listener.invoke(snap) }

@@ -78,21 +78,43 @@ export function extractSummaryFromTtmr(doc: TtmrDocument): ForYouMpePerceptionSu
 }
 
 export class SupabaseMpeRepository {
+  private static memorySummaryCache = new Map<string, ForYouMpePerceptionSummary>();
+
+  private static rememberSummary(key: string, summary: ForYouMpePerceptionSummary): void {
+    const clean = key.trim().toLowerCase();
+    if (!clean) return;
+    if (this.memorySummaryCache.size >= 500) {
+      const oldest = this.memorySummaryCache.keys().next().value;
+      if (oldest) this.memorySummaryCache.delete(oldest);
+    }
+    this.memorySummaryCache.set(clean, summary);
+  }
+
   public static async fetchCachedSummariesByKeys(
     canonicalKeys: string[],
     override?: SupabaseOverride
   ): Promise<Map<string, ForYouMpePerceptionSummary>> {
     const out = new Map<string, ForYouMpePerceptionSummary>();
-    const sb = getClient(override);
-    if (!sb) return out;
-
     const uniqueKeys = Array.from(
       new Set(canonicalKeys.map((k) => k.trim().toLowerCase()).filter(Boolean))
     );
     if (uniqueKeys.length === 0) return out;
 
-    for (let i = 0; i < uniqueKeys.length; i += 100) {
-      const chunk = uniqueKeys.slice(i, i + 100);
+    const missingKeys: string[] = [];
+    for (const k of uniqueKeys) {
+      const cached = this.memorySummaryCache.get(k);
+      if (cached) {
+        out.set(k, cached);
+      } else {
+        missingKeys.push(k);
+      }
+    }
+
+    const sb = getClient(override);
+    if (!sb || missingKeys.length === 0) return out;
+
+    for (let i = 0; i < missingKeys.length; i += 100) {
+      const chunk = missingKeys.slice(i, i + 100);
       try {
         const { data, error } = await sb
           .from('mpe_track_representations')
@@ -103,7 +125,9 @@ export class SupabaseMpeRepository {
         for (const row of data) {
           const key = String(row.canonical_track_key || '').trim().toLowerCase();
           if (!key || !row.summary_json) continue;
-          out.set(key, row.summary_json as ForYouMpePerceptionSummary);
+          const summary = row.summary_json as ForYouMpePerceptionSummary;
+          this.rememberSummary(key, summary);
+          out.set(key, summary);
         }
       } catch {
         // Non-blocking fallback when offline or schema not applied yet
@@ -151,6 +175,7 @@ export class SupabaseMpeRepository {
 
     const canonicalKey = doc.recordingIdentity.canonicalTrackKey.trim().toLowerCase();
     const summary = extractSummaryFromTtmr(doc);
+    this.rememberSummary(canonicalKey, summary);
     const compactGlobal = buildCompactTtmrPayload(doc);
 
     try {
@@ -183,6 +208,131 @@ export class SupabaseMpeRepository {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Stores on-device phone-extracted MPE summaries (zero user IDs retained).
+   * Preserves existing higher-fidelity full_recording Python analyses when present.
+   */
+  public static async upsertSummaryRecord(
+    params: {
+      canonicalTrackKey: string;
+      trackId?: string | null;
+      spotifyUri?: string | null;
+      title: string;
+      artist: string;
+      durationMs?: number | null;
+      sourceType: string;
+      engineVersion: string;
+      summary: ForYouMpePerceptionSummary;
+    },
+    override?: SupabaseOverride
+  ): Promise<{ storedInSupabase: boolean; cachedInMemory: boolean }> {
+    const cleanKey = params.canonicalTrackKey.trim().toLowerCase();
+    if (!cleanKey) {
+      return { storedInSupabase: false, cachedInMemory: false };
+    }
+    this.rememberSummary(cleanKey, params.summary);
+
+    const sb = getClient(override);
+    if (!sb) {
+      return { storedInSupabase: false, cachedInMemory: true };
+    }
+
+    try {
+      const { data: existing } = await sb
+        .from('mpe_track_representations')
+        .select('source_scope')
+        .eq('canonical_track_key', cleanKey)
+        .maybeSingle();
+
+      if (existing?.source_scope === 'full_recording' && params.summary.sourceScope !== 'full_recording') {
+        return { storedInSupabase: true, cachedInMemory: true };
+      }
+
+      const compactGlobal = {
+        analysisId: params.summary.analysisId,
+        schemaVersion: params.summary.schemaVersion,
+        createdAtIso: new Date().toISOString(),
+        recordingIdentity: {
+          canonicalTrackKey: cleanKey,
+          trackId: params.trackId || null,
+          spotifyUri: params.spotifyUri || null,
+          title: params.title,
+          artist: params.artist,
+          durationMs: params.durationMs ?? null
+        },
+        provenance: {
+          sourceType: params.sourceType,
+          sourceScope: params.summary.sourceScope,
+          sourceLabel: 'android_on_device_mpe',
+          authorized: true,
+          audioRetainedPermanently: false
+        },
+        extractorVersions: {
+          engineVersion: params.engineVersion
+        },
+        quality: {
+          overallConfidence: params.summary.overallConfidence
+        },
+        globalFeatures: {
+          rhythm: {
+            primaryBpm: params.summary.primaryBpm,
+            primaryBpmConfidence: params.summary.primaryBpmConfidence
+          },
+          harmony: {
+            estimatedKey: params.summary.estimatedKey,
+            estimatedScale: params.summary.estimatedScale,
+            keyConfidence: params.summary.keyConfidence
+          },
+          vocals: {
+            vocalPresenceRatio: params.summary.vocalPresenceRatio
+          },
+          instrumentation: {
+            percussiveEnergyRatio: params.summary.percussiveEnergyRatio,
+            timbralBrightness: params.summary.timbralBrightness
+          },
+          energy: {
+            dynamicRangeDb: params.summary.dynamicRangeDb,
+            meanRmsDb: params.summary.meanRmsDb
+          },
+          acoustics: {
+            spectralCentroidHzMean: params.summary.spectralCentroidHzMean
+          }
+        }
+      };
+
+      const { error } = await sb.from('mpe_track_representations').upsert(
+        {
+          canonical_track_key: cleanKey,
+          track_id: params.trackId || null,
+          spotify_uri: params.spotifyUri || null,
+          title: params.title,
+          artist: params.artist,
+          engine_version: params.engineVersion,
+          schema_version: params.summary.schemaVersion,
+          source_scope: params.summary.sourceScope,
+          source_type: params.sourceType,
+          duration_ms: params.durationMs ?? null,
+          overall_confidence: params.summary.overallConfidence,
+          summary_json: params.summary,
+          ttmr_global_json: compactGlobal,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'canonical_track_key' }
+      );
+
+      if (!error) {
+        await sb
+          .from('mpe_analysis_queue')
+          .update({ status: 'done', updated_at: new Date().toISOString() })
+          .eq('canonical_track_key', cleanKey);
+      }
+
+      return { storedInSupabase: !error, cachedInMemory: true };
+    } catch {
+      return { storedInSupabase: false, cachedInMemory: true };
     }
   }
 

@@ -1,5 +1,9 @@
 package com.tunemind.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,14 +62,19 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.tunemind.app.domain.ai.ForYouLearningSummary
 import com.tunemind.app.domain.ai.NoonDropSchedule
+import com.tunemind.app.domain.mpe.OnDeviceMpeExtractor
 import com.tunemind.app.domain.recommendation.AiRecommendationEntity
+import com.tunemind.app.provider.TuneMindInAppPlayer
+import com.tunemind.app.service.TuneMindListenerService
 import com.tunemind.app.ui.components.AnimatedEqualizerBars
 import com.tunemind.app.ui.components.LayeredSongArtistBadge
 import com.tunemind.app.ui.components.NeuralSonicActionButton
@@ -541,8 +551,56 @@ private fun ForYouAiHeroCard(
     val theme = LocalAdaptiveTheme.current
     val aiCyan = theme.primaryAccent
     val aiViolet = theme.secondaryAccent
+    val context = LocalContext.current
     var countdownText by remember { mutableStateOf(NoonDropSchedule.formatCountdownToNoon()) }
     val tzShort = remember { NoonDropSchedule.getLocalTimeZoneShortLabel() }
+    var isMpeListening by remember { mutableStateOf(false) }
+    var mpeListenStatus by remember { mutableStateOf<String?>(null) }
+
+    fun triggerLiveMpeEar() {
+        val snap = TuneMindListenerService.latestSnapshot
+        val titleHint = TuneMindInAppPlayer.currentTitleFlow.value?.takeIf { it.isNotBlank() }
+            ?: snap?.title?.takeIf { it.isNotBlank() }
+        val artistHint = TuneMindInAppPlayer.currentArtistFlow.value?.takeIf { it.isNotBlank() }
+            ?: snap?.artist?.takeIf { it.isNotBlank() }
+        mpeListenStatus = "Listening 10s to speaker audio…"
+        OnDeviceMpeExtractor.listenRoomSampleAsync(
+            context = context,
+            titleHint = titleHint,
+            artistHint = artistHint,
+            onProgress = { active -> isMpeListening = active },
+            onComplete = { summary, err ->
+                mpeListenStatus = when {
+                    summary != null -> buildList {
+                        summary.primaryBpm?.let { add("${kotlin.math.round(it).toInt()} BPM") }
+                        summary.vocalPresenceRatio?.let {
+                            if (it >= 0.55) add("Vocal") else if (it <= 0.15) add("Instrumental")
+                        }
+                        if (!summary.estimatedKey.isNullOrBlank() && !summary.estimatedScale.isNullOrBlank()) {
+                            add("${summary.estimatedKey} ${summary.estimatedScale}")
+                        }
+                        add(if (titleHint != null) "Synced for ${titleHint.take(22)}" else "Sampled")
+                    }.joinToString(" · ")
+                    err != null -> err
+                    else -> null
+                }
+            }
+        )
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            triggerLiveMpeEar()
+        } else {
+            mpeListenStatus = "Mic permission denied — local files still analyze automatically."
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { OnDeviceMpeExtractor.cancelLiveListen() }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -720,6 +778,47 @@ private fun ForYouAiHeroCard(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = mpeListenStatus ?: "MPE Ear: local files auto-sync · tap to sample speaker",
+                    color = if (isMpeListening) aiCyan else Color.White.copy(alpha = 0.60f),
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(aiCyan.copy(alpha = if (isMpeListening) 0.28f else 0.14f))
+                        .border(1.dp, aiCyan.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                        .clickable {
+                            if (isMpeListening) {
+                                OnDeviceMpeExtractor.cancelLiveListen()
+                            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                triggerLiveMpeEar()
+                            } else {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isMpeListening) "Stop" else "Listen 10s",
+                        color = aiCyan,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

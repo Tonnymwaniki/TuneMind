@@ -181,7 +181,9 @@ object TuneMindInAppPlayer {
                 MediaStore.Audio.Media.ALBUM,
                 MediaStore.Audio.Media.DURATION
             )
-            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+            // Include downloaded songs (Chrome, WhatsApp, etc.) even if Android hasn't flagged IS_MUSIC=1,
+            // while filtering out short (<20s) notification chimes and ringtones.
+            val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} >= 20000)"
             val cursor = context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
@@ -207,6 +209,9 @@ object TuneMindInAppPlayer {
                     val fileArtist = if (artistIdx != -1) c.getString(artistIdx)?.trim().orEmpty() else ""
                     val fileAlbum = if (albumIdx != -1) c.getString(albumIdx)?.trim().orEmpty() else ""
                     val durMs = if (durIdx != -1) c.getLong(durIdx).coerceAtLeast(0L) else 0L
+                    if (durMs in 1L..14_999L) continue
+                    val lowerTitle = fileTitle.lowercase()
+                    if (lowerTitle.startsWith("aud-") || lowerTitle.startsWith("ptt-") || lowerTitle.contains("call_rec")) continue
 
                     val normFileTitle = UniversalTrackResolver.normalizeTitleForExactMatch(fileTitle)
                     val normFileArtist = UniversalTrackResolver.normalizeTitleForExactMatch(fileArtist)
@@ -259,7 +264,9 @@ object TuneMindInAppPlayer {
                 MediaStore.Audio.Media.ALBUM,
                 MediaStore.Audio.Media.DURATION
             )
-            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+            // Include downloaded songs (Chrome, WhatsApp, etc.) even if Android hasn't flagged IS_MUSIC=1,
+            // while filtering out short (<20s) notification chimes and ringtones.
+            val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} >= 20000)"
             val cursor = context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
@@ -283,6 +290,9 @@ object TuneMindInAppPlayer {
                     val fileArtist = if (artistIdx != -1) c.getString(artistIdx)?.trim().orEmpty() else ""
                     val fileAlbum = if (albumIdx != -1) c.getString(albumIdx)?.trim().orEmpty() else ""
                     val durMs = if (durIdx != -1) c.getLong(durIdx).coerceAtLeast(0L) else 0L
+                    if (durMs in 1L..14_999L) continue
+                    val lowerTitle = fileTitle.lowercase()
+                    if (lowerTitle.startsWith("aud-") || lowerTitle.startsWith("ptt-") || lowerTitle.contains("call_rec")) continue
 
                     if (cleanQuery.isNotEmpty()) {
                         val hay = "$fileTitle $fileArtist $fileAlbum".lowercase()
@@ -337,6 +347,13 @@ object TuneMindInAppPlayer {
             ) { mp ->
                 mp.setDataSource(appContext, uri)
             }
+            com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.enqueueLocalUri(
+                context = appContext,
+                uri = uri,
+                title = title,
+                artist = artist,
+                durationMs = expectedDurationMs
+            )
             true
         } catch (e: Exception) {
             Log.w(TAG, "playLocalUri failed for $title: ${e.message}")
