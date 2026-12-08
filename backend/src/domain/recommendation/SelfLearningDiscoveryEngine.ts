@@ -1767,19 +1767,20 @@ export class SelfLearningDiscoveryEngine {
       if (raw.includes('|') || raw.includes('::')) {
         const sep = raw.includes('|') ? '|' : '::';
         const parts = raw.split(sep);
-        addExclusionEntry(parts[0], parts.slice(1).join(' '), null, null);
+        addExclusionEntry(parts[0], parts.slice(1).join(' '), null, null, true);
       } else {
-        addExclusionEntry(raw, null, null, null);
+        addExclusionEntry(raw, null, null, null, true);
       }
     }
     for (const k of payload.excludeKeys || []) {
       const raw = String(k || '').trim();
       if (!raw) continue;
       excludedKeys.add(raw.toLowerCase());
+      playedOrVaultKeys.add(raw.toLowerCase());
       const sep = raw.includes('|') ? '|' : raw.includes('::') ? '::' : '';
       if (sep) {
         const [tPart, aPart] = raw.split(sep);
-        addExclusionEntry(tPart, aPart, null, null);
+        addExclusionEntry(tPart, aPart, null, null, true);
       }
     }
     for (const u of payload.excludedSpotifyUris || []) {
@@ -1836,7 +1837,7 @@ export class SelfLearningDiscoveryEngine {
     for (const pastDrop of model.recentDrops || []) {
       if (pastDrop.dropDate === dropDate) continue;
       for (const prev of pastDrop.recommendations || []) {
-        addExclusionEntry(prev.title, prev.artist, prev.spotifyUri, prev.trackId);
+        addExclusionEntry(prev.title, prev.artist, prev.spotifyUri, prev.trackId, true);
       }
     }
 
@@ -2108,7 +2109,12 @@ export class SelfLearningDiscoveryEngine {
         'Alternative Indie'
       ].filter((g) => !activeGenresLower.has(g.toLowerCase()));
 
-      const excludedPromptSample = Array.from(excludedTitlesLower).filter((x) => x.length >= 2).slice(0, 180).join(', ');
+      const excludedPromptSample = Array.from(
+        new Set<string>([
+          ...Array.from(playedOrVaultTitlesLower),
+          ...Array.from(excludedTitlesLower)
+        ])
+      ).filter((x) => x.length >= 2).slice(0, 180).join(', ');
 
       const prompt = `TuneMind Daily Drop (${dropDate}, ${timeSlot}, Vol ${payload.avgVolumeRatio ? Math.round(payload.avgVolumeRatio * 100) : learningSummary.avgVolumePercent}%).
 Top Artists: ${(payload.topArtists || []).concat(payload.userTasteAnchors || []).slice(0, 8).join(', ') || 'Diverse global'}

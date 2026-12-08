@@ -361,7 +361,7 @@ fun LazyListScope.forYouDiscoveryItems(
             WildcardUpcomingCard(
                 onExplorePro = onOpenProUpgrade?.let { openUpgrade ->
                     {
-                        openUpgrade("Wildcard new-genre drops are upcoming on Free tier — start your 7-day free trial to preview early Wildcard discoveries.")
+                        openUpgrade("Wildcard new-genre drops are upcoming on Free tier — start your 7-day free trial to unlock early Wildcard discoveries.")
                     }
                 }
             )
@@ -1120,16 +1120,6 @@ private fun WildcardTrioShowcaseCard(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!rec.previewUrl.isNullOrBlank()) {
-                            SmallActionChip(
-                                icon = Icons.Rounded.GraphicEq,
-                                label = "Preview",
-                                tint = Color(0xFF38BDF8),
-                                bg = Color(0xFF38BDF8).copy(alpha = 0.14f),
-                                onClick = { onPreviewTrack(rec) }
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
                         SmallActionChip(
                             icon = if (rec.isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                             label = if (rec.isSaved) "Locked" else "Lock",
@@ -1339,17 +1329,6 @@ private fun ForYouGenreTrackCard(
                             .padding(end = 8.dp)
                     )
                 }
-                if (!rec.previewUrl.isNullOrBlank()) {
-                    SmallActionChip(
-                        icon = Icons.Rounded.GraphicEq,
-                        label = "Preview",
-                        tint = Color(0xFF38BDF8),
-                        bg = Color(0xFF38BDF8).copy(alpha = 0.14f),
-                        onClick = onPreviewClick
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-
                 SmallActionChip(
                     icon = if (rec.isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                     label = if (rec.isSaved) "Saved" else "Save",

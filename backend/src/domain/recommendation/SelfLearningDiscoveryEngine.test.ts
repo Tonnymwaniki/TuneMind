@@ -126,6 +126,26 @@ describe('SelfLearningDiscoveryEngine', () => {
       const k = `${rec.title.toLowerCase()}::${rec.artist.toLowerCase()}`;
       expect(day1Keys.has(k)).toBe(false);
     }
+
+    // Even when excludeKeys + yesterdayOutcomes are passed on Day 3 with skipClaude=true (fallback path),
+    // tracks from the previous day must never be re-recommended.
+    const day3 = await engine.generateDailyForYouDrop({
+      userId,
+      dropDate: '2026-11-16@12PM',
+      timezone: 'Africa/Nairobi',
+      timeSlot: 'Evening',
+      skipClaude: true,
+      maxTotalRecommendations: 3,
+      excludeKeys: day2.recommendations.map((r) => `${r.title.toLowerCase()}|${r.artist.toLowerCase()}`),
+      userTasteAnchors: ['Afrobeats', 'Bongo Flava', 'Hip-Hop']
+    });
+    const day2Keys = new Set(day2.recommendations.map((r) => `${r.title.toLowerCase()}::${r.artist.toLowerCase()}`));
+    expect(day3.recommendations.length).toBeGreaterThan(0);
+    for (const rec of day3.recommendations) {
+      const k = `${rec.title.toLowerCase()}::${rec.artist.toLowerCase()}`;
+      expect(day2Keys.has(k)).toBe(false);
+      expect(day1Keys.has(k)).toBe(false);
+    }
   });
 
   it('strictly rejects wrong-artist and remix mismatches in catalog identity matching', () => {
