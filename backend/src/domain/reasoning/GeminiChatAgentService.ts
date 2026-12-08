@@ -1110,6 +1110,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         album_art_url: hit.albumArtUrl || undefined,
         genre: hit.genre || '',
         track_id: canon.trackId,
+        spotify_uri: hit.spotifyUri || undefined,
         ytm_video_id: hit.ytmVideoId || undefined,
         reason: hit.genre ? `${hit.genre} · Verified track` : 'Verified global catalog track'
       });
@@ -1121,6 +1122,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         genre: hit.genre || '',
         album_art_url: hit.albumArtUrl || undefined,
         preview_url: hit.previewUrl || undefined,
+        spotify_uri: hit.spotifyUri || undefined,
         ytm_video_id: hit.ytmVideoId || undefined
       };
     });
