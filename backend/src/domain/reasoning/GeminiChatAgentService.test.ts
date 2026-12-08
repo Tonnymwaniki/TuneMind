@@ -1,5 +1,6 @@
 import { GeminiChatAgentService } from './GeminiChatAgentService';
 import * as GeminiAdapter from './GeminiAdapter';
+import * as OpenAIAdapter from './OpenAIAdapter';
 import * as musicProfiles from '../../api/v1/musicProfiles';
 
 describe('GeminiChatAgentService', () => {
@@ -231,5 +232,31 @@ describe('GeminiChatAgentService', () => {
     ]);
     expect(events.some((e) => e.type === 'tool_start' && e.tool === 'update_tunemind_memory_and_playlists')).toBe(true);
     expect(events.some((e) => e.type === 'tool_done' && e.label.includes('Afro Fusion Gems'))).toBe(true);
+  });
+
+  it('never falls back to OpenAI when GEMINI_API_KEY is active, even if OPENAI_API_KEY is set', async () => {
+    const origOpenAI = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = 'sk-empty-credits-test';
+    try {
+      const openAiSpy = jest.spyOn(OpenAIAdapter, 'callOpenAIMessagesWithTools');
+      jest.spyOn(GeminiAdapter, 'callGeminiMessagesWithTools').mockRejectedValueOnce(
+        new Error('Gemini HTTP 429: rate limit')
+      );
+
+      const svc = new GeminiChatAgentService();
+      await expect(
+        svc.runChatTurn({
+          user_id: 'test-user',
+          message: 'Find songs by Burna Boy'
+        })
+      ).rejects.toThrow('Gemini HTTP 429');
+      expect(openAiSpy).not.toHaveBeenCalled();
+    } finally {
+      if (origOpenAI === undefined) {
+        delete process.env.OPENAI_API_KEY;
+      } else {
+        process.env.OPENAI_API_KEY = origOpenAI;
+      }
+    }
   });
 });

@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { normalizeSpotifyUri, resolveCanonicalTrackIdentity } from '../identity/trackIdentity';
 import { callOpenAIMessagesWithTools, isOpenAIActive } from './OpenAIAdapter';
+import { callGeminiMessagesWithTools, isGeminiActive } from './GeminiAdapter';
 
 // ============================================================================
 // 1. INPUT & OUTPUT SCHEMAS FOR THE SATIETY REASONING ENGINE
@@ -346,10 +347,18 @@ You MUST invoke all three tools in your response:
     });
 
     const apiKey = (process.env.ANTHROPIC_API_KEY || '').trim();
-    if (isOpenAIActive() || (apiKey && apiKey !== 'your_key_here')) {
+    const useGemini = isGeminiActive() && (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
+    if (useGemini || isOpenAIActive() || (apiKey && apiKey !== 'your_key_here')) {
       try {
         let response: Anthropic.Message | null = null;
-        if (isOpenAIActive()) {
+        if (useGemini) {
+          response = (await callGeminiMessagesWithTools(
+            this.buildSystemPrompt(),
+            [{ role: 'user', content: userPrompt }],
+            AGENTIC_TOOL_DEFINITIONS,
+            1024
+          )) as Anthropic.Message;
+        } else if (isOpenAIActive()) {
           response = (await callOpenAIMessagesWithTools(
             this.buildSystemPrompt(),
             [{ role: 'user', content: userPrompt }],

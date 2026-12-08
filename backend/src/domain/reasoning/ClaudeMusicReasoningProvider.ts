@@ -23,6 +23,8 @@ import {
 import {
   callGeminiMessagesWithTools,
   callGeminiSingleShot,
+  getCandidateGeminiModels,
+  getGeminiApiKey,
   isGeminiActive
 } from './GeminiAdapter';
 import {
@@ -555,16 +557,17 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
   }
 
   getLastDiagnostics() {
-    const openAiActive = isOpenAIActive();
+    const geminiActive = isGeminiActive() && (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
+    const openAiActive = !geminiActive && isOpenAIActive();
     const openAiKey = getOpenAIApiKey();
     const rawAnthropicKey = process.env.ANTHROPIC_API_KEY;
     return {
-      provider: openAiActive ? 'openai' : 'anthropic',
-      hasAiClient: openAiActive ? Boolean(openAiKey) : Boolean(this.anthropic || this.cleanKey(rawAnthropicKey)),
-      keyPresent: openAiActive ? Boolean(openAiKey) : Boolean(rawAnthropicKey && rawAnthropicKey !== 'your_key_here'),
-      keyLength: openAiActive ? openAiKey.length : (rawAnthropicKey?.length || 0),
+      provider: geminiActive ? 'gemini' : openAiActive ? 'openai' : 'anthropic',
+      hasAiClient: geminiActive ? true : openAiActive ? Boolean(openAiKey) : Boolean(this.anthropic || this.cleanKey(rawAnthropicKey)),
+      keyPresent: geminiActive ? true : openAiActive ? Boolean(openAiKey) : Boolean(rawAnthropicKey && rawAnthropicKey !== 'your_key_here'),
+      keyLength: geminiActive ? getGeminiApiKey().length : openAiActive ? openAiKey.length : (rawAnthropicKey?.length || 0),
       hasInvalidKey: this.hasInvalidKey,
-      discoveredModels: openAiActive ? getCandidateOpenAIModels() : ClaudeMusicReasoningProvider.discoveredAnthropicModels,
+      discoveredModels: geminiActive ? getCandidateGeminiModels() : openAiActive ? getCandidateOpenAIModels() : ClaudeMusicReasoningProvider.discoveredAnthropicModels,
       lastErrorDetails: this.lastErrorDetails || ClaudeMusicReasoningProvider.lastStaticErrorDetails,
       activeModelUsed: ClaudeMusicReasoningProvider.lastActiveModelUsed || this.activeModelUsed
     };
@@ -717,7 +720,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     const guardedSystem = systemPrompt + ClaudeMusicReasoningProvider.PROMPT_INJECTION_GUARD;
     const preferGemini =
       isGeminiActive() &&
-      (!isOpenAIActive() || (process.env.AI_PROVIDER || '').trim().toLowerCase() === 'gemini');
+      (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
     if (preferGemini) {
       try {
         const res = await callGeminiSingleShot(guardedSystem, userContent, maxTokens);
@@ -792,7 +795,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     const guardedSystem = systemPrompt + ClaudeMusicReasoningProvider.PROMPT_INJECTION_GUARD;
     const preferGemini =
       isGeminiActive() &&
-      (!isOpenAIActive() || (process.env.AI_PROVIDER || '').trim().toLowerCase() === 'gemini');
+      (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
     if (preferGemini) {
       try {
         const res = await callGeminiMessagesWithTools(guardedSystem, messages, tools, maxTokens);

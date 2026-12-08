@@ -552,17 +552,9 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       });
 
       let response: any;
-      if (isGeminiActive()) {
-        try {
-          response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600);
-        } catch (gemErr: any) {
-          if (isOpenAIActive()) {
-            console.warn('[GeminiChatAgent] Gemini turn fallback to OpenAI:', gemErr?.message || gemErr);
-            response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600);
-          } else {
-            throw gemErr;
-          }
-        }
+      const forceOpenAI = (process.env.AI_PROVIDER || '').trim().toLowerCase() === 'openai';
+      if (isGeminiActive() && !forceOpenAI) {
+        response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600);
       } else {
         response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600);
       }
