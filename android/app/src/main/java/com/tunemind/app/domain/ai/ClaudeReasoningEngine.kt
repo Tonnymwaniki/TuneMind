@@ -842,7 +842,7 @@ object ClaudeReasoningEngine {
                     conn.setRequestProperty("Authorization", "Bearer $token")
                 }
                 conn.connectTimeout = 14_000
-                conn.readTimeout = 28_000
+                conn.readTimeout = 45_000
                 conn.doOutput = true
 
                 OutputStreamWriter(conn.outputStream, "UTF-8").use { writer ->

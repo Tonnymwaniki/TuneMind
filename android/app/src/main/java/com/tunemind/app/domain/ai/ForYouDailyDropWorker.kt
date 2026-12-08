@@ -50,9 +50,12 @@ class ForYouDailyDropWorker(
             val todayNoonKey = NoonDropSchedule.getNoonCycleKey()
 
             // Cost guard: never re-query backend if today's live 12:00 PM cycle is already cached in Room
+            val billingHasPro = com.tunemind.app.billing.TuneMindBillingManager
+                .getInstance(applicationContext).state.value.hasProAccess
+            val requiredCachedCount = if (billingHasPro) 10 else 3
             val existingToday = dao.getByDropDateSnapshot(todayNoonKey)
                 .filter { !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:") }
-            if (existingToday.size >= 10) {
+            if (existingToday.size >= requiredCachedCount) {
                 scheduleNextNoonDrop(applicationContext, replaceExisting = true)
                 return@withContext Result.success()
             }

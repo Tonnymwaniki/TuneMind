@@ -84,6 +84,42 @@ object TuneMindYouTubeEmbedController {
     @Volatile
     private var lastObservedPersistMs: Long = 0L
 
+    @Volatile
+    private var stallWatchdogRunnable: Runnable? = null
+
+    private fun cancelStallWatchdog() {
+        stallWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        stallWatchdogRunnable = null
+    }
+
+    private fun scheduleStallWatchdog(
+        ctx: Context,
+        videoId: String,
+        title: String,
+        artist: String
+    ) {
+        cancelStallWatchdog()
+        val runnable = Runnable {
+            stallWatchdogRunnable = null
+            if (_activeVideoIdFlow.value == videoId && !_isPlayingFlow.value) {
+                Log.w(TAG, "YouTube embed did not enter PLAYING state within 6.5s for '$title' ($videoId) — falling back")
+                handlePlaybackFailureOrStall(ctx, errorCode = -99, title = title, artist = artist, videoId = videoId)
+            }
+        }
+        stallWatchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, 6_500L)
+    }
+
+    private fun checkMediaMutedNotice(ctx: Context): Boolean {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+        val vol = runCatching { am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) }.getOrDefault(1)
+        if (vol == 0) {
+            _statusNoticeFlow.value = "Phone Media Volume is muted (0%) — turn up volume to hear playback."
+            return true
+        }
+        return false
+    }
+
     fun isPlaying(): Boolean = _hasActiveVideoFlow.value && _isPlayingFlow.value
 
     fun hasActiveVideo(): Boolean = _hasActiveVideoFlow.value && !_activeVideoIdFlow.value.isNullOrBlank()
@@ -136,13 +172,16 @@ object TuneMindYouTubeEmbedController {
         _currentArtistFlow.value = artist.trim()
         _activeVideoIdFlow.value = cleanId
         _hasActiveVideoFlow.value = true
-        _isPlayingFlow.value = true
+        // Wait for YouTube IFrame state=1 (PLAYING) before reporting isPlaying=true so Now Playing is never fake.
+        _isPlayingFlow.value = false
         _isBufferingFlow.value = true
         _positionMsFlow.value = 0L
         _durationMsFlow.value = 0L
         lastStateUpdatedMs = System.currentTimeMillis()
         lastObservedPersistMs = 0L
         pendingLoadVideoId = cleanId
+        checkMediaMutedNotice(appCtx)
+        scheduleStallWatchdog(appCtx, cleanId, title.trim(), artist.trim())
 
         mainHandler.post {
             if (isPlayerReady) {
@@ -155,7 +194,7 @@ object TuneMindYouTubeEmbedController {
             context = appCtx,
             title = title.trim(),
             artist = artist.trim(),
-            isPlaying = true,
+            isPlaying = false,
             positionMs = 0L,
             durationMs = 0L
         )
@@ -168,7 +207,7 @@ object TuneMindYouTubeEmbedController {
             trackUri = watchUrl,
             durationMs = 0L,
             positionMs = 0L,
-            playbackStateCode = 3
+            playbackStateCode = 6
         )
         Log.i(TAG, "Started built-in visible YouTube playback for '$title' (videoId=$cleanId)")
         return true
@@ -254,6 +293,7 @@ object TuneMindYouTubeEmbedController {
                 )
             }
         }
+        cancelStallWatchdog()
         _isPlayingFlow.value = false
         _isBufferingFlow.value = false
         pendingLoadVideoId = null
@@ -310,9 +350,13 @@ object TuneMindYouTubeEmbedController {
                 // YouTube IFrame states: -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
                 when (stateCode) {
                     1 -> {
+                        cancelStallWatchdog()
                         _isPlayingFlow.value = true
                         _isBufferingFlow.value = false
-                        _statusNoticeFlow.value = null
+                        val ctxNow = appContext
+                        if (ctxNow == null || !checkMediaMutedNotice(ctxNow)) {
+                            _statusNoticeFlow.value = null
+                        }
                     }
                     2 -> {
                         _isPlayingFlow.value = false
@@ -413,123 +457,109 @@ object TuneMindYouTubeEmbedController {
         fun onError(errorCode: Int) {
             mainHandler.post {
                 Log.w(TAG, "YouTube IFrame reported embed error code=$errorCode")
-                val ctx = appContext
+                val ctx = appContext ?: return@post
                 val title = _currentTitleFlow.value.orEmpty()
                 val artist = _currentArtistFlow.value.orEmpty()
-                val album = currentAlbum
-                val fallbackPreview = previewFallbackUrl
-                val fallbackPkg = _fallbackExternalPkgFlow.value ?: YouTubeMusicProvider.YTM_PACKAGE
-                val fallbackName = _fallbackExternalNameFlow.value ?: "YouTube Music"
-
-                stop(clearMetadata = true)
-                val stayLocked = ctx != null && (
-                    com.tunemind.app.domain.voice.AgentSettingsStore.isStayInTuneMindEnabled(ctx) ||
-                        com.tunemind.app.domain.voice.AgentSettingsStore.isStrictNoAppSwitchEnabled(ctx)
-                    )
-
-                fun playInAppPreviewFallbackOnEmbedError() {
-                    _statusNoticeFlow.value = if (!fallbackPreview.isNullOrBlank() && ctx != null && title.isNotBlank()) {
-                        "YouTube blocked in-app embedding for '$title' (code $errorCode) — playing 30s preview inside TuneMind instead."
-                    } else {
-                        "Kept inside TuneMind — YouTube blocked embedding for '$title' (code $errorCode). Tap 'Open full track in $fallbackName' if you want to switch apps."
-                    }
-                    if (ctx != null && !fallbackPreview.isNullOrBlank() && title.isNotBlank()) {
-                        TuneMindInAppPlayer.playStreamUrl(
-                            context = ctx,
-                            streamUrl = fallbackPreview,
-                            title = title,
-                            artist = artist,
-                            album = album,
-                            expectedDurationMs = 30_000L,
-                            isPreview = true,
-                            fallbackExternalPkg = fallbackPkg,
-                            fallbackExternalName = fallbackName
-                        )
-                    }
-                }
-
-                if (ctx != null && title.isNotBlank() && SpotifyPremiumConnectManager.isConnectedAndPremium(ctx)) {
-                    Thread {
-                        val spotifyRes = SpotifyPremiumConnectManager.playTrackSilently(
-                            context = ctx,
-                            title = title,
-                            artist = artist
-                        )
-                        if (spotifyRes is SpotifyPlayResult.Success) {
-                            mainHandler.post {
-                                _statusNoticeFlow.value =
-                                    "Playing full track '$title' silently on Spotify (${spotifyRes.deviceName})."
-                            }
-                        } else if (!stayLocked && SpotifyMusicProvider().isInstalled(ctx)) {
-                            val trackUri = (spotifyRes as? SpotifyPlayResult.NoActiveDevice)?.trackUri
-                            val rec = com.tunemind.app.domain.recommendation.RecommendedTrack(
-                                id = trackUri ?: title,
-                                title = title,
-                                artist = artist,
-                                reason = "Opening full track in Spotify",
-                                confidence = 0.95f,
-                                spotifyUri = trackUri
-                            )
-                            MusicPlayerAutoLauncher.launchWithAutoPlay(
-                                context = ctx,
-                                providerId = SpotifyMusicProvider.PROVIDER_ID,
-                                displayName = "Spotify",
-                                packageName = SpotifyMusicProvider.SPOTIFY_PACKAGE,
-                                track = rec,
-                                query = "$artist $title".trim(),
-                                deepLinkUri = trackUri,
-                                neverOpenExternalApp = false
-                            )
-                            mainHandler.post {
-                                _statusNoticeFlow.value = "Opened full track '$title' in Spotify."
-                            }
-                        } else {
-                            mainHandler.post {
-                                playInAppPreviewFallbackOnEmbedError()
-                            }
-                        }
-                    }.start()
-                    return@post
-                }
-
-                // Spotify Free Smart Mode (only when Stay-in-TuneMind and Never-Leave Mode allow external switching):
-                val preferSpotifyHandoff = ctx != null &&
-                    !stayLocked &&
-                    title.isNotBlank() &&
-                    SpotifyMusicProvider().isInstalled(ctx) &&
-                    com.tunemind.app.domain.voice.AgentSettingsStore.isSpotifyFreeOpenInSpotifyEnabled(ctx) &&
-                    (fallbackPkg == SpotifyMusicProvider.SPOTIFY_PACKAGE || SpotifyPremiumConnectManager.isConnectedAsFreeTier(ctx))
-
-                if (preferSpotifyHandoff && ctx != null) {
-                    _statusNoticeFlow.value = "Opening full track '$title' in Spotify..."
-                    Thread {
-                        val exactUri = if (SpotifyPremiumConnectManager.isConnected(ctx)) {
-                            SpotifyPremiumConnectManager.searchExactTrackUri(ctx, title, artist)
-                        } else null
-                        val rec = com.tunemind.app.domain.recommendation.RecommendedTrack(
-                            id = exactUri ?: title,
-                            title = title,
-                            artist = artist,
-                            reason = "Opening full track in Spotify instead of 30s preview",
-                            confidence = 0.95f,
-                            spotifyUri = exactUri
-                        )
-                        MusicPlayerAutoLauncher.launchWithAutoPlay(
-                            context = ctx,
-                            providerId = SpotifyMusicProvider.PROVIDER_ID,
-                            displayName = "Spotify",
-                            packageName = SpotifyMusicProvider.SPOTIFY_PACKAGE,
-                            track = rec,
-                            query = "$artist $title".trim(),
-                            deepLinkUri = exactUri,
-                            neverOpenExternalApp = false
-                        )
-                    }.start()
-                    return@post
-                }
-
-                playInAppPreviewFallbackOnEmbedError()
+                val vid = _activeVideoIdFlow.value
+                handlePlaybackFailureOrStall(ctx, errorCode, title, artist, vid)
             }
         }
+    }
+
+    private fun handlePlaybackFailureOrStall(
+        ctx: Context,
+        errorCode: Int,
+        title: String,
+        artist: String,
+        videoId: String?
+    ) {
+        cancelStallWatchdog()
+        val album = currentAlbum
+        val fallbackPreview = previewFallbackUrl
+        val fallbackPkg = _fallbackExternalPkgFlow.value ?: YouTubeMusicProvider.YTM_PACKAGE
+        val fallbackName = _fallbackExternalNameFlow.value ?: "YouTube Music"
+
+        stop(clearMetadata = true)
+        val strictLocked = com.tunemind.app.domain.voice.AgentSettingsStore.isStrictNoAppSwitchEnabled(ctx)
+
+        fun playInAppPreviewFallbackOnEmbedError() {
+            if (!fallbackPreview.isNullOrBlank() && title.isNotBlank()) {
+                _statusNoticeFlow.value = "YouTube couldn't play in-app (code $errorCode) — playing preview inside TuneMind."
+                TuneMindInAppPlayer.playStreamUrl(
+                    context = ctx,
+                    streamUrl = fallbackPreview,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    expectedDurationMs = 30_000L,
+                    isPreview = true,
+                    fallbackExternalPkg = fallbackPkg,
+                    fallbackExternalName = fallbackName
+                )
+            } else {
+                _statusNoticeFlow.value = "YouTube couldn't play '$title' in-app (code $errorCode). Tap Open in $fallbackName to play externally."
+            }
+        }
+
+        if (title.isNotBlank() && SpotifyPremiumConnectManager.isConnectedAndPremium(ctx)) {
+            Thread {
+                val spotifyRes = SpotifyPremiumConnectManager.playTrackSilently(
+                    context = ctx,
+                    title = title,
+                    artist = artist
+                )
+                if (spotifyRes is SpotifyPlayResult.Success) {
+                    mainHandler.post {
+                        _statusNoticeFlow.value = "Playing full track '$title' silently on Spotify (${spotifyRes.deviceName})."
+                    }
+                } else if (!strictLocked) {
+                    val rec = com.tunemind.app.domain.recommendation.RecommendedTrack(
+                        id = videoId ?: title,
+                        title = title,
+                        artist = artist,
+                        reason = "Opening full track externally",
+                        confidence = 0.95f,
+                        providerTrackId = videoId
+                    )
+                    MusicPlayerAutoLauncher.openFullTrackExternally(
+                        context = ctx,
+                        title = title,
+                        artist = artist,
+                        packageName = fallbackPkg,
+                        displayName = fallbackName,
+                        explicitUrlOrDeepLink = videoId?.let { "https://music.youtube.com/watch?v=$it" }
+                    )
+                    mainHandler.post {
+                        _statusNoticeFlow.value = "Opened '$title' in $fallbackName."
+                    }
+                } else {
+                    mainHandler.post { playInAppPreviewFallbackOnEmbedError() }
+                }
+            }.start()
+            return
+        }
+
+        if (!strictLocked && title.isNotBlank()) {
+            val ytPkg = if (fallbackPkg.contains("youtube", ignoreCase = true)) {
+                fallbackPkg
+            } else {
+                YouTubeMusicProvider.YTM_PACKAGE
+            }
+            val ytLabel = if (ytPkg == YouTubeMusicProvider.YTM_PACKAGE) "YouTube Music" else fallbackName
+            _statusNoticeFlow.value = "In-app YouTube blocked — opening '$title' in $ytLabel..."
+            Thread {
+                MusicPlayerAutoLauncher.openFullTrackExternally(
+                    context = ctx,
+                    title = title,
+                    artist = artist,
+                    packageName = ytPkg,
+                    displayName = ytLabel,
+                    explicitUrlOrDeepLink = videoId?.let { "https://music.youtube.com/watch?v=$it" }
+                )
+            }.start()
+            return
+        }
+
+        playInAppPreviewFallbackOnEmbedError()
     }
 }

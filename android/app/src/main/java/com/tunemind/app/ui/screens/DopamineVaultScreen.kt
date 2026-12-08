@@ -154,6 +154,7 @@ fun DopamineVaultScreen(
     vaultTransitions: List<VaultStateTransitionEntity> = emptyList(),
     vaultPlayLogs: List<CrossAppPlayLogEntity> = emptyList(),
     onMarkTransitionsSeen: () -> Unit = {},
+    onEnsureForYouLoaded: () -> Unit = {},
     onOpenGuide: () -> Unit = {}
 ) {
     val theme = LocalAdaptiveTheme.current
@@ -168,6 +169,8 @@ fun DopamineVaultScreen(
         onTickVaultLifecycle()
         if (selectedTab == 0 || selectedTab == 1) {
             onMarkTransitionsSeen()
+        } else if (selectedTab == 2) {
+            onEnsureForYouLoaded()
         }
     }
 
@@ -905,9 +908,7 @@ fun DopamineVaultScreen(
                     }
 
                     if (currentTab == 2) {
-                        val todayKey = learningState.dropDateKey.ifBlank {
-                            com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
-                        }
+                        val todayKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
                         val activeRecs = forYouPicks.filter {
                             !it.isDismissed && it.dropDateKey == todayKey
                         }

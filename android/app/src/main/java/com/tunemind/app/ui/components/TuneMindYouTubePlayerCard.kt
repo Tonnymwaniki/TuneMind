@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.tunemind.app.provider.TuneMindYouTubeEmbedController
 
-private const val YOUTUBE_PLAYER_ORIGIN = "https://com.tunemind.app"
+private const val YOUTUBE_PLAYER_ORIGIN = "https://tunemind.co"
 
 private fun buildYouTubeEmbedHtml(): String = """
 <!DOCTYPE html>
@@ -91,26 +91,26 @@ private fun buildYouTubeEmbedHtml(): String = """
         enablejsapi: 1,
         origin: '$YOUTUBE_PLAYER_ORIGIN'
       },
-      events: {
-        onReady: function() {
-          try { TuneMindYT.onPlayerReady(); } catch (e) {}
-        },
-        onStateChange: function(ev) {
-          try { TuneMindYT.onStateChange(ev.data); } catch (e) {}
-          if (ev.data === 1) {
-            startTicker();
-          } else if (ev.data === 0 || ev.data === 2) {
+        events: {
+          onReady: function() {
+            try { TuneMindYT.onPlayerReady(); } catch (e) {}
+          },
+          onStateChange: function(ev) {
+            try { TuneMindYT.onStateChange(ev.data); } catch (e) {}
+            if (ev.data === 1) {
+              startTicker();
+            } else if (ev.data === 0 || ev.data === 2) {
+              stopTicker();
+              reportProgress();
+            }
+          },
+          onError: function(ev) {
             stopTicker();
-            reportProgress();
+            try { TuneMindYT.onError(ev.data); } catch (e) {}
           }
-        },
-        onError: function(ev) {
-          stopTicker();
-          try { TuneMindYT.onError(ev.data); } catch (e) {}
         }
-      }
-    });
-  }
+      });
+    }
 
   function reportProgress() {
     if (!tmPlayer || typeof tmPlayer.getCurrentTime !== 'function') return;
@@ -135,11 +135,28 @@ private fun buildYouTubeEmbedHtml(): String = """
 
   window.tmLoadVideo = function(videoId) {
     if (tmPlayer && typeof tmPlayer.loadVideoById === 'function') {
-      tmPlayer.loadVideoById(videoId);
+      try {
+        tmPlayer.unMute && tmPlayer.unMute();
+        tmPlayer.setVolume && tmPlayer.setVolume(100);
+        tmPlayer.loadVideoById({ videoId: videoId, startSeconds: 0 });
+        setTimeout(function() {
+          try {
+            if (tmPlayer && typeof tmPlayer.getPlayerState === 'function' && tmPlayer.getPlayerState() !== 1) {
+              tmPlayer.playVideo && tmPlayer.playVideo();
+            }
+          } catch (e) {}
+        }, 750);
+      } catch (e) {
+        tmPlayer.loadVideoById(videoId);
+      }
     }
   };
   window.tmPlayVideo = function() {
     if (tmPlayer && typeof tmPlayer.playVideo === 'function') {
+      try {
+        tmPlayer.unMute && tmPlayer.unMute();
+        tmPlayer.setVolume && tmPlayer.setVolume(100);
+      } catch (e) {}
       tmPlayer.playVideo();
     }
   };

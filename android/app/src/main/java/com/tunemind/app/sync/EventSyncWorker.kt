@@ -79,11 +79,18 @@ class EventSyncWorker(
         val baseUrl = SyncConfig.baseUrl(applicationContext)
         Log.i(TAG, "Backend URL resolved to: $baseUrl")
         val url = URL("$baseUrl/api/v1/events")
+        val accessToken = runCatching {
+            com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(applicationContext).getAccessToken()
+        }.getOrDefault("")
+        if (accessToken.isBlank()) {
+            Log.d(TAG, "Deferring event sync until user auth token is available")
+            return Result.retry()
+        }
 
         val responseJson: String
         try {
             Log.i(TAG, "POSTing ${observations.size} events to $url")
-            responseJson = httpPost(url, requestBody)
+            responseJson = httpPost(url, requestBody, accessToken)
             Log.i(TAG, "HTTP response received (${responseJson.length} chars)")
         } catch (e: Exception) {
             Log.e(TAG, "Network error delivering ${observations.size} events", e)
@@ -109,11 +116,14 @@ class EventSyncWorker(
         return Result.success()
     }
 
-    private fun httpPost(url: URL, body: String): String {
+    private fun httpPost(url: URL, body: String, accessToken: String = ""): String {
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
+            if (accessToken.isNotBlank()) {
+                conn.setRequestProperty("Authorization", "Bearer $accessToken")
+            }
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = READ_TIMEOUT_MS
             conn.doOutput = true

@@ -4,13 +4,17 @@ import android.content.Context
 import android.media.session.PlaybackState
 import android.util.Log
 import com.tunemind.app.data.ingestion.UniversalMusicVisualRepository
+import com.tunemind.app.domain.event.ObservationEventType
 import com.tunemind.app.domain.memory.ListeningPlayDeduplicator
 import com.tunemind.app.domain.model.PlaybackObservation
 import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.voice.AgentSettingsStore
+import com.tunemind.app.media.ActivePlaybackSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -52,6 +56,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
     )
 
     private val activeByPackage = ConcurrentHashMap<String, ActiveSessionState>()
+    private val pendingFlushJobs = ConcurrentHashMap<String, Job>()
+    private val lastHeartbeatAtByTrack = ConcurrentHashMap<String, Long>()
     private val lastCountedPlayAtByKey = ConcurrentHashMap<String, Long>()
     private val lastAnyPkgPlayAtByKey = ConcurrentHashMap<String, Long>()
 
@@ -59,17 +65,92 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
     private var backfillChecked = false
 
     fun resetInMemoryState() {
+        pendingFlushJobs.values.forEach { it.cancel() }
+        pendingFlushJobs.clear()
+        lastHeartbeatAtByTrack.clear()
         activeByPackage.clear()
         lastCountedPlayAtByKey.clear()
         lastAnyPkgPlayAtByKey.clear()
         backfillChecked = false
     }
 
+    fun onLiveSnapshotHeartbeat(snap: ActivePlaybackSnapshot) {
+        if (!snap.isPlaying) return
+        val cleanTitle = snap.title.trim().takeIf { it.isNotEmpty() } ?: return
+        val pkg = snap.packageName.trim().takeIf { it.isNotEmpty() } ?: "unknown_player"
+        val cleanArtist = snap.artist.trim().ifBlank { "Unknown Artist" }
+        if (ListeningPlayDeduplicator.isExcludedBrowserOrWeb(pkg, cleanTitle, cleanArtist)) return
+        val nowMs = System.currentTimeMillis()
+        val hbKey = "$pkg::${TrackIdentityResolver.buildNormalizedMatchKey(cleanTitle, cleanArtist)}"
+        val lastHb = lastHeartbeatAtByTrack[hbKey] ?: 0L
+        if (nowMs - lastHb < 2_000L) return
+        lastHeartbeatAtByTrack[hbKey] = nowMs
+        onObservation(
+            PlaybackObservation(
+                eventId = UUID.randomUUID().toString(),
+                observerSessionId = "live_snapshot_heartbeat",
+                eventType = ObservationEventType.PLAYBACK_STATE_CHANGED,
+                eventTimeMs = nowMs,
+                sourcePackage = pkg,
+                trackTitle = cleanTitle,
+                trackArtist = cleanArtist,
+                trackAlbum = snap.album,
+                playbackStateCode = snap.playbackStateCode,
+                positionMs = snap.positionMs,
+                durationMs = snap.durationMs
+            )
+        )
+    }
+
+    private fun scheduleVerificationTimer(pkg: String, session: ActiveSessionState) {
+        pendingFlushJobs.remove(pkg)?.cancel()
+        if (session.flushedAsPlay) return
+        val isPlayingState = session.lastStateCode == null || session.lastStateCode == PlaybackState.STATE_PLAYING
+        if (!isPlayingState) return
+        val remainingMs = (MIN_VERIFIED_PLAY_MS - maxOf(session.activeDwellMs, session.maxPositionMs))
+            .coerceIn(750L, MIN_VERIFIED_PLAY_MS + 500L)
+        pendingFlushJobs[pkg] = scope.launch {
+            delay(remainingMs + 400L)
+            val current = activeByPackage[pkg] ?: return@launch
+            if (current !== session || current.flushedAsPlay) return@launch
+            val stillPlaying = current.lastStateCode == null || current.lastStateCode == PlaybackState.STATE_PLAYING
+            if (!stillPlaying) return@launch
+            val nowMs = System.currentTimeMillis()
+            val extra = (nowMs - current.lastEventAtMs).coerceIn(0L, MAX_DELTA_MS)
+            current.activeDwellMs += extra
+            current.lastEventAtMs = nowMs
+            val estimatedListened = maxOf(current.activeDwellMs, current.maxPositionMs)
+            if (qualifiesAsVerifiedPlay(estimatedListened, current.durationMs)) {
+                current.flushedAsPlay = true
+                persistVerifiedSessionAsync(current, isCompletion = false)
+            }
+        }
+    }
+
     fun onObservation(obs: PlaybackObservation) {
         if (AgentSettingsStore.isPrivateSessionEnabled(appContext)) return
         if (obs.observerSessionId == "spotify_web_api_ingestion") return
-        val title = obs.trackTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val pkg = obs.sourcePackage?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown_player"
+        val rawTitle = obs.trackTitle?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawTitle == null) {
+            pendingFlushJobs.remove(pkg)?.cancel()
+            val stopped = activeByPackage.remove(pkg)
+            if (stopped != null) {
+                val gap = (obs.eventTimeMs - stopped.lastEventAtMs).coerceIn(0L, MAX_DELTA_MS)
+                if (stopped.lastStateCode == PlaybackState.STATE_PLAYING && gap > 0L) {
+                    stopped.activeDwellMs += minOf(gap, (stopped.durationMs.takeIf { it > 0L } ?: 210_000L))
+                }
+                val estimatedListened = maxOf(stopped.activeDwellMs, stopped.maxPositionMs)
+                if (!stopped.flushedAsPlay && qualifiesAsVerifiedPlay(estimatedListened, stopped.durationMs)) {
+                    stopped.flushedAsPlay = true
+                    persistVerifiedSessionAsync(stopped, isCompletion = true)
+                } else if (stopped.flushedAsPlay && estimatedListened > 8_000L) {
+                    updateSessionDurationDeltaAsync(stopped, estimatedListened)
+                }
+            }
+            return
+        }
+        val title = rawTitle
         val artist = obs.trackArtist?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown Artist"
         if (ListeningPlayDeduplicator.isExcludedBrowserOrWeb(pkg, title, artist)) return
 
@@ -122,10 +203,20 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
 
             val estimatedListened = maxOf(prev.activeDwellMs, prev.maxPositionMs)
             if (!prev.flushedAsPlay && qualifiesAsVerifiedPlay(estimatedListened, prev.durationMs)) {
+                pendingFlushJobs.remove(pkg)?.cancel()
                 prev.flushedAsPlay = true
                 persistVerifiedSessionAsync(prev, isCompletion = false)
+            } else if (!prev.flushedAsPlay) {
+                if (prev.lastStateCode == null || prev.lastStateCode == PlaybackState.STATE_PLAYING) {
+                    scheduleVerificationTimer(pkg, prev)
+                } else {
+                    pendingFlushJobs.remove(pkg)?.cancel()
+                }
+            } else if (estimatedListened > 8_000L) {
+                updateSessionDurationDeltaAsync(prev, estimatedListened)
             }
         } else {
+            pendingFlushJobs.remove(pkg)?.cancel()
             if (prev != null) {
                 val gap = (obs.eventTimeMs - prev.lastEventAtMs).coerceIn(0L, MAX_DELTA_MS)
                 if (prev.lastStateCode == PlaybackState.STATE_PLAYING && gap > 0L) {
@@ -135,12 +226,12 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                 if (!prev.flushedAsPlay && qualifiesAsVerifiedPlay(estimatedListened, prev.durationMs)) {
                     prev.flushedAsPlay = true
                     persistVerifiedSessionAsync(prev, isCompletion = true)
-                } else if (prev.flushedAsPlay && estimatedListened > 22_000L) {
+                } else if (prev.flushedAsPlay && estimatedListened > 8_000L) {
                     updateSessionDurationDeltaAsync(prev, estimatedListened)
                 }
             }
 
-            activeByPackage[pkg] = ActiveSessionState(
+            val nextSession = ActiveSessionState(
                 canonicalKey = key,
                 trackId = trackId,
                 title = title,
@@ -151,10 +242,17 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                 lastEventAtMs = obs.eventTimeMs,
                 maxPositionMs = pos,
                 durationMs = dur,
-                activeDwellMs = 0L,
+                activeDwellMs = pos.coerceAtMost(MIN_VERIFIED_PLAY_MS),
                 lastStateCode = stateCode,
                 flushedAsPlay = false
             )
+            activeByPackage[pkg] = nextSession
+            if (qualifiesAsVerifiedPlay(maxOf(nextSession.activeDwellMs, nextSession.maxPositionMs), nextSession.durationMs)) {
+                nextSession.flushedAsPlay = true
+                persistVerifiedSessionAsync(nextSession, isCompletion = false)
+            } else {
+                scheduleVerificationTimer(pkg, nextSession)
+            }
         }
     }
 
@@ -483,7 +581,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         private const val TAG = "CrossAppPlayRecorder"
         private const val MERGE_WINDOW_MS = 210_000L // 3.5 minutes same-track session collapse
         private const val CROSS_PKG_MIRROR_WINDOW_MS = 90_000L // Prevent simultaneous cross-controller mirror duplicates
-        private const val MIN_VERIFIED_PLAY_MS = 18_000L
+        private const val MIN_VERIFIED_PLAY_MS = 5_000L
         private const val MAX_DELTA_MS = 300_000L
 
         @Volatile

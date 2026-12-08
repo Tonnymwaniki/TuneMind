@@ -90,3 +90,47 @@ CREATE INDEX IF NOT EXISTS idx_vault_transitions_user_time
 
 CREATE INDEX IF NOT EXISTS idx_vault_transitions_user_rec
     ON vault_state_transitions (user_id, recording_id, transitioned_at_ms DESC);
+
+-- Row Level Security (strict per-user privacy + Render backend service_role access)
+ALTER TABLE public.vault_model_configurations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Service role full access to vault_model_configurations" ON public.vault_model_configurations;
+CREATE POLICY "Service role full access to vault_model_configurations"
+    ON public.vault_model_configurations
+    FOR ALL
+    USING (auth.role() = 'service_role')
+    WITH CHECK (auth.role() = 'service_role');
+
+DROP POLICY IF EXISTS "Authenticated users can read vault_model_configurations" ON public.vault_model_configurations;
+CREATE POLICY "Authenticated users can read vault_model_configurations"
+    ON public.vault_model_configurations
+    FOR SELECT
+    USING (auth.role() IN ('authenticated', 'service_role'));
+
+ALTER TABLE public.user_song_vault_states ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Service role full access to user_song_vault_states" ON public.user_song_vault_states;
+CREATE POLICY "Service role full access to user_song_vault_states"
+    ON public.user_song_vault_states
+    FOR ALL
+    USING (auth.role() = 'service_role')
+    WITH CHECK (auth.role() = 'service_role');
+
+DROP POLICY IF EXISTS "Users manage own user_song_vault_states" ON public.user_song_vault_states;
+CREATE POLICY "Users manage own user_song_vault_states"
+    ON public.user_song_vault_states
+    FOR ALL
+    USING (auth.uid()::text = user_id)
+    WITH CHECK (auth.uid()::text = user_id);
+
+ALTER TABLE public.vault_state_transitions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Service role full access to vault_state_transitions" ON public.vault_state_transitions;
+CREATE POLICY "Service role full access to vault_state_transitions"
+    ON public.vault_state_transitions
+    FOR ALL
+    USING (auth.role() = 'service_role')
+    WITH CHECK (auth.role() = 'service_role');
+
+DROP POLICY IF EXISTS "Users read own vault_state_transitions" ON public.vault_state_transitions;
+CREATE POLICY "Users read own vault_state_transitions"
+    ON public.vault_state_transitions
+    FOR SELECT
+    USING (auth.uid()::text = user_id);

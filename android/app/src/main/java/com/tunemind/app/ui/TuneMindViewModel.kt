@@ -42,6 +42,7 @@ import com.tunemind.app.data.local.DetectedPlayerTab
 import com.tunemind.app.data.local.TrackVisualCacheEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -523,15 +524,19 @@ class TuneMindViewModel : ViewModel() {
         return built
     }
 
+    fun syncLiveMediaObserverNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions(force = true)
+                publishAuthoritativeNowPlayingNow()
+            }
+        }
+    }
+
     fun setUiForegroundActive(active: Boolean) {
         uiForegroundActive = active
         if (active) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions()
-                    publishAuthoritativeNowPlayingNow()
-                }
-            }
+            syncLiveMediaObserverNow()
         }
     }
 
@@ -608,6 +613,18 @@ class TuneMindViewModel : ViewModel() {
         }
         val liveSnapObs = activeSnap?.let { snap ->
             val ageMs = (android.os.SystemClock.elapsedRealtime() - snap.updatedAtElapsedMs).coerceIn(0L, 12 * 60 * 1000L)
+            val snapCanonId = TrackIdentityResolver.resolveCanonicalTrackId(
+                title = snap.title,
+                artist = snap.artist
+            )
+            val resolvedDurationMs = if (snap.durationMs > 0L) {
+                snap.durationMs
+            } else {
+                cachedCrossAppTracksForStats.firstOrNull { tr ->
+                    (snapCanonId.isNotBlank() && tr.trackId == snapCanonId) ||
+                        ListeningPlayDeduplicator.isSameTrack(tr.title, tr.artist, null, snap.title, snap.artist, null)
+                }?.durationMs?.takeIf { it > 0L } ?: 0L
+            }
             NowPlayingObservation(
                 title = snap.title,
                 artist = snap.artist,
@@ -616,13 +633,10 @@ class TuneMindViewModel : ViewModel() {
                 isPlaying = snap.isPlaying,
                 playbackStateCode = snap.playbackStateCode,
                 positionMs = snap.positionMs,
-                durationMs = snap.durationMs,
+                durationMs = resolvedDurationMs,
                 speed = snap.speed,
                 updatedAtMs = nowMs - ageMs,
-                trackId = TrackIdentityResolver.resolveCanonicalTrackId(
-                    title = snap.title,
-                    artist = snap.artist
-                )
+                trackId = snapCanonId
             )
         }
 
@@ -684,15 +698,19 @@ class TuneMindViewModel : ViewModel() {
                 )
             val livePlayingOtherTrackAfterGrace = liveSnapObs != null &&
                 liveSnapObs.isPlaying &&
-                (nowMs - overrideObs.updatedAtMs) >= 1_800L
+                (nowMs - overrideObs.updatedAtMs) >= 1_500L
             if (liveAlreadySwitched || livePlayingOtherTrackAfterGrace) {
-                // Real live playback on Spotify/Boomplay/Audiomack always beats optimistic pending
                 manualActiveTrackOverride = null
                 manualLaunchPendingUntilMs = 0L
                 manualLaunchPendingTitle = null
             } else {
                 return overrideObs
             }
+        } else if (overrideObs != null && nowMs >= manualLaunchPendingUntilMs) {
+            // Grace window elapsed: never freeze Now Playing on a stale requested track override
+            manualActiveTrackOverride = null
+            manualLaunchPendingUntilMs = 0L
+            manualLaunchPendingTitle = null
         }
 
         // 1. Any actively playing real source wins immediately
@@ -704,14 +722,13 @@ class TuneMindViewModel : ViewModel() {
             return deviceObsCandidate
         }
 
-        // 2. When paused/stopped: pick newest non-playing source
+        // 2. When paused/buffering/switching tracks: real live media observer always wins over expired override
         val candidates = listOfNotNull(
             liveSnapObs,
             inAppObs,
             deviceObsCandidate
         )
         return candidates.maxByOrNull { it.updatedAtMs }
-            ?: overrideObs
             ?: _homeState.value.nowPlaying?.copy(isPlaying = false, playbackStateCode = 2)
     }
 
@@ -746,6 +763,12 @@ class TuneMindViewModel : ViewModel() {
                     refreshLiveListeningStatsNow()
                 }
                 return
+            }
+
+            if (incomingSnap.isPlaying && incomingSnap.title.isNotBlank()) {
+                AppHolder.context?.let { ctx ->
+                    CrossAppPlayRecorder.getInstance(ctx).onLiveSnapshotHeartbeat(incomingSnap)
+                }
             }
 
             if (incomingSnap.isPlaying || !currentSnapIsFreshPlaying || samePackage) {
@@ -893,6 +916,24 @@ class TuneMindViewModel : ViewModel() {
 
     fun isTrackCurrentlyPlaying(title: String?, artist: String?, spotifyUri: String? = null): Boolean {
         if (title.isNullOrBlank()) return false
+        if (com.tunemind.app.provider.TuneMindYouTubeEmbedController.isPlaying()) {
+            val ytTitle = com.tunemind.app.provider.TuneMindYouTubeEmbedController.currentTitleFlow.value
+            val ytArtist = com.tunemind.app.provider.TuneMindYouTubeEmbedController.currentArtistFlow.value
+            if (!ytTitle.isNullOrBlank() &&
+                ListeningPlayDeduplicator.isSameTrack(ytTitle, ytArtist, null, title, artist, spotifyUri)
+            ) {
+                return true
+            }
+        }
+        if (com.tunemind.app.provider.TuneMindInAppPlayer.isPlaying()) {
+            val inAppTitle = com.tunemind.app.provider.TuneMindInAppPlayer.currentTitleFlow.value
+            val inAppArtist = com.tunemind.app.provider.TuneMindInAppPlayer.currentArtistFlow.value
+            if (!inAppTitle.isNullOrBlank() &&
+                ListeningPlayDeduplicator.isSameTrack(inAppTitle, inAppArtist, null, title, artist, spotifyUri)
+            ) {
+                return true
+            }
+        }
         val nowPlaying = _homeState.value.nowPlaying ?: return false
         if (!nowPlaying.isPlaying) return false
         return ListeningPlayDeduplicator.isSameTrack(
@@ -1399,6 +1440,8 @@ class TuneMindViewModel : ViewModel() {
 
     @Volatile
     private var autoTriggeredNoonCycleKey: String? = null
+    private var lastFailedCycleAttemptAtMs: Long = 0L
+    private var lastFailedCycleKey: String? = null
 
     private val _isReasoningLoading = MutableStateFlow<Boolean>(false)
     val isReasoningLoading: StateFlow<Boolean> = _isReasoningLoading.asStateFlow()
@@ -1582,21 +1625,25 @@ class TuneMindViewModel : ViewModel() {
             isPlaying = true,
             playbackStateCode = 3,
             positionMs = 0L,
-            durationMs = 210_000L,
+            durationMs = 0L,
             speed = 1.0f,
             updatedAtMs = now,
             trackId = canonical.trackId,
             spotifyUri = canonical.spotifyUri
         )
+        val appPkg = AppHolder.context?.packageName
+        if (!sourcePackage.equals(appPkg, ignoreCase = true) && !sourcePackage.equals("tunemind_inapp", ignoreCase = true)) {
+            com.tunemind.app.provider.TuneMindInAppPlayer.clearIfNotPlaying()
+            com.tunemind.app.provider.TuneMindYouTubeEmbedController.clearIfNotPlaying()
+        }
         com.tunemind.app.provider.MusicPlayerAutoLauncher.recordDispatchedTrack(cleanTitle)
         synchronized(upNextHandoverLock) {
             if (isExplicitSelection) {
                 handoverGeneration++
-                explicitTrackSuppressedUntilMs = now + 22_000L
                 lastExplicitTrackTitle = cleanTitle
             }
             manualLaunchPendingTitle = cleanTitle
-            manualLaunchPendingUntilMs = now + 7_000L
+            manualLaunchPendingUntilMs = now + 5_500L
             manualActiveTrackOverride = nowObs
             queueMonitoredTitle = cleanTitle
             queueMonitoredArtist = cleanArtist
@@ -1612,12 +1659,11 @@ class TuneMindViewModel : ViewModel() {
             queueHandoverInFlight = false
         }
         _homeState.value = _homeState.value.copy(nowPlaying = nowObs)
-        markTrackPlayedFromQueueOrExternal(cleanTitle, cleanArtist, null)
         syncAtmosphereToTrack(cleanTitle, cleanArtist)
         refreshLiveListeningStatsNow()
         viewModelScope.launch {
-            kotlinx.coroutines.delay(1_400L)
-            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions()
+            kotlinx.coroutines.delay(1_200L)
+            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions(force = true)
             publishAuthoritativeNowPlayingNow()
         }
     }
@@ -2608,12 +2654,12 @@ class TuneMindViewModel : ViewModel() {
         inAppCompletionQueueListener = completionListener
         com.tunemind.app.provider.TuneMindInAppPlayer.addOnTrackCompletedListener(completionListener)
 
-        // Real-time Auto Queue Override + immediate Now Playing sync loop (dispatched off caller/Main thread)
+        // External player track transitions & end-of-song playback belong to the external player;
+        // TuneMind acts purely as the authoritative media observer & HUD without hijacking autoplay.
         val snapListener: (com.tunemind.app.media.ActivePlaybackSnapshot) -> Unit = { snap ->
             snapshotDispatchJob?.cancel()
             snapshotDispatchJob = viewModelScope.launch(Dispatchers.Default) {
                 publishAuthoritativeNowPlayingNow(snap)
-                handleSnapshotForUpNextAutoOverride(snap)
             }
         }
         snapshotMonitorListener = snapListener
@@ -2621,13 +2667,12 @@ class TuneMindViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.Default) {
             while (true) {
                 val ctx = AppHolder.context
-                val overrideOn = ctx != null && com.tunemind.app.domain.voice.AgentSettingsStore.isUpNextAutoOverrideEnabled(ctx)
                 val isPlayingNow = _homeState.value.nowPlaying?.isPlaying == true
                 kotlinx.coroutines.delay(
                     when {
-                        overrideOn && (isPlayingNow || expectedHandoverTargetTrack != null) -> 1200L
-                        uiForegroundActive -> 3000L
-                        else -> 8000L
+                        uiForegroundActive && isPlayingNow -> 1_500L
+                        uiForegroundActive -> 2_500L
+                        else -> 8_000L
                     }
                 )
                 if (ctx == null) continue
@@ -2635,9 +2680,6 @@ class TuneMindViewModel : ViewModel() {
                 val snap = listener?.getActivePlaybackSnapshot()
                 if (snap != null) {
                     publishAuthoritativeNowPlayingNow(snap)
-                    if (overrideOn) {
-                        handleSnapshotForUpNextAutoOverride(snap)
-                    }
                 } else {
                     publishAuthoritativeNowPlayingNow()
                 }
@@ -3035,13 +3077,16 @@ class TuneMindViewModel : ViewModel() {
                         val todayNoonKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
                         if (autoTriggeredNoonCycleKey != todayNoonKey && !_isDiscovering.value) {
                             val hasDropInFlow = _aiDiscoveryCrate.value.any {
-                                it.dropDateKey == todayNoonKey && !it.isDismissed
+                                it.dropDateKey == todayNoonKey &&
+                                    !it.isDismissed &&
+                                    !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
                             }
                             if (hasDropInFlow) {
                                 autoTriggeredNoonCycleKey = todayNoonKey
                             } else {
                                 val hasDropInRoom = withContext(Dispatchers.IO) {
-                                    (aiRecDao?.getByDropDateSnapshot(todayNoonKey) ?: emptyList()).isNotEmpty()
+                                    (aiRecDao?.getByDropDateSnapshot(todayNoonKey) ?: emptyList())
+                                        .any { !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:") }
                                 }
                                 autoTriggeredNoonCycleKey = todayNoonKey
                                 if (!hasDropInRoom) {
@@ -3275,10 +3320,10 @@ class TuneMindViewModel : ViewModel() {
     private fun scheduleMediaSessionResync(targetPkg: String?) {
         viewModelScope.launch {
             kotlinx.coroutines.delay(400L)
-            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions()
+            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions(force = true)
             publishAuthoritativeNowPlayingNow()
             kotlinx.coroutines.delay(950L)
-            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions()
+            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions(force = true)
             publishAuthoritativeNowPlayingNow()
         }
     }
@@ -3375,14 +3420,10 @@ class TuneMindViewModel : ViewModel() {
         }
     }
 
-    fun skipNext(respectAutoQueue: Boolean = true) {
+    fun skipNext(respectAutoQueue: Boolean = false) {
         val ctx = AppHolder.context
-        val hasActiveTrack = isInAppPlayerCurrent() ||
-            com.tunemind.app.provider.TuneMindYouTubeEmbedController.hasActiveVideo() ||
-            !_homeState.value.nowPlaying?.title.isNullOrBlank()
-        val autoQueueActive = ctx != null &&
-            com.tunemind.app.domain.voice.AgentSettingsStore.isUpNextAutoOverrideEnabled(ctx)
-        if (!hasActiveTrack || (respectAutoQueue && (autoQueueActive || isInAppPlayerCurrent()))) {
+        if (respectAutoQueue && isInAppPlayerCurrent() && !com.tunemind.app.provider.TuneMindYouTubeEmbedController.hasActiveVideo()) {
+            // In-app preview/local player can advance locally only when explicitly requested
             if (playNextFromQueue(resolveActiveMediaPackage())) return
         }
 
@@ -5154,6 +5195,29 @@ class TuneMindViewModel : ViewModel() {
         }
     }
 
+    fun ensureTodayForYouLoaded() {
+        if (!_isForYouAiEnabled.value) return
+        if (_isDiscovering.value || forYouDiscoveryJob?.isActive == true) return
+        val todayNoonKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
+        val liveToday = _aiDiscoveryCrate.value.filter {
+            it.dropDateKey == todayNoonKey &&
+                !it.isDismissed &&
+                !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
+        }
+        val billingHasPro = _billingState.value.hasProAccess
+        val requiredCount = if (billingHasPro) 10 else 3
+        if (liveToday.size >= requiredCount) {
+            autoTriggeredNoonCycleKey = todayNoonKey
+            return
+        }
+        val now = System.currentTimeMillis()
+        val canRetryFailedCycle =
+            lastFailedCycleKey == todayNoonKey && (now - lastFailedCycleAttemptAtMs) > 45_000L
+        if (autoTriggeredNoonCycleKey != todayNoonKey || canRetryFailedCycle) {
+            triggerChronoDiscovery(forceRefresh = false)
+        }
+    }
+
     /**
      * Triggers Self-Learning AI Discovery tuned to the user's 12:00 PM local-timezone cycle.
      * When [forceRefresh] is true or today's 12:00 PM cycle has not been generated yet,
@@ -5164,12 +5228,16 @@ class TuneMindViewModel : ViewModel() {
             _isDiscovering.value = false
             return
         }
+        if (!forceRefresh && (forYouDiscoveryJob?.isActive == true || _isDiscovering.value)) {
+            return
+        }
         val ctx = AppHolder.context ?: return
-        forYouDiscoveryJob?.cancel()
+        val previousJob = if (forceRefresh) forYouDiscoveryJob else null
         forYouDiscoveryJob = viewModelScope.launch {
             try {
+                previousJob?.cancel()
+                previousJob?.join()
                 if (!_isForYouAiEnabled.value) return@launch
-                if (_isDiscovering.value) return@launch
 
                 val todayNoonKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
                 com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.warmupLocalLibraryAsync(
@@ -5439,62 +5507,88 @@ class TuneMindViewModel : ViewModel() {
                 )
 
                 if (newRecs.isNotEmpty()) {
-                    val verifiedRecs = withContext(Dispatchers.IO) {
-                        val spConnected = com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnected(ctx)
-                        newRecs.map { rec ->
-                            val existingValidSpotifyUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
-                            val resolved = runCatching {
-                                com.tunemind.app.provider.UniversalTrackResolver.resolveTrackBlocking(
-                                    context = ctx,
-                                    cleanTitle = rec.title,
-                                    cleanArtist = rec.artist,
-                                    fullQuery = "${rec.title} ${rec.artist}".trim()
-                                )
-                            }.getOrNull()?.takeIf {
-                                com.tunemind.app.provider.UniversalTrackResolver.isStrictTitleArtistMatch(
-                                    rec.title,
-                                    rec.artist,
-                                    it.cleanTitle,
-                                    it.cleanArtist
-                                )
-                            }
-                            val spUri = existingValidSpotifyUri
-                                ?: com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(resolved?.spotifyUri)
-                                ?: if (spConnected) {
-                                    runCatching {
-                                        com.tunemind.app.provider.SpotifyPremiumConnectManager.searchExactTrackUri(
-                                            context = ctx,
-                                            title = rec.title,
-                                            artist = rec.artist
-                                        )
-                                    }.getOrNull()
-                                } else null
-                            val playable = resolved?.audiusStreamUrl?.takeIf { it.isNotBlank() }
-                                ?: resolved?.previewUrl?.takeIf { it.isNotBlank() }
-                            rec.copy(
-                                album = rec.album?.takeIf { it.isNotBlank() } ?: resolved?.albumName,
-                                previewUrl = playable ?: rec.previewUrl,
-                                spotifyUri = spUri,
-                                trackId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalTrackId(
-                                    trackId = rec.trackId,
-                                    spotifyUri = spUri,
-                                    title = rec.title,
-                                    artist = rec.artist
-                                )
-                            )
-                        }
-                    }
+                    val isOfflineFallback = newRecs.first().telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
                     withContext(Dispatchers.IO) {
                         try {
-                            com.tunemind.app.domain.ai.ClaudeReasoningEngine.recordPermanentExcludedRecommendations(ctx, verifiedRecs)
-                            if (verifiedRecs.isNotEmpty() && !verifiedRecs.first().telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")) {
+                            com.tunemind.app.domain.ai.ClaudeReasoningEngine.recordPermanentExcludedRecommendations(ctx, newRecs)
+                            if (!isOfflineFallback) {
                                 aiRecDao?.clearOfflineFallbacks()
                             }
-                            aiRecDao?.insertAll(verifiedRecs)
+                            aiRecDao?.insertAll(newRecs)
                         } catch (t: Throwable) {
                             android.util.Log.e("TuneMindVM", "aiRecDao insertAll error: ${t.message}", t)
                         }
                     }
+                    if (!isOfflineFallback) {
+                        lastFailedCycleKey = null
+                        lastFailedCycleAttemptAtMs = 0L
+                    } else {
+                        lastFailedCycleKey = todayNoonKey
+                        lastFailedCycleAttemptAtMs = System.currentTimeMillis()
+                    }
+                    // Immediately show today's drops, then enrich missing artwork/URI metadata quietly in parallel
+                    _isDiscovering.value = false
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val spConnected = com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnected(ctx)
+                        val needsEnrichment = newRecs.filter {
+                            it.previewUrl.isNullOrBlank() ||
+                                com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(it.spotifyUri) == null
+                        }
+                        if (needsEnrichment.isNotEmpty()) {
+                            val enriched = kotlinx.coroutines.coroutineScope {
+                                needsEnrichment.chunked(5).flatMap { batch ->
+                                    batch.map { rec ->
+                                        async {
+                                            val existingValidSpotifyUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
+                                            val resolved = runCatching {
+                                                com.tunemind.app.provider.UniversalTrackResolver.resolveTrackBlocking(
+                                                    context = ctx,
+                                                    cleanTitle = rec.title,
+                                                    cleanArtist = rec.artist,
+                                                    fullQuery = "${rec.title} ${rec.artist}".trim()
+                                                )
+                                            }.getOrNull()?.takeIf {
+                                                com.tunemind.app.provider.UniversalTrackResolver.isStrictTitleArtistMatch(
+                                                    rec.title,
+                                                    rec.artist,
+                                                    it.cleanTitle,
+                                                    it.cleanArtist
+                                                )
+                                            }
+                                            val spUri = existingValidSpotifyUri
+                                                ?: com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(resolved?.spotifyUri)
+                                                ?: if (spConnected) {
+                                                    runCatching {
+                                                        com.tunemind.app.provider.SpotifyPremiumConnectManager.searchExactTrackUri(
+                                                            context = ctx,
+                                                            title = rec.title,
+                                                            artist = rec.artist
+                                                        )
+                                                    }.getOrNull()
+                                                } else null
+                                            val playable = resolved?.audiusStreamUrl?.takeIf { it.isNotBlank() }
+                                                ?: resolved?.previewUrl?.takeIf { it.isNotBlank() }
+                                            rec.copy(
+                                                album = rec.album?.takeIf { it.isNotBlank() } ?: resolved?.albumName,
+                                                previewUrl = playable ?: rec.previewUrl,
+                                                spotifyUri = spUri,
+                                                trackId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalTrackId(
+                                                    trackId = rec.trackId,
+                                                    spotifyUri = spUri,
+                                                    title = rec.title,
+                                                    artist = rec.artist
+                                                )
+                                            )
+                                        }
+                                    }.map { it.await() }
+                                }
+                            }
+                            runCatching { aiRecDao?.insertAll(enriched) }
+                        }
+                    }
+                } else {
+                    lastFailedCycleKey = todayNoonKey
+                    lastFailedCycleAttemptAtMs = System.currentTimeMillis()
                 }
             } catch (e: Throwable) {
                 android.util.Log.e("TuneMindVM", "triggerChronoDiscovery error: ${e.message}", e)

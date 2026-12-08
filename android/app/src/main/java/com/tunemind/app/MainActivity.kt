@@ -1448,6 +1448,23 @@ open class MainActivity : ComponentActivity() {
             val ytPlaying by com.tunemind.app.provider.TuneMindYouTubeEmbedController.isPlayingFlow.collectAsState()
             val ytTitle by com.tunemind.app.provider.TuneMindYouTubeEmbedController.currentTitleFlow.collectAsState()
             val ytArtist by com.tunemind.app.provider.TuneMindYouTubeEmbedController.currentArtistFlow.collectAsState()
+            val inAppHasActive by com.tunemind.app.provider.TuneMindInAppPlayer.hasActiveTrackFlow.collectAsState()
+            val inAppPlaying by com.tunemind.app.provider.TuneMindInAppPlayer.isPlayingFlow.collectAsState()
+            val inAppTitle by com.tunemind.app.provider.TuneMindInAppPlayer.currentTitleFlow.collectAsState()
+            val inAppArtist by com.tunemind.app.provider.TuneMindInAppPlayer.currentArtistFlow.collectAsState()
+            val ytAuthoritative = ytPlaying || (ytHasActiveVideo && (nowPlaying?.sourcePackage == null || nowPlaying.sourcePackage == context.packageName))
+            val inAppAuthoritative = !ytAuthoritative && (inAppPlaying || (inAppHasActive && (nowPlaying?.sourcePackage == null || nowPlaying.sourcePackage == context.packageName)))
+            val effectiveGlobalTitle = when {
+                ytAuthoritative -> ytTitle?.takeIf { it.isNotBlank() } ?: trackTitle
+                inAppAuthoritative -> inAppTitle?.takeIf { it.isNotBlank() } ?: trackTitle
+                else -> trackTitle
+            }
+            val effectiveGlobalArtist = when {
+                ytAuthoritative -> ytArtist?.takeIf { it.isNotBlank() } ?: artistName
+                inAppAuthoritative -> inAppArtist?.takeIf { it.isNotBlank() } ?: artistName
+                else -> artistName
+            }
+            val effectiveGlobalPlaying = ytPlaying || inAppPlaying || isMusicPlaying
 
             val pagerState = rememberPagerState(
                 initialPage = 1,
@@ -1495,10 +1512,16 @@ open class MainActivity : ComponentActivity() {
             }
             playAnyTrackCallback = ::playAnyTrack
 
-            val stableResolvePlayCount: (String?, String?, String?) -> Int = remember(vm) {
+            val stableResolvePlayCount: (String?, String?, String?) -> Int = remember(vm, unifiedTracks.size) {
                 { title, artist, uri -> vm.resolvePlayCount(title, artist, uri) }
             }
-            val stableIsTrackPlaying: (String?, String?, String?) -> Boolean = remember(vm) {
+            val stableIsTrackPlaying: (String?, String?, String?) -> Boolean = remember(
+                vm,
+                effectiveGlobalTitle,
+                effectiveGlobalArtist,
+                effectiveGlobalPlaying,
+                nowPlaying?.spotifyUri
+            ) {
                 { title, artist, uri -> vm.isTrackCurrentlyPlaying(title, artist, uri) }
             }
             val stableResolveVaultStatus: (String?, String?, String?, String?) -> com.tunemind.app.ui.TrackVaultUiStatus = remember(vm) {
@@ -1601,7 +1624,7 @@ open class MainActivity : ComponentActivity() {
                             DopamineVaultScreen(
                                 recentTracks = combinedRecentTracks,
                                 vaultTracks = vaultState,
-                                nowPlayingTitle = nowPlaying?.title,
+                                nowPlayingTitle = effectiveGlobalTitle,
                                 onPlayTrack = ::playAnyTrack,
                                 onAskAgentAboutTrack = { title, artist, freshness, spotifyUri ->
                                     openCompanionChatForTrack(title, artist, freshness, spotifyUri, null)
@@ -1627,6 +1650,9 @@ open class MainActivity : ComponentActivity() {
                                 isTrackCurrentlyPlaying = stableIsTrackPlaying,
                                 onRefreshForYou = {
                                     vm.triggerChronoDiscovery(forceRefresh = true)
+                                },
+                                onEnsureForYouLoaded = {
+                                    vm.ensureTodayForYouLoaded()
                                 },
                                 hasProAccess = billingState.hasProAccess,
                                 onOpenProUpgrade = { reason ->
@@ -1704,9 +1730,9 @@ open class MainActivity : ComponentActivity() {
                             PulseAgentScreen(
                                 agentState = if (useRealtimeUi) realtimeState.toLegacyAgentState() else agentState,
                                 satietyPercentage = agentSatiety,
-                                currentTrackName = trackTitle,
-                                artistName = artistName,
-                                isMusicPlaying = isMusicPlaying,
+                                currentTrackName = effectiveGlobalTitle,
+                                artistName = effectiveGlobalArtist,
+                                isMusicPlaying = effectiveGlobalPlaying,
                                 energy = if (realtimeState.isSessionActive) {
                                     (0.5f + realtimeState.micEnergy * 0.5f).coerceIn(0.4f, 1f)
                                 } else {
@@ -2217,9 +2243,9 @@ open class MainActivity : ComponentActivity() {
                     }
                     com.tunemind.app.ui.screens.AgentCompanionOverlay(
                         agentState = if (useRealtimeUi) realtimeState.toLegacyAgentState() else agentState,
-                        currentTrackName = homeState.nowPlaying?.title,
-                        artistName = homeState.nowPlaying?.artist,
-                        isMusicPlaying = homeState.nowPlaying?.isPlaying == true,
+                        currentTrackName = effectiveGlobalTitle,
+                        artistName = effectiveGlobalArtist,
+                        isMusicPlaying = effectiveGlobalPlaying,
                         energy = if (realtimeState.isSessionActive) {
                             (0.5f + realtimeState.micEnergy * 0.5f).coerceIn(0.4f, 1f)
                         } else {

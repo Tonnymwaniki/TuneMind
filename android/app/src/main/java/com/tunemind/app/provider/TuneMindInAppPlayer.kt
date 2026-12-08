@@ -117,6 +117,9 @@ object TuneMindInAppPlayer {
         }
     }
 
+    @Volatile
+    private var lastProgressPersistedAtMs: Long = 0L
+
     private val progressTicker = object : Runnable {
         override fun run() {
             val mp = mediaPlayer
@@ -124,10 +127,33 @@ object TuneMindInAppPlayer {
                 runCatching {
                     val pos = mp.currentPosition.toLong().coerceAtLeast(0L)
                     val dur = mp.duration.toLong().coerceAtLeast(currentDurationMs)
+                    if (dur > currentDurationMs) {
+                        currentDurationMs = dur
+                    }
                     if (loopEnabled && loopEndMs > loopStartMs && pos >= loopEndMs) {
                         mp.seekTo(loopStartMs.toInt())
                     }
                     publishSnapshot(isPlaying = true, positionMs = pos, durationMs = dur)
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastProgressPersistedAtMs >= 5_500L) {
+                        lastProgressPersistedAtMs = nowMs
+                        val activeTitle = _currentTitleFlow.value?.takeIf { it.isNotBlank() }
+                        if (activeTitle != null) {
+                            cachedAppContext?.let { ctx ->
+                                persistInAppObservation(
+                                    context = ctx,
+                                    eventType = ObservationEventType.PLAYBACK_STATE_CHANGED,
+                                    title = activeTitle,
+                                    artist = _currentArtistFlow.value.orEmpty(),
+                                    album = currentAlbumName,
+                                    trackUri = _currentUriFlow.value,
+                                    durationMs = dur,
+                                    positionMs = pos,
+                                    playbackStateCode = 3
+                                )
+                            }
+                        }
+                    }
                 }
                 mainHandler.postDelayed(this, 600L)
             }
@@ -677,6 +703,7 @@ object TuneMindInAppPlayer {
         } catch (_: Throwable) {}
         mediaPlayer = null
         if (resetTrackMeta) {
+            lastProgressPersistedAtMs = 0L
             _hasActiveTrackFlow.value = false
             _currentTitleFlow.value = null
             _currentArtistFlow.value = null

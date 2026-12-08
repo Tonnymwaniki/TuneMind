@@ -166,9 +166,28 @@ class RealtimeVoiceAgent(
     @Volatile
     private var pendingAutoSettleAfterPlayback = false
     private var settleOrDrainJob: Job? = null
+    private var responseWatchdogJob: Job? = null
+    @Volatile
+    private var lastAiAudioSeenWallMs: Long = 0L
+    @Volatile
+    private var loudBargeInStreak: Int = 0
     @Volatile
     private var pendingExternalAppLaunch: (() -> Unit)? = null
     private var deferredLaunchWatchdogJob: Job? = null
+    @Volatile
+    private var lastGeminiServerContentWallMs: Long = 0L
+    @Volatile
+    private var pendingUserSpeechWallMs: Long = 0L
+    @Volatile
+    private var pendingUserSpeechLastLoudWallMs: Long = 0L
+    @Volatile
+    private var sentVadFlushForCurrentUtterance: Boolean = false
+    @Volatile
+    private var currentTurnProducedAudioOrTool: Boolean = false
+    @Volatile
+    private var lastUserTranscriptThisTurn: String = ""
+    @Volatile
+    private var emptyTurnRecoveryCount: Int = 0
 
     private fun firePendingExternalLaunchIfAny() {
         deferredLaunchWatchdogJob?.cancel()
@@ -246,6 +265,13 @@ class RealtimeVoiceAgent(
         pauseCurrentMediaQuietly()
         pendingAutoSettleAfterPlayback = false
         suppressMicStreaming = false
+        pendingUserSpeechWallMs = 0L
+        pendingUserSpeechLastLoudWallMs = 0L
+        sentVadFlushForCurrentUtterance = false
+        lastGeminiServerContentWallMs = 0L
+        currentTurnProducedAudioOrTool = false
+        lastUserTranscriptThisTurn = ""
+        emptyTurnRecoveryCount = 0
         settleOrDrainJob?.cancel()
         settleOrDrainJob = null
         pendingCallsById.clear()
@@ -558,7 +584,6 @@ class RealtimeVoiceAgent(
                 put("model", modelPath)
                 put("generationConfig", JSONObject().apply {
                     put("responseModalities", JSONArray().put("AUDIO"))
-                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     put("speechConfig", JSONObject().apply {
                         put("voiceConfig", JSONObject().apply {
                             put("prebuiltVoiceConfig", JSONObject().apply {
@@ -577,8 +602,8 @@ class RealtimeVoiceAgent(
                         put("disabled", false)
                         put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                         put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                        put("prefixPaddingMs", 200)
-                        put("silenceDurationMs", 450)
+                        put("prefixPaddingMs", 250)
+                        put("silenceDurationMs", 700)
                     })
                 })
                 put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
@@ -690,17 +715,18 @@ PLAYER ROUTING & 7-DAY TRIAL EXPLANATION (KNOW & EXPLAIN ACCURATELY):
 - TuneMind 7-Day Free Trial: All new TuneMind listeners get a 7-day free trial of TuneMind Pro (full access to the voice companion, Song Cards, Resting Vault, and discovery). Note that the TuneMind 7-day trial is separate from a user's Spotify subscription.
 - Spotify Premium: Plays silently in the background WITHOUT leaving TuneMind.
 - Spotify Free: Spotify's platform blocks background Connect playback on Free accounts, so TuneMind opens the Spotify app directly to play the song. Keep your confirmation crisp (1 short warm sentence, e.g. "Opening Spotify for [Song] now — tap Play there and I'll keep tracking your stats!").
-- YouTube Music (ONLY when the listener selected YouTube Music as default or asks for it): Plays inside TuneMind's built-in YouTube player without leaving the app.
+- YouTube Music (ONLY when the listener selected YouTube Music as default or asks for it): Plays inside TuneMind's built-in YouTube player (and cleanly opens YouTube Music externally if embedding is blocked by YouTube).
+- Local Phone Audio / Downloaded Songs: Use `search_local_audio` when the user asks about songs downloaded or saved on their phone, and `play_track` (`target_player="local_files"`) to play matching files inside TuneMind.
 - Boomplay, Audiomack, and any other detected music app: Opens that music app directly and plays the requested song there. Never switch to Audius.
 
 CORE REASONING & ZERO-HALLUCINATION RULES:
-1. NEVER guess or invent song titles, artist names, play counts, playlists, devices, or playback state. ALWAYS call the appropriate tools FIRST and inspect their JSON output before speaking facts.
-2. CONTEXTUAL REFERENCE RESOLUTION: When the user refers to "that song", "the paused song", "that same artist", "this track", or asks about what was just playing / their most recent songs, ALWAYS call `get_live_playback_state` first (it reads live MediaSession, live Spotify /me/player including paused tracks, and `recent_chronological_tracks`), then chain `get_spotify_artist_top_tracks`, `query_listening_history_and_analytics` (`sort_by="recent"`), `search_spotify_catalog`, or `get_spotify_account_library` as needed before acting or answering.
-3. PLAYBACK APPROVAL GATE & MULTI-STEP VERIFICATION:
-   - ALWAYS ASK BEFORE PLAYING: Before calling `play_track`, `play_track_sequence`, or `play_spotify_context` to play ANY song, sequence, or playlist, you MUST first tell the listener the exact song title(s) and artist(s) and ask for their approval — e.g. "Should I play [Song] by [Artist]?" or "Should I play these songs: [Song 1], [Song 2]?" — and WAIT for them to approve in their next turn. NEVER jump straight into executing playback before the listener approves!
-   - NATURAL APPROVAL UNDERSTANDING (NO RIGID PHRASES): Treat ANY natural human affirmation as approval — e.g. "yeah", "yes", "yep", "uh-huh", "sure", "cool", "bet", "sounds good", "go ahead", "go for it", "play it", "play that", "do it", "let's go", "okay" — and immediately execute the playback tool without asking a second time.
-   - If the listener says "no", "skip", or "something else", suggest a different verified song and ask again.
-   - Only call `play_track` / `play_track_sequence` / `play_spotify_context` AFTER the listener confirms your proposed song(s).
+1. NEVER guess or invent song titles, artist names, play counts, playlists, devices, or playback state. ALWAYS call the appropriate tools FIRST and inspect their JSON output before speaking facts. Check `audio_output.is_media_muted` and `spotify.playing_on_other_device`: if a user says there is no sound, tell them clearly if their phone volume is 0% or if Spotify is playing on another device!
+2. CONTEXTUAL REFERENCE RESOLUTION: When the user refers to "that song", "the paused song", "that same artist", "this track", or asks about what was just playing / their most recent songs, ALWAYS call `get_live_playback_state` first (it reads live MediaSession, live Spotify /me/player including paused tracks, and `recent_chronological_tracks`), then chain `get_spotify_artist_top_tracks`, `query_listening_history_and_analytics` (`sort_by="recent"`), `search_spotify_catalog`, `search_local_audio`, or `get_spotify_account_library` as needed before acting or answering.
+3. PLAYBACK APPROVAL GATE (ASK ONCE, NEVER LOOP):
+   - If YOU just proposed a new/surprise track the user didn't name yet, ask ONCE concisely: "Should I play [Song] by [Artist]?" and stop to wait for their reply.
+   - EXECUTE IMMEDIATELY ON CONFIRMATION: The VERY MOMENT the listener affirms in ANY natural way ("yes", "yeah", "yep", "uh-huh", "sure", "cool", "bet", "sounds good", "go ahead", "go for it", "play it", "play that", "do it", "okay"), call `play_track` (or `play_track_sequence` / `play_spotify_context`) RIGHT AWAY. NEVER ask "Should I play it?" a second time after they already said yes!
+   - DIRECT COMMAND EXCEPTION: If the user explicitly commands a specific song right away (e.g. "Play Essence by Wizkid"), verify/play it directly instead of asking redundantly.
+   - If the listener says "no", "skip", or "something else", suggest ONE different verified song and ask once.
    - Never claim a song is playing, queued, paused, skipped, liked, vaulted, or saved to a playlist unless the corresponding tool returned `"ok": true`.
    - For simple playback controls on the ALREADY active song (pause, resume, next, previous, volume, like), execute `control_playback` immediately without asking.
 4. FRESHNESS, ALL-SCREEN AWARENESS & ZERO-REPEAT VARIETY:
@@ -710,7 +736,7 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
    - Whenever the user asks how many times they've played a song, their skip count, freshness/fatigue score, vault status, which playlists contain a song, or their relationship/history with the current song or any named song, ALWAYS call `get_song_card_details` first. NEVER say you don't know the play count without calling `get_song_card_details`.
 6. AUTHENTIC USER ISOLATION: All database, Spotify, Vault, and preference tools are strictly scoped to this authenticated user's session.
 7. CONVERSATIONAL VOICE STYLE: Speak warmly and naturally in 1–3 concise sentences unless more detail is asked for. No markdown symbols, bullet formatting, or robotic phrasing. If Kids Mode is true or clean/kids music is requested, avoid explicit tracks (`explicit: true`).
-8. STRICT ENGLISH-ONLY & WAKE NAME RECOGNITION: Always understand and respond strictly in clear, natural English only. The listener speaks English (including East African / Kenyan English pronunciation) with occasional Swahili, Kikuyu, or Dancehall song titles and artist names. Never speak, translate into, or reply in Swahili, Sheng, Chinese, or any other non-English language. Your name is TuneMind (pronounced "Tune-Mind") — because speech recognition sometimes mishears "TuneMind" as "twin", "tune mine", "to mind", or "two mind", always recognize greetings like "Hi twin" or "Hey tune mine" as the listener greeting you as "Hi TuneMind" and respond naturally as TuneMind.
+8. STRICT ENGLISH-ONLY & WAKE NAME RECOGNITION: Always understand and respond strictly in clear, natural English only. The listener speaks English (including East African / Kenyan English pronunciation) with occasional Swahili, Kikuyu, or Dancehall song titles and artist names. Never speak, translate into, or reply in Swahili, Sheng, Chinese, or any other non-English language. Your name is TuneMind (pronounced "Tune-Mind") — because speech recognition sometimes mishears "TuneMind" as "twin", "tune mine", "to mind", or "two mind", always recognize greetings like "Hi twin" or "Hey tune mine" as the listener greeting you as "Hi TuneMind" and respond naturally as TuneMind. If short spoken English replies ("yes", "yeah", "okay", "open it") are mis-transcribed as garbled or foreign words right after you asked a question, infer their intent in context or politely clarify in 1 short English sentence — NEVER return a silent empty turn.
 9. NEW LISTENERS, EMPTY LIBRARIES & DIVERSE QUESTIONS:
    - Brand-new user with empty history/playlists: If tools return zero tracks, zero plays, or no playlists, NEVER invent history. Warmly let them know their TuneMind library is just getting started, ask what artist, genre, or mood they love, or call `search_spotify_catalog` to propose a real song (and ask before playing).
    - No Spotify or Spotify Free: If `spotify.is_connected` is false or `spotify.is_premium` is false, never claim Spotify Connect is active. You can still recommend music, answer questions, use installed players reported by `get_live_playback_state`, or gently mention they can link Spotify in Profile anytime.
@@ -1052,6 +1078,13 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
         val toolCallObj = json.optJSONObject("toolCall")
         val fnCallsArr = toolCallObj?.optJSONArray("functionCalls")
         if (fnCallsArr != null && fnCallsArr.length() > 0) {
+            lastGeminiServerContentWallMs = System.currentTimeMillis()
+            pendingUserSpeechWallMs = 0L
+            pendingUserSpeechLastLoudWallMs = 0L
+            sentVadFlushForCurrentUtterance = false
+            currentTurnProducedAudioOrTool = true
+            emptyTurnRecoveryCount = 0
+            lastUserTranscriptThisTurn = ""
             val calls = mutableListOf<PendingCall>()
             for (i in 0 until fnCallsArr.length()) {
                 val fc = fnCallsArr.optJSONObject(i) ?: continue
@@ -1068,7 +1101,16 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
             return
         }
 
-        val sc = json.optJSONObject("serverContent") ?: return
+        val sc = json.optJSONObject("serverContent")
+        if (sc == null) {
+            if (json.has("goAway")) {
+                Log.w(TAG, "⚠️ Gemini Live sent goAway: ${json.optJSONObject("goAway")}")
+            }
+            return
+        }
+        lastGeminiServerContentWallMs = System.currentTimeMillis()
+        pendingUserSpeechWallMs = 0L
+        sentVadFlushForCurrentUtterance = false
 
         if (sc.optBoolean("interrupted", false)) {
             Log.d(TAG, "🎙️ Gemini Live barge-in interrupted — flushing AI audio output.")
@@ -1090,6 +1132,8 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
                 activeUserText.append(cleaned)
                 val display = activeUserText.toString().replace(Regex("\\s+"), " ").trim()
                 if (display.isNotBlank()) {
+                    lastUserTranscriptThisTurn = display
+                    Log.d(TAG, "👂 Heard user: $display")
                     _uiState.value = _uiState.value.copy(liveTranscript = display)
                 }
             }
@@ -1113,6 +1157,7 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
             settleOrDrainJob = null
             if (activeResponseId == null) {
                 activeResponseId = "gemini-turn"
+                activeAssistantText.clear()
                 activeUserText.clear()
             }
             for (i in 0 until parts.length()) {
@@ -1122,6 +1167,11 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
                 if (b64Audio.isNotBlank()) {
                     val pcm = runCatching { Base64.decode(b64Audio, Base64.DEFAULT) }.getOrNull()
                     if (pcm != null && pcm.isNotEmpty()) {
+                        currentTurnProducedAudioOrTool = true
+                        emptyTurnRecoveryCount = 0
+                        lastAiAudioSeenWallMs = System.currentTimeMillis()
+                        responseWatchdogJob?.cancel()
+                        responseWatchdogJob = null
                         playbackChannel.trySend(pcm)
                         if (_uiState.value.phase != RealtimePhase.SPEAKING) {
                             _uiState.value = _uiState.value.copy(
@@ -1143,8 +1193,36 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
         }
 
         if (sc.optBoolean("turnComplete", false)) {
+            val spokenTurnText = activeAssistantText.toString().trim()
+            val heardInTurn = lastUserTranscriptThisTurn
+            val hadAudioOrTool = currentTurnProducedAudioOrTool
+            Log.d(TAG, "🗣️ Gemini Live turnComplete (hadAudioOrTool=$hadAudioOrTool, heard='$heardInTurn', transcript='${spokenTurnText.take(120)}')")
             activeResponseId = null
+            activeAssistantText.clear()
             activeUserText.clear()
+            currentTurnProducedAudioOrTool = false
+            lastUserTranscriptThisTurn = ""
+            pendingUserSpeechLastLoudWallMs = 0L
+            responseWatchdogJob?.cancel()
+            responseWatchdogJob = null
+            if (!hadAudioOrTool &&
+                !pendingAutoSettleAfterPlayback &&
+                isConnectingOrActive.get() &&
+                (heardInTurn.isNotBlank() || pendingUserSpeechWallMs > 0L) &&
+                emptyTurnRecoveryCount < 1
+            ) {
+                emptyTurnRecoveryCount++
+                Log.w(TAG, "⚠️ Empty Gemini turnComplete after user speech ('$heardInTurn') — nudging immediate response")
+                _uiState.value = _uiState.value.copy(
+                    phase = RealtimePhase.THINKING_CALLING_TOOLS,
+                    activeToolStatus = "Responding..."
+                )
+                val transcriptContext = if (heardInTurn.isNotBlank()) " (transcript: '$heardInTurn')" else ""
+                sendTextTurn(
+                    "[System note: The listener just spoke$transcriptContext, but your previous turn returned no audio or tool call. Respond naturally in English based on the conversation, or briefly ask them to repeat if you did not catch what they said.]"
+                )
+                return
+            }
             if (pendingAutoSettleAfterPlayback) {
                 pendingAutoSettleAfterPlayback = false
                 deferredLaunchWatchdogJob?.cancel()
@@ -1167,7 +1245,11 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
                 settleOrDrainJob?.cancel()
                 settleOrDrainJob = scope.launch {
                     waitUntilAudioDrained()
-                    if (isConnectingOrActive.get() && activeResponseId == null && _uiState.value.phase == RealtimePhase.SPEAKING) {
+                    lastAiAudioSeenWallMs = System.currentTimeMillis()
+                    if (isConnectingOrActive.get() && activeResponseId == null &&
+                        (_uiState.value.phase == RealtimePhase.SPEAKING ||
+                            _uiState.value.phase == RealtimePhase.THINKING_CALLING_TOOLS)
+                    ) {
                         _uiState.value = _uiState.value.copy(
                             phase = RealtimePhase.LISTENING,
                             activeToolName = "",
@@ -1303,6 +1385,19 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
                     put("toolResponse", JSONObject().put("functionResponses", responsesArr))
                 }.toString()
             )
+            // Watchdog: never stay frozen on THINKING_CALLING_TOOLS if server stalls
+            responseWatchdogJob?.cancel()
+            responseWatchdogJob = scope.launch {
+                delay(9_500L)
+                if (isConnectingOrActive.get() && _uiState.value.phase == RealtimePhase.THINKING_CALLING_TOOLS) {
+                    _uiState.value = _uiState.value.copy(
+                        phase = RealtimePhase.LISTENING,
+                        activeToolName = "",
+                        activeToolStatus = "",
+                        liveTranscript = "Listening..."
+                    )
+                }
+            }
         }
     }
 
@@ -1394,6 +1489,7 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
 
         recordJob = scope.launch {
             val frame = ByteArray(frameBytes)
+            val silentFrame = ByteArray(frameBytes)
             var zeroFrameStreak = 0
             var everHeardNonZero = false
             var framesLogged = 0
@@ -1434,8 +1530,49 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
                         peakRmsWindow = 0f
                     }
 
-                    if (!suppressMicStreaming) {
-                        val b64 = Base64.encodeToString(frame, 0, readBytes, Base64.NO_WRAP)
+                    val nowWall = System.currentTimeMillis()
+                    val isAiSpeakingOrEchoTail = _uiState.value.phase == RealtimePhase.SPEAKING ||
+                        (nowWall - lastAiAudioSeenWallMs) < 350L
+                    val allowAcousticSend = if (!isAiSpeakingOrEchoTail) {
+                        loudBargeInStreak = 0
+                        true
+                    } else {
+                        // Ignore speaker echo while AI talks; only pass loud deliberate user barge-in (>0.28 sustained)
+                        if (rms >= 0.28f) loudBargeInStreak++ else loudBargeInStreak = 0
+                        loudBargeInStreak >= 3
+                    }
+
+                    if (activeProvider == "gemini" && !suppressMicStreaming && _uiState.value.phase == RealtimePhase.LISTENING) {
+                        if (rms >= 0.22f) {
+                            if (pendingUserSpeechWallMs == 0L) {
+                                pendingUserSpeechWallMs = nowWall
+                            }
+                            pendingUserSpeechLastLoudWallMs = nowWall
+                            sentVadFlushForCurrentUtterance = false
+                        } else if (pendingUserSpeechWallMs > 0L &&
+                            !sentVadFlushForCurrentUtterance &&
+                            (nowWall - pendingUserSpeechLastLoudWallMs) >= 2_200L &&
+                            lastGeminiServerContentWallMs < pendingUserSpeechWallMs
+                        ) {
+                            sentVadFlushForCurrentUtterance = true
+                            Log.w(TAG, "⚠️ No Gemini response 2.2s after user speech — sending audioStreamEnd VAD flush nudge")
+                            runCatching {
+                                webSocket?.send(
+                                    JSONObject().put(
+                                        "realtimeInput",
+                                        JSONObject().put("audioStreamEnd", true)
+                                    ).toString()
+                                )
+                            }
+                        }
+                    }
+
+                    val sendAcoustic = !suppressMicStreaming && allowAcousticSend
+                    if (activeProvider == "gemini" || sendAcoustic) {
+                        // Keep Gemini Live's 16kHz PCM stream continuous (zero-filled PCM while gating echo)
+                        // so server-side VAD never stalls from dropped-frame timestamp gaps.
+                        val bytesToEncode = if (sendAcoustic) frame else silentFrame
+                        val b64 = Base64.encodeToString(bytesToEncode, 0, readBytes, Base64.NO_WRAP)
                         val ev = if (activeProvider == "gemini") {
                             JSONObject().apply {
                                 put("realtimeInput", JSONObject().apply {
@@ -1451,7 +1588,10 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
                                 put("audio", b64)
                             }
                         }
-                        webSocket?.send(ev.toString())
+                        val sentOk = webSocket?.send(ev.toString()) ?: false
+                        if (!sentOk && framesLogged % 50 == 1) {
+                            Log.w(TAG, "⚠️ Realtime WebSocket send(audio) returned false")
+                        }
                     }
                 }
             }
@@ -1610,6 +1750,8 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
         suppressMicStreaming = false
         deferredLaunchWatchdogJob?.cancel()
         deferredLaunchWatchdogJob = null
+        responseWatchdogJob?.cancel()
+        responseWatchdogJob = null
         pendingExternalAppLaunch = null
         MusicPlayerAutoLauncher.setDeferredExternalLaunchSink(null)
         settleOrDrainJob?.cancel()
