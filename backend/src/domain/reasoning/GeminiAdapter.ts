@@ -28,11 +28,12 @@ export function getCandidateGeminiModels(): string[] {
   return [
     ...(cachedWorkingGeminiModel ? [cachedWorkingGeminiModel] : []),
     ...(envModel ? [envModel] : []),
+    'gemini-3.8-flash',
+    'gemini-4-hydrogen',
     'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
     'gemini-flash-lite-latest',
-    'gemini-3-flash-preview',
-    'gemini-flash-latest'
+    'gemini-3.5-flash-lite',
+    'gemini-3-flash-preview'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 }
 
@@ -238,11 +239,11 @@ export async function callGeminiMessagesWithTools(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(18_000)
+            signal: AbortSignal.timeout(9_500)
           });
           if (!resp.ok) {
             const errText = await resp.text().catch(() => '');
-            if (resp.status === 404 || resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 503) {
+            if (resp.status === 404 || resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 503 || resp.status === 429) {
               return { __nonRetryableError: true, status: resp.status, errText };
             }
             const err: any = new Error(`Gemini HTTP ${resp.status}: ${errText.slice(0, 300)}`);
@@ -252,10 +253,10 @@ export async function callGeminiMessagesWithTools(
           return resp.json();
         },
         {
-          maxAttempts: 2,
-          baseDelayMs: 300,
-          maxDelayMs: 1_500,
-          shouldRetry: (err: any) => Number(err?.status ?? 0) === 429
+          maxAttempts: 1,
+          baseDelayMs: 200,
+          maxDelayMs: 500,
+          shouldRetry: () => false
         }
       );
 

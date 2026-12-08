@@ -504,10 +504,11 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     const systemPrompt = this.getSystemPrompt() + PROMPT_INJECTION_BOUNDARY;
 
     let finalDecision: any = null;
-    let modelUsed = isGeminiActive() ? 'gemini-3.5-flash' : 'gpt-4o';
+    let modelUsed = isGeminiActive() ? 'gemini-3.8-flash' : 'gpt-4o';
     let lastPlainText = '';
+    const turnStartedMs = Date.now();
 
-    for (let step = 0; step < 5; step++) {
+    for (let step = 0; step < 4; step++) {
       let response: any;
       if (isGeminiActive()) {
         try {
@@ -566,7 +567,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
 
       messages.push({ role: 'user', content: toolResults });
 
-      if (step === 3 && !finalDecision) {
+      if ((step === 2 || Date.now() - turnStartedMs > 16_000) && !finalDecision) {
         messages.push({
           role: 'user',
           content: 'You now have all tool outputs. Call `submit_chat_response` cleanly with grounded facts.'

@@ -230,9 +230,9 @@ class AgentVoiceManager(
     }
     private val reasoningHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12000, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .readTimeout(30000, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .writeTimeout(12000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .connectTimeout(15000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(60000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .writeTimeout(20000, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
     }
     private var isRecording = false
@@ -3786,7 +3786,7 @@ class AgentVoiceManager(
                     })
 
                     put("local_audio_files", org.json.JSONArray().apply {
-                        localFiles.take(400).forEach { lf ->
+                        localFiles.take(250).forEach { lf ->
                             put(JSONObject().apply {
                                 put("title", lf.title)
                                 put("artist", lf.artist)
