@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { callOpenAISingleShot, isOpenAIActive } from '../reasoning/OpenAIAdapter';
+import { callGeminiSingleShot, isGeminiActive } from '../reasoning/GeminiAdapter';
 import { getLiveSupabaseClient, isSupabaseLive } from '../../config/supabase';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { TrackCardStore } from '../storage/TrackCardStore';
@@ -454,7 +454,7 @@ export class SelfLearningDiscoveryEngine {
   private anthropic: any = null;
 
   constructor() {
-    if (!isOpenAIActive()) {
+    if (!isGeminiActive()) {
       const key = (process.env.ANTHROPIC_API_KEY || '').trim();
       if (key.length > 10 && !key.startsWith('your_')) {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -1660,8 +1660,8 @@ export class SelfLearningDiscoveryEngine {
       }
     }
 
-    // Batch-classify any unknown played regional/global artists ONCE and cache persistently (skip for Free $0-AI mode)
-    if (!payload.skipClaude && (isOpenAIActive() || this.anthropic) && Array.isArray(payload.recentTracks) && payload.recentTracks.length > 0) {
+    // Batch-classify any unknown played regional/global artists ONCE and cache persistently (skip when AI disabled)
+    if (!payload.skipClaude && (isGeminiActive() || this.anthropic) && Array.isArray(payload.recentTracks) && payload.recentTracks.length > 0) {
       const unknownArtists = Array.from(
         new Set(
           payload.recentTracks
@@ -1673,8 +1673,8 @@ export class SelfLearningDiscoveryEngine {
       if (unknownArtists.length > 0) {
         try {
           const clsPrompt = `Classify each music artist into ONE primary canonical genre (prefer exact East African/African & global labels like "Gikuyu / Mugithi", "Bongo Flava", "Gospel", "Kenyan Pop & Gengetone", "Ohangla & Benga", "Lingala & Rumba", "Afrobeats", "Amapiano", "Hip-Hop", "R&B", "Dancehall & Reggae", "Pop"). Return ONLY JSON object {"artist":"genre"}:\n${unknownArtists.join(', ')}`;
-          const clsResp = isOpenAIActive()
-            ? await callOpenAISingleShot(undefined, clsPrompt, 260)
+          const clsResp = isGeminiActive()
+            ? await callGeminiSingleShot(undefined, clsPrompt, 260)
             : await (async () => {
                 const models = await this.getCandidateClaudeModels();
                 const primaryModel = models[0] || 'claude-haiku-4-5';
@@ -1719,13 +1719,16 @@ export class SelfLearningDiscoveryEngine {
     const excludedKeys = new Set<string>();
     const excludedUris = new Set<string>();
     const excludedIds = new Set<string>();
+    const playedOrVaultTitlesLower = new Set<string>();
+    const playedOrVaultKeys = new Set<string>();
     const highPlayArtistsLower = new Set<string>();
 
     const addExclusionEntry = (
       rawTitle?: string | null,
       rawArtist?: string | null,
       rawUri?: string | null,
-      rawId?: string | null
+      rawId?: string | null,
+      isStrictUserPlayOrVault = false
     ) => {
       const cleanT = String(rawTitle || '').trim();
       const cleanA = String(rawArtist || '').trim();
@@ -1733,10 +1736,19 @@ export class SelfLearningDiscoveryEngine {
         excludedTitlesLower.add(cleanT.toLowerCase());
         const compactT = this.normalizeTitleOnly(cleanT);
         if (compactT) excludedTitlesLower.add(compactT);
+        if (isStrictUserPlayOrVault) {
+          playedOrVaultTitlesLower.add(cleanT.toLowerCase());
+          if (compactT) playedOrVaultTitlesLower.add(compactT);
+        }
         if (cleanA) {
-          excludedKeys.add(this.normalizeKey(cleanT, cleanA));
+          const nk = this.normalizeKey(cleanT, cleanA);
+          excludedKeys.add(nk);
           const normMatch = buildNormalizedMatchKey(cleanT, cleanA);
           if (normMatch) excludedKeys.add(normMatch);
+          if (isStrictUserPlayOrVault) {
+            playedOrVaultKeys.add(nk);
+            if (normMatch) playedOrVaultKeys.add(normMatch);
+          }
         }
       }
       const normUri = normalizeSpotifyUri(rawUri);
@@ -1781,14 +1793,27 @@ export class SelfLearningDiscoveryEngine {
 
     // Exclude ALL detected/played tracks from Android MediaObserver & Spotify (not just playCount > 0)
     for (const r of payload.recentTracks || []) {
-      addExclusionEntry(r.title, r.artist, r.spotifyUri, r.trackId);
+      addExclusionEntry(r.title, r.artist, r.spotifyUri, r.trackId, true);
       const plays = coerceNonNegativePlayCount(r.playCount);
       if (plays >= 3 && r.artist) {
         highPlayArtistsLower.add(r.artist.trim().toLowerCase().split(/[,&]|feat\.?|ft\.?/i)[0].trim());
       }
     }
     for (const v of payload.vaultTracks || []) {
-      addExclusionEntry(v.title, v.artist, null, null);
+      addExclusionEntry(v.title, v.artist, null, null, true);
+    }
+    for (const out of payload.yesterdayOutcomes || []) {
+      addExclusionEntry(out.title, out.artist, (out as any).spotifyUri, out.trackId, true);
+    }
+    for (const rawDismissed of payload.dismissedFeedback || []) {
+      const clean = String(rawDismissed || '').trim();
+      if (!clean) continue;
+      const byIdx = clean.toLowerCase().lastIndexOf(' by ');
+      if (byIdx > 0) {
+        addExclusionEntry(clean.slice(0, byIdx), clean.slice(byIdx + 4), null, null, true);
+      } else {
+        addExclusionEntry(clean, null, null, null, true);
+      }
     }
     // Permanent previously recommended track keys (all drops ever recorded, even older than 14 days)
     for (const k of model.recommendedTrackKeys || []) {
@@ -1824,28 +1849,32 @@ export class SelfLearningDiscoveryEngine {
     ]);
 
     for (const card of trackCardSnap.track_cards || []) {
-      addExclusionEntry(card.title, card.artist, card.spotify_uri, card.track_id);
-      if (card.canonical_track_key) excludedKeys.add(card.canonical_track_key.toLowerCase());
+      addExclusionEntry(card.title, card.artist, card.spotify_uri, card.track_id, true);
+      if (card.canonical_track_key) {
+        const lk = card.canonical_track_key.toLowerCase();
+        excludedKeys.add(lk);
+        playedOrVaultKeys.add(lk);
+      }
       if ((card.verified_play_count || 0) >= 3 && card.artist) {
         highPlayArtistsLower.add(card.artist.trim().toLowerCase().split(/[,&]|feat\.?|ft\.?/i)[0].trim());
       }
     }
     if (longTermMem) {
       for (const t of longTermMem.allListenedTitles || []) {
-        addExclusionEntry(t, null, null, null);
+        addExclusionEntry(t, null, null, null, true);
       }
       for (const u of longTermMem.allListenedUris || []) {
         const norm = normalizeSpotifyUri(u);
         if (norm) excludedUris.add(norm.toLowerCase());
       }
       for (const lt of [...(longTermMem.topTracksOverTime || []), ...(longTermMem.approvedTracks || []), ...(longTermMem.rejectedTracks || [])]) {
-        addExclusionEntry(lt.title, lt.artist, (lt as any).spotifyUri, lt.trackId);
+        addExclusionEntry(lt.title, lt.artist, (lt as any).spotifyUri, lt.trackId, true);
       }
     }
     try {
       const eventStore = new EventStore();
       for (const ev of eventStore.getRecentObservedTracks(500, userId)) {
-        addExclusionEntry(ev.title, ev.artist, ev.spotifyUri, ev.trackId);
+        addExclusionEntry(ev.title, ev.artist, ev.spotifyUri, ev.trackId, true);
       }
     } catch {
       // Non-fatal
@@ -1868,7 +1897,7 @@ export class SelfLearningDiscoveryEngine {
     const requestedCap = typeof payload.maxTotalRecommendations === 'number' && payload.maxTotalRecommendations > 0
       ? Math.floor(payload.maxTotalRecommendations)
       : null;
-    const minCachedThreshold = requestedCap ? Math.min(requestedCap, 2) : 10;
+    const minCachedThreshold = requestedCap ? Math.min(requestedCap, 3) : 10;
     const existingDropForCycle = (model.recentDrops || []).find(
       (d) => d.dropDate === dropDate && Array.isArray(d.recommendations) && d.recommendations.length >= minCachedThreshold
     );
@@ -1913,8 +1942,26 @@ export class SelfLearningDiscoveryEngine {
           };
         });
 
-      const finalCached = requestedCap ? cleanCached.slice(0, requestedCap) : cleanCached;
-      if (finalCached.length >= minCachedThreshold) {
+      const finalCachedBase = requestedCap ? cleanCached.slice(0, requestedCap) : cleanCached;
+      if (finalCachedBase.length >= minCachedThreshold) {
+        let finalCached = finalCachedBase;
+        let cachedMpeExp: ForYouMpeExperimentReport | undefined;
+        if (payload.enableMpe !== false) {
+          const bridge = new ForYouMpeBridge();
+          const posHist = (payload.recentTracks || [])
+            .filter((t) => coerceNonNegativePlayCount(t.playCount) > 0)
+            .map((t) => ({ trackId: t.trackId, title: t.title, artist: t.artist }));
+          const preloaded = await bridge.preloadSummariesForTracks([...finalCachedBase, ...posHist], supabaseOverride);
+          const mpeEval = bridge.evaluateCandidatesAndScheduleBackground({
+            candidates: finalCachedBase,
+            positiveHistoryTracks: posHist,
+            preloadedSummaries: preloaded,
+            scheduleBackground: Boolean(payload.scheduleMpeBackground),
+            applyExperimentalRerank: Boolean(payload.applyMpeExperimentalRerank)
+          });
+          finalCached = mpeEval.candidates;
+          cachedMpeExp = mpeEval.experiment;
+        }
         return {
           status: 'ok',
           dropDate,
@@ -1924,7 +1971,8 @@ export class SelfLearningDiscoveryEngine {
           wildcardCount: finalCached.filter((r) => r.isWildcard).length,
           learningSummary,
           genreAllocation,
-          recommendations: finalCached
+          recommendations: finalCached,
+          ...(cachedMpeExp ? { mpeExperiment: cachedMpeExp } : {})
         };
       }
     }
@@ -2026,18 +2074,21 @@ export class SelfLearningDiscoveryEngine {
       }
     }
 
-    const desiredWildcards = 3;
-    const genreTargetCount = genreAllocation.reduce((sum, g) => sum + g.slots, 0); // Always 12 across active user genres
+    const desiredWildcards = requestedCap && requestedCap <= 3 ? 0 : 3;
+    const genreTargetCount = requestedCap && requestedCap <= 3
+      ? requestedCap
+      : genreAllocation.reduce((sum, g) => sum + g.slots, 0); // 12 across active user genres for Trial/Pro, 3 for Free
     const totalTargetCount = genreTargetCount + desiredWildcards;
     let candidates: Array<ScoredDiscoveryTrack & { _fromBank?: boolean }> = [];
     let isAiGenerated = false;
-    let modelUsed = payload.skipClaude ? 'free-open-catalog-2picks' : 'tunemind-contextual-bandit';
+    let modelUsed = payload.skipClaude ? 'free-curated-fallback' : 'tunemind-contextual-bandit';
 
-    // 4. AI Deep Reasoning Synthesis (Single cost-capped Haiku-first pass per daily cycle; skipped for Free $0 mode)
-    if (!payload.skipClaude && (isOpenAIActive() || this.anthropic)) {
-      const allocationInstruction = genreAllocation
-        .map((g) => `- ${g.slots} UNHEARD real songs in "${g.genre}" (learned affinity ${(g.score * 100).toFixed(0)}%)`)
-        .join('\n');
+    // 4. AI Deep Reasoning Synthesis (Gemini Flash first via GEMINI_API_KEY, optional Claude fallback)
+    if (!payload.skipClaude && (isGeminiActive() || this.anthropic)) {
+      const allocationInstruction = (requestedCap && requestedCap <= 3
+        ? genreAllocation.slice(0, requestedCap).map((g) => `- 1 UNHEARD real song in "${g.genre}" (learned affinity ${(g.score * 100).toFixed(0)}%)`)
+        : genreAllocation.map((g) => `- ${g.slots} UNHEARD real songs in "${g.genre}" (learned affinity ${(g.score * 100).toFixed(0)}%)`)
+      ).join('\n');
 
       const outcomeFeedback = [
         ...(payload.yesterdayOutcomes || []).slice(0, 12).map(
@@ -2063,32 +2114,51 @@ export class SelfLearningDiscoveryEngine {
 Top Artists: ${(payload.topArtists || []).concat(payload.userTasteAnchors || []).slice(0, 8).join(', ') || 'Diverse global'}
 Feedback: ${outcomeFeedback.split('\n').slice(0, 6).join('; ') || 'Calibrating'}
 ${mpePromptContext ? `${mpePromptContext}\n` : ''}STRICT ACCURACY RULE: Every song MUST have its 100% authentic exact official title and exact official artist. NEVER guess or swap artists.
-Quota (${totalTargetCount} UNHEARD real songs = ${genreTargetCount} across your genres + 3 global wildcards):
+Quota (${totalTargetCount} UNHEARD real songs = ${genreTargetCount} across your genres${desiredWildcards > 0 ? ` + ${desiredWildcards} global wildcards` : ''}):
 ${allocationInstruction}
-- 3 "GLOBAL_WILDCARD" songs in 3 COMPLETELY NEW DISTINCT genres across the world NOT in [${genreAllocation.map((g) => g.genre).join(', ')}] (e.g., ${foreignSceneHints.slice(0, 5).join(', ')}), each with 1 crisp bridge reason.
-NEVER repeat any excluded song: ${excludedPromptSample}
+${desiredWildcards > 0 ? `- ${desiredWildcards} "GLOBAL_WILDCARD" songs in 3 COMPLETELY NEW DISTINCT genres across the world NOT in [${genreAllocation.map((g) => g.genre).join(', ')}] (e.g., ${foreignSceneHints.slice(0, 5).join(', ')}), each with 1 crisp bridge reason.\n` : ''}NEVER repeat any excluded song: ${excludedPromptSample}
 Return ONLY a raw JSON array:
 [{"title":"","artist":"","album":"","genre":"","category":"DOPAMINE_FLOW|PALATE_CLEANSER|CHRONO_RESTORE|NOVEL_EXPLORATION","subTier":"GENRE_PICK|GLOBAL_WILDCARD","isWildcard":false,"reason":"1 short sentence","confidence":0.93}]`;
 
-      if (isOpenAIActive()) {
+      if (isGeminiActive()) {
         try {
-          const aiResp = await callOpenAISingleShot(undefined, prompt, 1850);
+          const aiResp = await callGeminiSingleShot(
+            undefined,
+            prompt,
+            requestedCap && requestedCap <= 3 ? 1600 : 4096,
+            { jsonMode: true }
+          );
           const rawText = (aiResp.content || [])
             .filter((b: any) => b.type === 'text')
             .map((b: any) => b.text)
             .join('\n')
             .trim();
-          const match = rawText.match(/\[[\s\S]*\]/);
-          const parsed = JSON.parse(match ? match[0] : rawText);
+          let parsed: any[] | null = null;
+          try {
+            const match = rawText.match(/\[[\s\S]*\]/);
+            const maybe = JSON.parse(match ? match[0] : rawText);
+            if (Array.isArray(maybe)) parsed = maybe;
+          } catch {
+            // Defensive recovery if a model ever truncates trailing objects mid-array
+            const objMatches = rawText.match(/\{[^{}]*"title"\s*:\s*"[^"]+"[^{}]*"artist"\s*:\s*"[^"]+"[^{}]*\}/g) || [];
+            if (objMatches.length > 0) {
+              parsed = objMatches
+                .map((m: string) => {
+                  try { return JSON.parse(m); } catch { return null; }
+                })
+                .filter(Boolean);
+            }
+          }
           if (Array.isArray(parsed) && parsed.length > 0) {
             isAiGenerated = true;
+            modelUsed = `${aiResp.model || 'gemini-flash'}+contextual-bandit`;
             for (const row of parsed) {
               if (!row) continue;
               const title = String(row.title || '').trim();
               const artist = String(row.artist || '').trim();
               if (!title || !artist) continue;
               const genre = SelfLearningDiscoveryEngine.inferGenre(title, artist, row.genre);
-              const isWildcard = Boolean(row.isWildcard || row.subTier === 'GLOBAL_WILDCARD') && !activeGenresLower.has(genre.toLowerCase());
+              const isWildcard = desiredWildcards > 0 && Boolean(row.isWildcard || row.subTier === 'GLOBAL_WILDCARD') && !activeGenresLower.has(genre.toLowerCase());
               const learnedGenreScore = this.scoreGenreForContext(model, genre, timeSlot);
               const llmConf = Math.min(0.99, Math.max(0.75, Number(row.confidence || 0.91)));
               const mlScore = Number((llmConf * 0.55 + learnedGenreScore * 0.45).toFixed(3));
@@ -2120,7 +2190,7 @@ Return ONLY a raw JSON array:
         } catch (err) {
           console.warn('[SelfLearningDiscovery] Gemini discovery warning:', (err as Error)?.message || err);
         }
-      } else {
+      } else if (this.anthropic) {
         const candidateModels = await this.getCandidateClaudeModels();
         for (const candidateModelId of candidateModels.slice(0, 2)) {
         try {
@@ -2375,6 +2445,39 @@ Return ONLY a raw JSON array:
         if (a.isWildcard !== b.isWildcard) return a.isWildcard ? 1 : -1;
         return b.mlScore - a.mlScore;
       });
+
+    // Guarantee For You never collapses to 0 candidates when past drops exhausted the static curated bank
+    const minNeeded = requestedCap || 3;
+    if (rankedVerified.length < minNeeded) {
+      const seenFallbackKeys = new Set(rankedVerified.map((tr) => this.normalizeKey(tr.title, tr.artist)));
+      for (const b of CURATED_GLOBAL_DISCOVERY_BANK) {
+        if (rankedVerified.length >= minNeeded) break;
+        const bk = this.normalizeKey(b.title, b.artist);
+        if (seenFallbackKeys.has(bk)) continue;
+        if (
+          this.isExcludedTrack(
+            b.title,
+            b.artist,
+            playedOrVaultTitlesLower,
+            playedOrVaultKeys,
+            b.spotifyUri,
+            b.trackId,
+            excludedUris,
+            excludedIds
+          )
+        ) {
+          continue;
+        }
+        seenFallbackKeys.add(bk);
+        const cosineScore = this.scoreCandidateAcousticCosine(model, b, timeSlot, highPlayArtistsLower);
+        rankedVerified.push({
+          ...b,
+          acousticCosineScore: cosineScore,
+          mlScore: cosineScore,
+          confidence: cosineScore
+        });
+      }
+    }
 
     const verifiedBase = requestedCap
       ? rankedVerified.filter((tr) => !tr.isWildcard).slice(0, requestedCap).length >= requestedCap

@@ -352,6 +352,13 @@ class TuneMindViewModel : ViewModel() {
     private var expectedHandoverRetryCount: Int = 0
     @Volatile
     private var lastHandoverRetryAtMs: Long = 0L
+    private val upNextHandoverLock = Any()
+    @Volatile
+    private var explicitTrackSuppressedUntilMs: Long = 0L
+    @Volatile
+    private var lastExplicitTrackTitle: String = ""
+    @Volatile
+    private var handoverGeneration: Long = 0L
     @Volatile
     private var preResolvedQueueKey: String = ""
     @Volatile
@@ -1477,7 +1484,8 @@ class TuneMindViewModel : ViewModel() {
         artist: String,
         sourcePackage: String = "unknown_player",
         spotifyUri: String? = null,
-        trackId: String? = null
+        trackId: String? = null,
+        isExplicitSelection: Boolean = true
     ) {
         val cleanTitle = title.trim()
         val cleanArtist = artist.trim().ifBlank { "Autonomous Studio Flow" }
@@ -1502,21 +1510,29 @@ class TuneMindViewModel : ViewModel() {
             trackId = canonical.trackId,
             spotifyUri = canonical.spotifyUri
         )
-        manualLaunchPendingTitle = cleanTitle
-        manualLaunchPendingUntilMs = now + 7_000L
-        manualActiveTrackOverride = nowObs
-        queueMonitoredTitle = cleanTitle
-        queueMonitoredArtist = cleanArtist
-        queueMonitoredPackage = sourcePackage
-        queueMonitoredDurationMs = 0L
-        queueMonitoredMaxPosMs = 0L
-        queueMonitoredStartedAtMs = now
-        lastQueueHandoverSourceTitle = ""
-        expectedHandoverTargetTitle = ""
-        expectedHandoverTargetTrack = null
-        expectedHandoverWindowUntilMs = 0L
-        expectedHandoverRetryCount = 0
-        queueHandoverInFlight = false
+        com.tunemind.app.provider.MusicPlayerAutoLauncher.recordDispatchedTrack(cleanTitle)
+        synchronized(upNextHandoverLock) {
+            if (isExplicitSelection) {
+                handoverGeneration++
+                explicitTrackSuppressedUntilMs = now + 22_000L
+                lastExplicitTrackTitle = cleanTitle
+            }
+            manualLaunchPendingTitle = cleanTitle
+            manualLaunchPendingUntilMs = now + 7_000L
+            manualActiveTrackOverride = nowObs
+            queueMonitoredTitle = cleanTitle
+            queueMonitoredArtist = cleanArtist
+            queueMonitoredPackage = sourcePackage
+            queueMonitoredDurationMs = 0L
+            queueMonitoredMaxPosMs = 0L
+            queueMonitoredStartedAtMs = now
+            lastQueueHandoverSourceTitle = ""
+            expectedHandoverTargetTitle = ""
+            expectedHandoverTargetTrack = null
+            expectedHandoverWindowUntilMs = 0L
+            expectedHandoverRetryCount = 0
+            queueHandoverInFlight = false
+        }
         _homeState.value = _homeState.value.copy(nowPlaying = nowObs)
         markTrackPlayedFromQueueOrExternal(cleanTitle, cleanArtist, null)
         syncAtmosphereToTrack(cleanTitle, cleanArtist)
@@ -2275,18 +2291,23 @@ class TuneMindViewModel : ViewModel() {
             artist = track.artist,
             sourcePackage = resolvedPkg,
             spotifyUri = resolvedIdentity.spotifyUri,
-            trackId = resolvedIdentity.trackId
+            trackId = resolvedIdentity.trackId,
+            isExplicitSelection = false
         )
-        expectedHandoverTargetTitle = track.title
-        expectedHandoverTargetTrack = track
-        expectedHandoverWindowUntilMs = now + 20_000L
-        expectedHandoverRetryCount = 0
+        val launchGen = synchronized(upNextHandoverLock) {
+            expectedHandoverTargetTitle = track.title
+            expectedHandoverTargetTrack = track
+            expectedHandoverWindowUntilMs = now + 20_000L
+            expectedHandoverRetryCount = 0
+            ++handoverGeneration
+        }
         postNowPlayingStatus("Playing \"${track.title}\" from Up Next…")
 
         viewModelScope.launch(Dispatchers.IO) {
             var ok = false
             var msg = "Launched \"${track.title}\""
             try {
+                if (launchGen != handoverGeneration) return@launch
                 // Ensure current external/internal song stops before launching queued track
                 pauseExternalAndLocalMediaQuietly(ctx, resolvedPkg)
                 val registry = com.tunemind.app.provider.MusicProviderRegistry.getInstance(ctx)
@@ -2336,6 +2357,7 @@ class TuneMindViewModel : ViewModel() {
                     trackId = resolvedIdentity.trackId,
                     spotifyUri = openResolved?.spotifyUri ?: resolvedIdentity.spotifyUri
                 )
+                if (launchGen != handoverGeneration) return@launch
                 val result = com.tunemind.app.provider.MusicPlayerAutoLauncher.launchWithAutoPlay(
                     context = ctx,
                     providerId = providerId,
@@ -2502,6 +2524,7 @@ class TuneMindViewModel : ViewModel() {
             }
             val ctx = AppHolder.context
             if (ctx != null &&
+                System.currentTimeMillis() >= explicitTrackSuppressedUntilMs &&
                 com.tunemind.app.domain.voice.AgentSettingsStore.isUpNextAutoOverrideEnabled(ctx)
             ) {
                 triggerAutoQueueHandover(
@@ -3377,159 +3400,224 @@ class TuneMindViewModel : ViewModel() {
     private fun handleSnapshotForUpNextAutoOverride(snap: com.tunemind.app.media.ActivePlaybackSnapshot) {
         val ctx = AppHolder.context ?: return
         if (!com.tunemind.app.domain.voice.AgentSettingsStore.isUpNextAutoOverrideEnabled(ctx)) {
-            queueMonitoredTitle = snap.title.trim()
-            queueMonitoredArtist = snap.artist.trim()
-            queueMonitoredPackage = snap.packageName
-            queueMonitoredDurationMs = snap.durationMs
-            queueMonitoredMaxPosMs = snap.positionMs
-            queueMonitoredStartedAtMs = System.currentTimeMillis()
+            synchronized(upNextHandoverLock) {
+                queueMonitoredTitle = snap.title.trim()
+                queueMonitoredArtist = snap.artist.trim()
+                queueMonitoredPackage = snap.packageName
+                queueMonitoredDurationMs = snap.durationMs
+                queueMonitoredMaxPosMs = snap.positionMs
+                queueMonitoredStartedAtMs = System.currentTimeMillis()
+            }
             return
         }
 
         val rawTitle = snap.title.trim()
         if (rawTitle.length < 2 || rawTitle.equals("Advertisement", ignoreCase = true)) return
 
-        val now = System.currentTimeMillis()
-        val expectedTrack = expectedHandoverTargetTrack
-        val matchesExpected = expectedHandoverTargetTitle.isNotBlank() &&
-            ListeningPlayDeduplicator.isSameTrack(
-                rawTitle, snap.artist, null,
-                expectedHandoverTargetTitle, expectedTrack?.artist, expectedTrack?.spotifyUri
-            )
-        val matchesFinishedSource = lastQueueHandoverSourceTitle.isNotBlank() &&
-            ListeningPlayDeduplicator.isSameTrack(
-                rawTitle, snap.artist, null,
-                lastQueueHandoverSourceTitle, queueMonitoredArtist, null
-            )
+        var retryTrack: DopamineCapsuleTrack? = null
+        var retryPkg = ""
+        var triggerFinishedTitle: String? = null
+        var triggerPkg = ""
 
-        if (matchesExpected) {
-            queueMonitoredTitle = rawTitle
-            queueMonitoredArtist = snap.artist
-            queueMonitoredPackage = snap.packageName
-            if (snap.durationMs > 0L) queueMonitoredDurationMs = snap.durationMs
-            queueMonitoredMaxPosMs = snap.positionMs
-            if (queueMonitoredStartedAtMs <= 0L) queueMonitoredStartedAtMs = now
-            if (snap.isPlaying) {
+        synchronized(upNextHandoverLock) {
+            val now = System.currentTimeMillis()
+
+            // Protect explicit user / Voice Agent selections from being overridden by stale snapshots or queued handover retries
+            if (now < explicitTrackSuppressedUntilMs) {
                 expectedHandoverTargetTitle = ""
                 expectedHandoverTargetTrack = null
                 expectedHandoverWindowUntilMs = 0L
                 expectedHandoverRetryCount = 0
                 queueHandoverInFlight = false
+                val matchesExplicit = (lastExplicitTrackTitle.isNotBlank() &&
+                    ListeningPlayDeduplicator.isSameTrack(rawTitle, snap.artist, null, lastExplicitTrackTitle, null, null)) ||
+                    com.tunemind.app.provider.MusicPlayerAutoLauncher.wasRecentlyDispatched(rawTitle, 25_000L)
+                if (matchesExplicit) {
+                    queueMonitoredTitle = rawTitle
+                    queueMonitoredArtist = snap.artist
+                    queueMonitoredPackage = snap.packageName
+                    if (snap.durationMs > 0L) queueMonitoredDurationMs = snap.durationMs
+                    queueMonitoredMaxPosMs = snap.positionMs
+                    queueMonitoredStartedAtMs = now
+                }
+                return
             }
-            return
-        }
 
-        // Intercept unapproved third-party autoplay if external player (e.g. Spotify playlist or YouTube Music) sneaks a different track
-        if (expectedTrack != null &&
-            now < expectedHandoverWindowUntilMs &&
-            !matchesFinishedSource &&
-            !com.tunemind.app.provider.MusicPlayerAutoLauncher.wasRecentlyDispatched(rawTitle) &&
-            (now - lastHandoverRetryAtMs) >= 900L &&
-            expectedHandoverRetryCount < 5
-        ) {
-            val nextRetryCount = expectedHandoverRetryCount + 1
-            lastHandoverRetryAtMs = now
-            queueHandoverInFlight = true
-            val pkg = snap.packageName.ifBlank { resolveActiveMediaPackage() }
-            pauseExternalAndLocalMediaQuietly(ctx, pkg)
-            postNowPlayingStatus("Blocked player autoplay · Playing \"${expectedTrack.title}\"")
-            playQueuedTrack(expectedTrack, pkg) { _, _ ->
-                queueHandoverInFlight = false
-            }
-            expectedHandoverRetryCount = nextRetryCount
-            return
-        }
+            val expectedTrack = expectedHandoverTargetTrack
+            val matchesExpected = expectedHandoverTargetTitle.isNotBlank() &&
+                ListeningPlayDeduplicator.isSameTrack(
+                    rawTitle, snap.artist, null,
+                    expectedHandoverTargetTitle, expectedTrack?.artist, expectedTrack?.spotifyUri
+                )
+            val matchesFinishedSource = lastQueueHandoverSourceTitle.isNotBlank() &&
+                ListeningPlayDeduplicator.isSameTrack(
+                    rawTitle, snap.artist, null,
+                    lastQueueHandoverSourceTitle, queueMonitoredArtist, null
+                )
 
-        if (queueHandoverInFlight || (now - lastQueueHandoverAtMs) < 2_500L) {
-            if (com.tunemind.app.provider.MusicPlayerAutoLauncher.wasRecentlyDispatched(rawTitle)) {
+            if (matchesExpected) {
                 queueMonitoredTitle = rawTitle
                 queueMonitoredArtist = snap.artist
                 queueMonitoredPackage = snap.packageName
                 if (snap.durationMs > 0L) queueMonitoredDurationMs = snap.durationMs
                 queueMonitoredMaxPosMs = snap.positionMs
-                queueMonitoredStartedAtMs = now
-            }
-            return
-        }
-
-        val isSameTrack = queueMonitoredTitle.isBlank() ||
-            ListeningPlayDeduplicator.isSameTrack(rawTitle, snap.artist, null, queueMonitoredTitle, queueMonitoredArtist, null)
-
-        if (isSameTrack) {
-            if (queueMonitoredTitle.isBlank()) {
-                queueMonitoredStartedAtMs = now
-            }
-            queueMonitoredTitle = rawTitle
-            queueMonitoredArtist = snap.artist
-            queueMonitoredPackage = snap.packageName
-            if (snap.durationMs > 0L) queueMonitoredDurationMs = snap.durationMs
-            if (snap.positionMs > queueMonitoredMaxPosMs) queueMonitoredMaxPosMs = snap.positionMs
-
-            val elapsedWallMs = if (queueMonitoredStartedAtMs > 0L) (now - queueMonitoredStartedAtMs) else 0L
-            if (elapsedWallMs >= 15_000L && lastQueueHandoverSourceTitle.equals(rawTitle, ignoreCase = true)) {
-                // Track was freshly replayed later in session: re-arm end-of-song interception
-                lastQueueHandoverSourceTitle = ""
+                if (queueMonitoredStartedAtMs <= 0L) queueMonitoredStartedAtMs = now
+                if (snap.isPlaying) {
+                    expectedHandoverTargetTitle = ""
+                    expectedHandoverTargetTrack = null
+                    expectedHandoverWindowUntilMs = 0L
+                    expectedHandoverRetryCount = 0
+                    queueHandoverInFlight = false
+                }
+                return
             }
 
-            // Trigger A: Song is within final window -> preempt external playlist autoplay & spin TuneMind Up Next
-            val leadWindowMs = if (queueMonitoredDurationMs >= 35_000L) 5_500L else 2_000L
-            if (snap.isPlaying &&
-                queueMonitoredDurationMs >= 15_000L &&
-                snap.positionMs >= (queueMonitoredDurationMs - leadWindowMs) &&
-                !lastQueueHandoverSourceTitle.equals(rawTitle, ignoreCase = true)
-            ) {
-                triggerAutoQueueHandover(
-                    finishedTitle = rawTitle,
-                    targetPkg = snap.packageName.ifBlank { resolveActiveMediaPackage() }
+            // If another track was explicitly dispatched by TuneMind, cancel any lingering expected handover target
+            val differentDispatched = com.tunemind.app.provider.MusicPlayerAutoLauncher.wasAnyTrackRecentlyDispatched(25_000L) &&
+                expectedHandoverTargetTitle.isNotBlank() &&
+                !ListeningPlayDeduplicator.isSameTrack(
+                    com.tunemind.app.provider.MusicPlayerAutoLauncher.lastDispatchedTrackTitle,
+                    null, null,
+                    expectedHandoverTargetTitle, expectedTrack?.artist, expectedTrack?.spotifyUri
                 )
+            if (differentDispatched) {
+                expectedHandoverTargetTitle = ""
+                expectedHandoverTargetTrack = null
+                expectedHandoverWindowUntilMs = 0L
+                expectedHandoverRetryCount = 0
+                queueHandoverInFlight = false
+                return
             }
+
+            // Intercept unapproved third-party autoplay if external player sneaks a different track
+            if (expectedTrack != null &&
+                now < expectedHandoverWindowUntilMs &&
+                !matchesFinishedSource &&
+                !com.tunemind.app.provider.MusicPlayerAutoLauncher.wasRecentlyDispatched(rawTitle, 25_000L) &&
+                (now - lastHandoverRetryAtMs) >= 1_200L &&
+                expectedHandoverRetryCount < 3
+            ) {
+                expectedHandoverRetryCount += 1
+                lastHandoverRetryAtMs = now
+                queueHandoverInFlight = true
+                retryTrack = expectedTrack
+                retryPkg = snap.packageName.ifBlank { resolveActiveMediaPackage() }
+            } else if (queueHandoverInFlight || (now - lastQueueHandoverAtMs) < 3_500L) {
+                if (com.tunemind.app.provider.MusicPlayerAutoLauncher.wasRecentlyDispatched(rawTitle, 25_000L)) {
+                    queueMonitoredTitle = rawTitle
+                    queueMonitoredArtist = snap.artist
+                    queueMonitoredPackage = snap.packageName
+                    if (snap.durationMs > 0L) queueMonitoredDurationMs = snap.durationMs
+                    queueMonitoredMaxPosMs = snap.positionMs
+                    queueMonitoredStartedAtMs = now
+                }
+                return
+            } else {
+                val isSameTrack = queueMonitoredTitle.isBlank() ||
+                    ListeningPlayDeduplicator.isSameTrack(rawTitle, snap.artist, null, queueMonitoredTitle, queueMonitoredArtist, null)
+
+                if (isSameTrack) {
+                    if (queueMonitoredTitle.isBlank()) {
+                        queueMonitoredStartedAtMs = now
+                    }
+                    queueMonitoredTitle = rawTitle
+                    queueMonitoredArtist = snap.artist
+                    queueMonitoredPackage = snap.packageName
+                    if (snap.durationMs > 0L) queueMonitoredDurationMs = snap.durationMs
+                    if (snap.positionMs > queueMonitoredMaxPosMs) queueMonitoredMaxPosMs = snap.positionMs
+
+                    val elapsedWallMs = if (queueMonitoredStartedAtMs > 0L) (now - queueMonitoredStartedAtMs) else 0L
+                    if (elapsedWallMs >= 15_000L && lastQueueHandoverSourceTitle.equals(rawTitle, ignoreCase = true)) {
+                        // Track was freshly replayed later in session: re-arm end-of-song interception
+                        lastQueueHandoverSourceTitle = ""
+                    }
+
+                    // Trigger A: Song is within final window -> preempt external playlist autoplay & spin TuneMind Up Next
+                    val leadWindowMs = if (queueMonitoredDurationMs >= 35_000L) 5_500L else 2_000L
+                    if (snap.isPlaying &&
+                        queueMonitoredDurationMs >= 15_000L &&
+                        snap.positionMs >= (queueMonitoredDurationMs - leadWindowMs) &&
+                        !lastQueueHandoverSourceTitle.equals(rawTitle, ignoreCase = true)
+                    ) {
+                        triggerFinishedTitle = rawTitle
+                        triggerPkg = snap.packageName.ifBlank { resolveActiveMediaPackage() }
+                    }
+                } else {
+                    // Trigger B: External player auto-advanced to an unrequested playlist/radio song -> intercept immediately
+                    val prevTitle = queueMonitoredTitle
+                    val prevDur = queueMonitoredDurationMs
+                    val prevMax = queueMonitoredMaxPosMs
+                    val elapsedWallMs = if (queueMonitoredStartedAtMs > 0L) (now - queueMonitoredStartedAtMs) else 0L
+                    val wasTuneMindLaunch = com.tunemind.app.provider.MusicPlayerAutoLauncher.wasRecentlyDispatched(rawTitle, 25_000L) ||
+                        (lastExplicitTrackTitle.isNotBlank() &&
+                            ListeningPlayDeduplicator.isSameTrack(rawTitle, snap.artist, null, lastExplicitTrackTitle, null, null)) ||
+                        (manualActiveTrackOverride?.let {
+                            ListeningPlayDeduplicator.isSameTrack(rawTitle, snap.artist, null, it.title, it.artist, it.spotifyUri) &&
+                                (now - it.updatedAtMs) < 20_000L
+                        } == true)
+                    val prevPlayedSubstantially = prevMax >= 8_000L ||
+                        elapsedWallMs >= 12_000L ||
+                        (prevDur >= 15_000L && (prevMax >= (prevDur * 35L) / 100L || prevMax >= (prevDur - 15_000L)))
+
+                    if (!wasTuneMindLaunch &&
+                        prevTitle.isNotBlank() &&
+                        prevPlayedSubstantially &&
+                        !lastQueueHandoverSourceTitle.equals(prevTitle, ignoreCase = true)
+                    ) {
+                        triggerFinishedTitle = prevTitle
+                        triggerPkg = snap.packageName.ifBlank { resolveActiveMediaPackage() }
+                    } else {
+                        queueMonitoredTitle = rawTitle
+                        queueMonitoredArtist = snap.artist
+                        queueMonitoredPackage = snap.packageName
+                        queueMonitoredDurationMs = snap.durationMs
+                        queueMonitoredMaxPosMs = snap.positionMs
+                        queueMonitoredStartedAtMs = now
+                    }
+                }
+            }
+        }
+
+        if (retryTrack != null) {
+            val trackToRetry = retryTrack!!
+            val savedRetryCount = expectedHandoverRetryCount
+            pauseExternalAndLocalMediaQuietly(ctx, retryPkg)
+            postNowPlayingStatus("Blocked player autoplay · Playing \"${trackToRetry.title}\"")
+            playQueuedTrack(trackToRetry, retryPkg) { _, _ ->
+                queueHandoverInFlight = false
+            }
+            expectedHandoverRetryCount = savedRetryCount
             return
         }
 
-        // Trigger B: External player auto-advanced to an unrequested playlist/radio song -> intercept immediately
-        val prevTitle = queueMonitoredTitle
-        val prevDur = queueMonitoredDurationMs
-        val prevMax = queueMonitoredMaxPosMs
-        val elapsedWallMs = if (queueMonitoredStartedAtMs > 0L) (now - queueMonitoredStartedAtMs) else 0L
-        val wasTuneMindLaunch = com.tunemind.app.provider.MusicPlayerAutoLauncher.wasRecentlyDispatched(rawTitle) ||
-            (manualActiveTrackOverride?.title?.equals(rawTitle, ignoreCase = true) == true &&
-                (now - (manualActiveTrackOverride?.updatedAtMs ?: 0L)) < 12_000L)
-        val prevPlayedSubstantially = prevMax >= 8_000L ||
-            elapsedWallMs >= 12_000L ||
-            (prevDur >= 15_000L && (prevMax >= (prevDur * 35L) / 100L || prevMax >= (prevDur - 15_000L)))
-
-        if (!wasTuneMindLaunch &&
-            prevTitle.isNotBlank() &&
-            prevPlayedSubstantially &&
-            !lastQueueHandoverSourceTitle.equals(prevTitle, ignoreCase = true)
-        ) {
+        if (triggerFinishedTitle != null) {
             triggerAutoQueueHandover(
-                finishedTitle = prevTitle,
-                targetPkg = snap.packageName.ifBlank { resolveActiveMediaPackage() }
+                finishedTitle = triggerFinishedTitle!!,
+                targetPkg = triggerPkg
             )
-            return
         }
-
-        queueMonitoredTitle = rawTitle
-        queueMonitoredArtist = snap.artist
-        queueMonitoredPackage = snap.packageName
-        queueMonitoredDurationMs = snap.durationMs
-        queueMonitoredMaxPosMs = snap.positionMs
-        queueMonitoredStartedAtMs = now
     }
 
     private fun triggerAutoQueueHandover(finishedTitle: String, targetPkg: String) {
         val ctx = AppHolder.context ?: return
-        if (queueHandoverInFlight) return
         val nextTrack = compileDopamineCapsule().tracks.firstOrNull() ?: return
-        val now = System.currentTimeMillis()
-        queueHandoverInFlight = true
-        lastQueueHandoverAtMs = now
-        lastQueueHandoverSourceTitle = finishedTitle
-        expectedHandoverTargetTitle = nextTrack.title
-        expectedHandoverTargetTrack = nextTrack
-        expectedHandoverWindowUntilMs = now + 15_000L
-        expectedHandoverRetryCount = 0
+        synchronized(upNextHandoverLock) {
+            val now = System.currentTimeMillis()
+            if (now < explicitTrackSuppressedUntilMs ||
+                com.tunemind.app.provider.MusicPlayerAutoLauncher.wasAnyTrackRecentlyDispatched(12_000L)
+            ) {
+                android.util.Log.d("TuneMindVM", "Suppressed auto queue handover during explicit launch ('$lastExplicitTrackTitle')")
+                return
+            }
+            if (queueHandoverInFlight && (now - lastQueueHandoverAtMs) < 12_000L) return
+            queueHandoverInFlight = true
+            lastQueueHandoverAtMs = now
+            lastQueueHandoverSourceTitle = finishedTitle
+            expectedHandoverTargetTitle = nextTrack.title
+            expectedHandoverTargetTrack = nextTrack
+            expectedHandoverWindowUntilMs = now + 15_000L
+            expectedHandoverRetryCount = 0
+        }
 
         pauseExternalAndLocalMediaQuietly(ctx, targetPkg)
         postNowPlayingStatus("Auto-playing next from TuneMind queue: \"${nextTrack.title}\"")
@@ -4934,6 +5022,14 @@ class TuneMindViewModel : ViewModel() {
                 if (_isDiscovering.value) return@launch
 
                 val todayNoonKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
+                com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.warmupLocalLibraryAsync(
+                    context = ctx,
+                    preferredHints = _historyState.value.tracks.mapNotNull { t ->
+                        val tt = t.title?.trim().orEmpty()
+                        if (tt.isBlank()) null else tt to t.artist.orEmpty()
+                    },
+                    maxTracks = 3
+                )
                 withContext(Dispatchers.IO) {
                     runCatching { aiRecDao?.clearInvalidSpotifyUris() }
                 }
@@ -4943,13 +5039,19 @@ class TuneMindViewModel : ViewModel() {
                 val existingInRoomSnapshot = withContext(Dispatchers.IO) {
                     aiRecDao?.getByDropDateSnapshot(todayNoonKey) ?: emptyList()
                 }
-                if (forceRefresh && !billingHasPro && existingInRoomSnapshot.isNotEmpty()) {
+                val liveRoomRecs = existingInRoomSnapshot.filter {
+                    !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
+                }
+                if (forceRefresh && !billingHasPro && liveRoomRecs.isNotEmpty()) {
                     openPaywall("Start your 7-day free trial to refresh For You drops and unlock all 15 daily recommendations.")
                     return@launch
                 }
 
                 val existingInFlow = _aiDiscoveryCrate.value.filter {
                     it.dropDateKey == todayNoonKey && !it.isDismissed
+                }
+                val liveFlowRecs = existingInFlow.filter {
+                    !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
                 }
                 val requiredCachedCount = if (billingHasPro) 10 else 3
                 val effectiveForceRefresh = if (billingHasPro) forceRefresh else false
@@ -5008,15 +5110,15 @@ class TuneMindViewModel : ViewModel() {
                         }
                     }
 
-                    if (existingInFlow.size >= requiredCachedCount) {
+                    if (liveFlowRecs.size >= requiredCachedCount) {
                         autoTriggeredNoonCycleKey = todayNoonKey
-                        repairUnverifiedAsync(existingInFlow)
+                        repairUnverifiedAsync(liveFlowRecs)
                         return@launch
                     }
-                    // Reuse Room snapshot already fetched above before hitting backend
-                    if (existingInRoomSnapshot.size >= requiredCachedCount) {
+                    // Reuse live Room snapshot already fetched above before hitting backend (never lock onto offline fallbacks)
+                    if (liveRoomRecs.size >= requiredCachedCount) {
                         autoTriggeredNoonCycleKey = todayNoonKey
-                        repairUnverifiedAsync(existingInRoomSnapshot)
+                        repairUnverifiedAsync(liveRoomRecs)
                         return@launch
                     }
                 }
@@ -5235,6 +5337,9 @@ class TuneMindViewModel : ViewModel() {
                     withContext(Dispatchers.IO) {
                         try {
                             com.tunemind.app.domain.ai.ClaudeReasoningEngine.recordPermanentExcludedRecommendations(ctx, verifiedRecs)
+                            if (verifiedRecs.isNotEmpty() && !verifiedRecs.first().telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")) {
+                                aiRecDao?.clearOfflineFallbacks()
+                            }
                             aiRecDao?.insertAll(verifiedRecs)
                         } catch (t: Throwable) {
                             android.util.Log.e("TuneMindVM", "aiRecDao insertAll error: ${t.message}", t)

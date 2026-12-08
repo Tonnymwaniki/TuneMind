@@ -176,6 +176,42 @@ object OnDeviceMpeExtractor {
     }
 
     /**
+     * Scans up to [maxTracks] local songs (prioritizing recent history matches, then MediaStore songs)
+     * once in the background so users build real MPE acoustic DNA without needing to replay tracks first.
+     */
+    fun warmupLocalLibraryAsync(
+        context: Context,
+        preferredHints: List<Pair<String, String>> = emptyList(),
+        maxTracks: Int = 3
+    ) {
+        val appCtx = context.applicationContext
+        workerExecutor.execute {
+            runCatching {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                var queued = 0
+                for ((t, a) in preferredHints.take(6)) {
+                    if (queued >= maxTracks) break
+                    val match = TuneMindInAppPlayer.findMatchingLocalAudio(appCtx, t, a) ?: continue
+                    val key = TrackIdentityResolver.buildNormalizedMatchKey(match.title, match.artist.ifBlank { a })
+                    if (key.isBlank() || MpeTelemetrySync.wasRecentlyAnalyzed(appCtx, key)) continue
+                    enqueueLocalUri(appCtx, match.contentUri, match.title, match.artist.ifBlank { a }, durationMs = match.durationMs)
+                    queued += 1
+                }
+                if (queued < maxTracks) {
+                    val libSongs = TuneMindInAppPlayer.queryLocalAudioLibrary(appCtx, limit = 12)
+                    for (song in libSongs) {
+                        if (queued >= maxTracks) break
+                        val key = TrackIdentityResolver.buildNormalizedMatchKey(song.title, song.artist)
+                        if (key.isBlank() || MpeTelemetrySync.wasRecentlyAnalyzed(appCtx, key)) continue
+                        enqueueLocalUri(appCtx, song.contentUri, song.title, song.artist, durationMs = song.durationMs)
+                        queued += 1
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Explicit opt-in live room ear (`RECORD_AUDIO`) for speaker playback.
      * Captures up to 10 seconds directly into RAM, extracts MPE features, discards buffer immediately.
      */

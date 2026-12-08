@@ -49,8 +49,9 @@ class ForYouDailyDropWorker(
             val dao = db.aiRecommendationDao()
             val todayNoonKey = NoonDropSchedule.getNoonCycleKey()
 
-            // Cost guard: never re-query backend if today's 12:00 PM cycle is already cached in Room
+            // Cost guard: never re-query backend if today's live 12:00 PM cycle is already cached in Room
             val existingToday = dao.getByDropDateSnapshot(todayNoonKey)
+                .filter { !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:") }
             if (existingToday.size >= 10) {
                 scheduleNextNoonDrop(applicationContext, replaceExisting = true)
                 return@withContext Result.success()
@@ -225,6 +226,9 @@ class ForYouDailyDropWorker(
                     )
                 }
                 ClaudeReasoningEngine.recordPermanentExcludedRecommendations(applicationContext, stamped)
+                if (!stamped.first().telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")) {
+                    dao.clearOfflineFallbacks()
+                }
                 dao.insertAll(stamped)
                 // Record permanent exclusions of any older rows before pruning old unsaved DB rows
                 ClaudeReasoningEngine.recordPermanentExcludedRecommendations(

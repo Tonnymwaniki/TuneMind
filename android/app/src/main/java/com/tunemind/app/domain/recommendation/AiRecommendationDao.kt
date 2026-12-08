@@ -95,6 +95,9 @@ interface AiRecommendationDao {
     @Query("DELETE FROM ai_recommendation_crate WHERE isSaved = 0 AND recommendedAtMs < :cutoffMs")
     suspend fun pruneOldUnsaved(cutoffMs: Long)
 
+    @Query("DELETE FROM ai_recommendation_crate WHERE telemetryBasisSummary LIKE 'OFFLINE_FALLBACK:%'")
+    suspend fun clearOfflineFallbacks()
+
     @Query("SELECT COUNT(*) FROM ai_recommendation_crate WHERE wasPlayed = 1")
     fun observePlayedCount(): Flow<Int>
 

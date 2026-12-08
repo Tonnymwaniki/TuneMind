@@ -1,6 +1,7 @@
 package com.tunemind.app.domain.ai
 
 import android.content.Context
+import android.util.Log
 import com.tunemind.app.BuildConfig
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.domain.execution.OsExecutionCommand
@@ -850,6 +851,7 @@ object ClaudeReasoningEngine {
                 }
 
                 val statusCode = conn.responseCode
+                Log.i("ClaudeReasoningEngine", "POST $backendUrl/api/v1/discovery/daily-drop -> HTTP $statusCode (forceRefresh=$forceRefresh)")
                 if (statusCode == 402 || statusCode == 429) {
                     val errText = runCatching {
                         val stream = conn.errorStream ?: conn.inputStream
@@ -872,6 +874,12 @@ object ClaudeReasoningEngine {
                 if (statusCode in 200..299) {
                     val text = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
                     val root = JSONObject(text)
+                    root.optJSONObject("mpeExperiment")?.let { mpeExp ->
+                        Log.i(
+                            "ClaudeReasoningEngine",
+                            "MPE telemetry: ver=${mpeExp.optString("engineVersion")}, histTtmr=${mpeExp.optInt("historyTracksWithTtmr")}, candTtmr=${mpeExp.optInt("candidatesWithTtmr")}/${mpeExp.optInt("candidatesEvaluated")}"
+                        )
+                    }
                     root.optJSONObject("entitlement")?.let { entJson ->
                         com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
                     }
@@ -988,7 +996,9 @@ object ClaudeReasoningEngine {
                         }
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w("ClaudeReasoningEngine", "daily-drop network error: ${e.message}")
+            }
         }
 
         // Offline genre-aware baseline fallback (preserves 2-per-genre + 1 Wildcard Deck of 3 songs)
@@ -1095,7 +1105,7 @@ object ClaudeReasoningEngine {
                 timeSlotLabel = timeSlotLabel,
                 recommendedAtMs = nowMs - idx,
                 suggestedProviderId = preferredProviderId,
-                telemetryBasisSummary = "Demonstrated Rotation: $artistsSummary",
+                telemetryBasisSummary = "OFFLINE_FALLBACK:$artistsSummary",
                 genreTag = item.genre,
                 dropDateKey = noonCycleKey,
                 matchScorePercent = item.matchPercent,
@@ -1289,7 +1299,9 @@ object ClaudeReasoningEngine {
                 )
                 saveLatestReport(context, report)
                 return Result.success(report)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w("ClaudeReasoningEngine", "daily-drop network error: ${e.message}")
+            }
         }
 
         val fallback = ReasoningReport.createHeuristicBaseline(

@@ -806,7 +806,13 @@ fun DopamineVaultScreen(
                         val activeRecs = if (todayScopedRecs.isNotEmpty()) {
                             todayScopedRecs
                         } else {
-                            forYouPicks.filter { !it.isDismissed }
+                            val nonDismissed = forYouPicks.filter { !it.isDismissed }
+                            val latestDropKey = nonDismissed.maxByOrNull { it.recommendedAtMs }?.dropDateKey.orEmpty()
+                            if (latestDropKey.isNotBlank()) {
+                                nonDismissed.filter { it.dropDateKey == latestDropKey }
+                            } else {
+                                nonDismissed.take(15)
+                            }
                         }
                         val allWildcardsInCycle = forYouPicks.filter {
                             (it.isWildcard || it.subTier.equals("GLOBAL_WILDCARD", ignoreCase = true)) &&

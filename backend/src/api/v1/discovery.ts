@@ -8,6 +8,7 @@ import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../mid
 import { MPE_CURRENT_ENGINE_VERSION, MusicalPerceptionEngine } from '../../domain/mpe/MusicalPerceptionEngine';
 import { extractPerceptionSummary } from '../../domain/mpe/ForYouMpeBridge';
 import { SupabaseMpeRepository } from '../../domain/mpe/SupabaseMpeRepository';
+import { isGeminiActive } from '../../domain/reasoning/GeminiAdapter';
 import { isSupabaseLive } from '../../config/supabase';
 import { buildDeterministicTrackId, buildNormalizedMatchKey } from '../../domain/identity/trackIdentity';
 
@@ -77,7 +78,7 @@ router.post('/daily-drop', requireAuthInProduction, async (req: Request, res: Re
       userEmail: req.authUser ? identity.userEmail : (body.userEmail || body.user_email),
       dropDate: body.dropDate || body.drop_date,
       forceRefresh: isFreeOffer ? false : forceRefresh,
-      skipClaude: isFreeOffer,
+      skipClaude: isFreeOffer && !isGeminiActive(),
       maxTotalRecommendations: isFreeOffer ? 3 : undefined,
       timezone: body.timezone,
       localHour: typeof body.localHour === 'number' ? body.localHour : undefined,

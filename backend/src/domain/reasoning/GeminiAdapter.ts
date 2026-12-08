@@ -23,12 +23,12 @@ export function getCandidateGeminiModels(): string[] {
   return [
     ...(cachedWorkingGeminiModel ? [cachedWorkingGeminiModel] : []),
     ...(envModel ? [envModel] : []),
-    'gemini-flash-latest',
+    'gemini-3.5-flash-lite',
     'gemini-flash-lite-latest',
-    'gemini-3.1-flash-lite',
     'gemini-3-flash-preview',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-flash'
+    'gemini-flash-latest',
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite-preview'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 }
 
@@ -167,13 +167,15 @@ function convertGeminiResponseToAnthropicShape(geminiJson: any, modelId: string)
 export async function callGeminiSingleShot(
   systemPrompt: string | undefined,
   userContent: string,
-  maxTokens: number = 1400
+  maxTokens: number = 1400,
+  options?: { jsonMode?: boolean }
 ): Promise<any> {
   return callGeminiMessagesWithTools(
     systemPrompt,
     [{ role: 'user', content: userContent }],
     undefined,
-    maxTokens
+    maxTokens,
+    options
   );
 }
 
@@ -181,7 +183,8 @@ export async function callGeminiMessagesWithTools(
   systemPrompt: string | undefined,
   messages: any[],
   tools?: any[],
-  maxTokens: number = 1400
+  maxTokens: number = 1400,
+  options?: { jsonMode?: boolean }
 ): Promise<any> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
@@ -206,7 +209,8 @@ export async function callGeminiMessagesWithTools(
         contents,
         generationConfig: {
           maxOutputTokens: maxTokens,
-          temperature: 0.4
+          temperature: 0.4,
+          ...(options?.jsonMode ? { responseMimeType: 'application/json' } : {})
         }
       };
 
@@ -229,11 +233,12 @@ export async function callGeminiMessagesWithTools(
           const resp = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(bodyPayload)
+            body: JSON.stringify(bodyPayload),
+            signal: AbortSignal.timeout(12_000)
           });
           if (!resp.ok) {
             const errText = await resp.text().catch(() => '');
-            if (resp.status === 404 || resp.status === 400 || resp.status === 401 || resp.status === 403) {
+            if (resp.status === 404 || resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 503) {
               return { __nonRetryableError: true, status: resp.status, errText };
             }
             const err: any = new Error(`Gemini HTTP ${resp.status}: ${errText.slice(0, 300)}`);
@@ -242,7 +247,12 @@ export async function callGeminiMessagesWithTools(
           }
           return resp.json();
         },
-        { maxAttempts: 3, baseDelayMs: 400, maxDelayMs: 4_500 }
+        {
+          maxAttempts: 2,
+          baseDelayMs: 300,
+          maxDelayMs: 1_500,
+          shouldRetry: (err: any) => Number(err?.status ?? 0) === 429
+        }
       );
 
       if (json?.__nonRetryableError) {
