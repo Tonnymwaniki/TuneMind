@@ -50,13 +50,15 @@ import com.tunemind.app.domain.study.StudyEntity
         CrossAppPlayLogEntity::class,
         TrackVisualCacheEntity::class,
         ArtistProfileCacheEntity::class,
+        RecordingIdentityEntity::class,
+        RecordingPlatformIdentityEntity::class,
         TuneMindPlaylistEntity::class,
         TuneMindPlaylistTrackEntity::class,
         com.tunemind.app.domain.vault.VaultSongStateEntity::class,
         com.tunemind.app.domain.vault.VaultStateTransitionEntity::class,
         com.tunemind.app.domain.vault.VaultModelConfigEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false,
 )
 abstract class TuneMindDatabase : RoomDatabase() {
@@ -119,7 +121,8 @@ abstract class TuneMindDatabase : RoomDatabase() {
                         MIGRATION_16_17,
                         MIGRATION_15_17,
                         MIGRATION_17_18,
-                        MIGRATION_18_19
+                        MIGRATION_18_19,
+                        MIGRATION_19_20
                     )
                         .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                         .fallbackToDestructiveMigration()
@@ -801,6 +804,64 @@ abstract class TuneMindDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+            }
+        }
+
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `cross_app_track_library` ADD COLUMN `recording_id` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `cross_app_track_library` ADD COLUMN `recording_version` TEXT NOT NULL DEFAULT 'studio'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cross_app_track_library_recording_id` ON `cross_app_track_library` (`recording_id`)")
+
+                db.execSQL("ALTER TABLE `cross_app_play_log` ADD COLUMN `recording_id` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cross_app_play_log_recording_id` ON `cross_app_play_log` (`recording_id`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recording_identities` (
+                        `recording_id` TEXT NOT NULL,
+                        `canonical_title` TEXT NOT NULL,
+                        `primary_artist_name` TEXT NOT NULL,
+                        `album_name` TEXT,
+                        `duration_ms` INTEGER NOT NULL,
+                        `artwork_reference` TEXT,
+                        `recording_version` TEXT NOT NULL,
+                        `version_qualifier` TEXT NOT NULL,
+                        `version_aware_key` TEXT NOT NULL,
+                        `isrc` TEXT,
+                        `identity_confidence` REAL NOT NULL,
+                        `identity_status` TEXT NOT NULL,
+                        `schema_version` TEXT NOT NULL,
+                        `created_at_ms` INTEGER NOT NULL,
+                        `updated_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`recording_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recording_identities_version_aware_key` ON `recording_identities` (`version_aware_key`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recording_identities_isrc` ON `recording_identities` (`isrc`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recording_platform_identities` (
+                        `platform_identity_id` TEXT NOT NULL,
+                        `recording_id` TEXT NOT NULL,
+                        `platform` TEXT NOT NULL,
+                        `external_track_id` TEXT,
+                        `external_album_id` TEXT,
+                        `external_artist_id` TEXT,
+                        `source_package` TEXT,
+                        `matching_method` TEXT NOT NULL,
+                        `matching_confidence` REAL NOT NULL,
+                        `verification_status` TEXT NOT NULL,
+                        `first_observed_at_ms` INTEGER NOT NULL,
+                        `last_observed_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`platform_identity_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recording_platform_identities_recording_id` ON `recording_platform_identities` (`recording_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recording_platform_identities_platform_external_track_id` ON `recording_platform_identities` (`platform`, `external_track_id`)")
             }
         }
     }

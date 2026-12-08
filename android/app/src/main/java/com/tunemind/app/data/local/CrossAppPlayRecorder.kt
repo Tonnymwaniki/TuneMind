@@ -73,13 +73,22 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         val artist = obs.trackArtist?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown Artist"
         if (ListeningPlayDeduplicator.isExcludedBrowserOrWeb(pkg, title, artist)) return
 
-        val key = TrackIdentityResolver.buildNormalizedMatchKey(title, artist)
-        val trackId = TrackIdentityResolver.resolveCanonicalTrackId(
+        val versionResult = TrackIdentityResolver.buildVersionAwareMatchKey(title, artist, obs.trackAlbum)
+        val key = if (versionResult.version == com.tunemind.app.domain.model.RecordingVersion.STUDIO ||
+            versionResult.version == com.tunemind.app.domain.model.RecordingVersion.UNKNOWN
+        ) {
+            TrackIdentityResolver.buildNormalizedMatchKey(title, artist)
+        } else {
+            versionResult.key
+        }
+        val canonicalIdentity = TrackIdentityResolver.resolveCanonicalIdentity(
             trackId = obs.trackId,
             spotifyUri = null,
             title = title,
-            artist = artist
+            artist = artist,
+            album = obs.trackAlbum
         )
+        val trackId = canonicalIdentity.trackId
         val dur = (obs.durationMs ?: 0L).coerceAtLeast(0L)
         val pos = (obs.positionMs ?: 0L).coerceAtLeast(0L)
         val stateCode = obs.playbackStateCode
@@ -270,6 +279,12 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         val listenedMs = maxOf(session.activeDwellMs, session.maxPositionMs).coerceAtLeast(MIN_VERIFIED_PLAY_MS)
         val durMs = session.durationMs.takeIf { it > 0L } ?: maxOf(listenedMs, 195_000L)
         val appName = ListeningPlayDeduplicator.resolveAppDisplayName(session.sourcePackage)
+        val identity = TrackIdentityResolver.resolveCanonicalIdentity(
+            trackId = session.trackId,
+            title = session.title,
+            artist = session.artist,
+            album = session.album
+        )
 
         scope.launch {
             runCatching {
@@ -278,7 +293,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                         CrossAppPlayLogEntity(
                             playLogId = UUID.randomUUID().toString(),
                             canonicalTrackKey = session.canonicalKey,
-                            trackId = session.trackId,
+                            trackId = identity.trackId,
+                            recordingId = identity.recordingId,
                             title = session.title,
                             artist = session.artist,
                             album = session.album,
@@ -296,7 +312,9 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
 
                 upsertLibraryMergeSync(
                     key = session.canonicalKey,
-                    trackId = session.trackId,
+                    trackId = identity.trackId,
+                    recordingId = identity.recordingId,
+                    recordingVersion = identity.recordingVersion.wireValue,
                     title = session.title,
                     artist = session.artist,
                     album = session.album,
@@ -306,6 +324,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                     playedAtMs = session.startedAtMs,
                     incrementPlayCount = shouldIncrementCount
                 )
+
+                persistRecordingIdentityGraph(identity, session.album, durMs, session.sourcePackage, session.startedAtMs)
 
                 visualRepo.enqueueVisualEnrichment(listOf(session.title to session.artist))
                 com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.enqueueIfLocalAudioMatches(
@@ -340,9 +360,63 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         }
     }
 
+    private suspend fun persistRecordingIdentityGraph(
+        identity: com.tunemind.app.domain.model.CanonicalTrackIdentity,
+        album: String,
+        durationMs: Long,
+        sourcePackage: String,
+        observedAtMs: Long
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val existingRec = dao.getRecordingIdentity(identity.recordingId)
+        dao.upsertRecordingIdentity(
+            RecordingIdentityEntity(
+                recordingId = identity.recordingId,
+                canonicalTitle = identity.canonicalTitle.ifBlank { existingRec?.canonicalTitle ?: "Unknown Track" },
+                primaryArtistName = identity.primaryArtistName.ifBlank { existingRec?.primaryArtistName ?: "Unknown Artist" },
+                albumName = existingRec?.albumName ?: album.takeIf { it.isNotBlank() },
+                durationMs = maxOf(durationMs, existingRec?.durationMs ?: 0L),
+                artworkReference = existingRec?.artworkReference,
+                recordingVersion = identity.recordingVersion.wireValue,
+                versionQualifier = identity.versionQualifier,
+                versionAwareKey = identity.versionAwareKey,
+                isrc = existingRec?.isrc,
+                identityConfidence = maxOf(identity.identityConfidence, existingRec?.identityConfidence ?: 0.0),
+                identityStatus = identity.identityStatus.wireValue,
+                createdAtMs = existingRec?.createdAtMs ?: observedAtMs,
+                updatedAtMs = nowMs
+            )
+        )
+
+        val platform = TrackIdentityResolver.normalizePlatform(sourcePackage)
+        if (platform != "unknown") {
+            val extId = identity.spotifyUri?.let { TrackIdentityResolver.extractSpotifyBase62Id(it) }
+                ?: identity.trackId.takeIf { !it.startsWith("trk:") && !TrackIdentityResolver.isTmRecordingId(it) }
+            val platId = "tm_plat_" + identity.recordingId.removePrefix("tm_recording_").take(12) + "_" + platform
+            val existingPlat = dao.getPlatformIdentitiesForRecording(identity.recordingId)
+                .firstOrNull { it.platform == platform && it.externalTrackId == extId }
+            dao.upsertRecordingPlatformIdentity(
+                RecordingPlatformIdentityEntity(
+                    platformIdentityId = existingPlat?.platformIdentityId ?: platId,
+                    recordingId = identity.recordingId,
+                    platform = platform,
+                    externalTrackId = extId,
+                    sourcePackage = sourcePackage,
+                    matchingMethod = if (extId != null) "external_id" else "strict_metadata",
+                    matchingConfidence = if (extId != null) 0.93 else identity.identityConfidence,
+                    verificationStatus = if (extId != null || identity.identityConfidence >= 0.88) "verified" else "provisional",
+                    firstObservedAtMs = existingPlat?.firstObservedAtMs ?: observedAtMs,
+                    lastObservedAtMs = maxOf(observedAtMs, existingPlat?.lastObservedAtMs ?: observedAtMs)
+                )
+            )
+        }
+    }
+
     private suspend fun upsertLibraryMergeSync(
         key: String,
         trackId: String,
+        recordingId: String = "",
+        recordingVersion: String = "studio",
         title: String,
         artist: String,
         album: String,
@@ -352,6 +426,9 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         playedAtMs: Long,
         incrementPlayCount: Boolean
     ) {
+        val resolvedRecId = recordingId.ifBlank {
+            TrackIdentityResolver.resolveCanonicalRecordingId(trackId = trackId, title = title, artist = artist, album = album)
+        }
         val existing = dao.getTrackByKey(key)
         val mergedPackages = buildSet {
             existing?.sourcePackagesCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.let { addAll(it) }
@@ -363,6 +440,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
             CrossAppTrackEntity(
                 canonicalTrackKey = key,
                 trackId = trackId,
+                recordingId = resolvedRecId,
+                recordingVersion = recordingVersion,
                 title = title,
                 artist = artist,
                 album = album,
@@ -382,6 +461,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
             val shouldUpgradeArtist = existing.artist.equals("Unknown Artist", ignoreCase = true) &&
                 !artist.equals("Unknown Artist", ignoreCase = true)
             existing.copy(
+                recordingId = existing.recordingId.ifBlank { resolvedRecId },
+                recordingVersion = recordingVersion.ifBlank { existing.recordingVersion },
                 title = if (shouldUpgradeArtist) title else existing.title,
                 artist = if (shouldUpgradeArtist) artist else existing.artist,
                 album = existing.album.ifBlank { album },

@@ -22,13 +22,14 @@ import com.tunemind.app.domain.memory.ListeningPlayDeduplicator
 import com.tunemind.app.domain.memory.StatsTimeWindow
 import com.tunemind.app.domain.memory.UnifiedTrackStats
 import com.tunemind.app.ui.TuneMindViewModel
-import com.tunemind.app.ui.components.NeuralTrackActionDialog
 import com.tunemind.app.ui.components.SoftGlassCard
+import com.tunemind.app.ui.components.SongMemorySheetTarget
 import com.tunemind.app.ui.components.SpotifyAvatarCircle
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioHairlineDivider
 import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.components.TuneMindTrackCard
+import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.components.rememberResolvedArtistPhoto
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
@@ -222,7 +223,10 @@ fun WeeklyReportScreen(
                             onPlayClick = {
                                 onPlayTrack(track.title, track.artist, track.spotifyUri, track.primarySourcePackage)
                             },
-                            onSyncClick = {
+                            onCardClick = {
+                                inspectedWeeklyTrack = track
+                            },
+                            onMoreClick = {
                                 inspectedWeeklyTrack = track
                             }
                         )
@@ -332,28 +336,35 @@ fun WeeklyReportScreen(
 
         inspectedWeeklyTrack?.let { tr ->
             val vStatus = vm.resolveTrackVaultStatus(tr.title, tr.artist, tr.spotifyUri, tr.trackId)
-            NeuralTrackActionDialog(
-                title = tr.title,
-                artist = tr.artist,
-                freshnessPercent = vStatus.freshnessPercent,
-                playCount = tr.verifiedPlayCount,
-                isCoolingDown = vStatus.isCoolingDown,
-                isInFresh = vStatus.isInFresh && !vStatus.isCoolingDown,
-                spotifyUri = tr.spotifyUri,
-                trackId = tr.trackId,
-                cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
-                recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
-                vaultReason = vStatus.entryReason,
+            UniversalSongMemoryProfileSheet(
+                target = SongMemorySheetTarget(
+                    title = tr.title,
+                    artist = tr.artist,
+                    album = tr.album?.takeIf { it.isNotBlank() },
+                    recordingId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                        trackId = tr.trackId,
+                        spotifyUri = tr.spotifyUri,
+                        title = tr.title,
+                        artist = tr.artist,
+                        album = tr.album
+                    ),
+                    trackId = tr.trackId,
+                    spotifyUri = tr.spotifyUri,
+                    sourcePackage = tr.primarySourcePackage,
+                    playCountHint = tr.verifiedPlayCount,
+                    vaultStatusHint = vStatus
+                ),
+                vm = vm,
                 onDismiss = { inspectedWeeklyTrack = null },
                 onPlayNow = { onPlayTrack(tr.title, tr.artist, tr.spotifyUri, tr.primarySourcePackage) },
-                onAgentNeuralBreakdown = { onBack() },
-                onSyncAtmosphereToTrack = { vm.syncAtmosphereToTrack(tr.title, tr.artist) },
-                onToggleCooldownVault = {
-                    vm.toggleTrackVaultStatus(tr.title, tr.artist, tr.primarySourcePackage, tr.spotifyUri, tr.trackId)
-                },
-                onToggleFreshList = {
-                    vm.toggleTrackFreshStatus(tr.title, tr.artist, tr.primarySourcePackage, tr.spotifyUri, tr.trackId)
-                }
+                onMoveToResting = if (!vStatus.isCoolingDown && !vStatus.isInVault) {
+                    { vm.toggleTrackVaultStatus(tr.title, tr.artist, tr.primarySourcePackage, tr.spotifyUri, tr.trackId) }
+                } else null,
+                onMoveToFresh = if (vStatus.isCoolingDown || vStatus.isInVault) {
+                    { vm.toggleTrackFreshStatus(tr.title, tr.artist, tr.primarySourcePackage, tr.spotifyUri, tr.trackId) }
+                } else null,
+                onAskAgent = { onBack() },
+                onSyncAtmosphere = { vm.syncAtmosphereToTrack(tr.title, tr.artist) }
             )
         }
     }

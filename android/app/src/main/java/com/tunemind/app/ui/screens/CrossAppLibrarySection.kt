@@ -1,5 +1,7 @@
 package com.tunemind.app.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,11 +59,20 @@ import com.tunemind.app.data.local.CrossAppPlayRecorder
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.data.local.DetectedPlayerTab
 import com.tunemind.app.data.local.TuneMindPlaylistWithTracks
+import com.tunemind.app.provider.LocalAudioMatch
+import com.tunemind.app.provider.LocalFilesAudioProvider
 import com.tunemind.app.provider.SpotifyMusicProvider
 import com.tunemind.app.provider.SpotifyPremiumConnectManager
+import com.tunemind.app.provider.TuneMindInAppPlayer
+import com.tunemind.app.ui.TrackVaultUiStatus
+import com.tunemind.app.ui.components.SongMemorySheetTarget
 import com.tunemind.app.ui.components.TuneMindTrackCard
+import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
+import com.tunemind.app.util.PermissionUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private fun playerAccentColor(packageName: String): Color {
@@ -130,9 +141,39 @@ fun CrossAppLibrarySection(
     val spotifyStatus by SpotifyPremiumConnectManager.statusFlow.collectAsState()
     val spotifySyncState by SpotifyLibrarySyncEngine.syncState.collectAsState()
 
+    var hasAudioPerm by remember { mutableStateOf(PermissionUtils.hasAudioStoragePermission(context)) }
+    var inspectedLibraryTrack by remember { mutableStateOf<CrossAppTrackEntity?>(null) }
+    var localPhoneTracks by remember { mutableStateOf<List<LocalAudioMatch>>(emptyList()) }
+    var localPermBanner by remember { mutableStateOf<String?>(null) }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPerm = granted || PermissionUtils.hasAudioStoragePermission(context)
+        if (!hasAudioPerm &&
+            PermissionUtils.isRuntimePermissionPermanentlyDeniedAfterResult(
+                context = context,
+                permission = PermissionUtils.audioStoragePermissionName(),
+                granted = false
+            )
+        ) {
+            PermissionUtils.openAppDetailsSettings(context)
+            localPermBanner = "Open Permissions → Music & Audio → Allow to access your downloaded songs."
+        }
+    }
+
     LaunchedEffect(Unit) {
         SpotifyPremiumConnectManager.ensureLoaded(context)
         SpotifyLibrarySyncEngine.ensureLoaded(context)
+    }
+
+    LaunchedEffect(hasAudioPerm) {
+        if (hasAudioPerm) {
+            localPhoneTracks = withContext(Dispatchers.IO) {
+                TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 150)
+            }
+        } else {
+            localPhoneTracks = emptyList()
+        }
     }
 
     val spotifyPkg = SpotifyMusicProvider.SPOTIFY_PACKAGE
@@ -218,6 +259,11 @@ fun CrossAppLibrarySection(
                 "${customTuneMindPlaylists.size} universal cross-app playlist(s)",
                 Color(0xFF38BDF8)
             )
+            "LOCAL_FILES" -> Triple(
+                "Phone Audio (Local Files)",
+                if (hasAudioPerm) "${localPhoneTracks.size} downloaded / local audio file(s)" else "Allow storage access to scan downloaded MP3s",
+                Color(0xFF10B981)
+            )
             else -> {
                 val tab = detectedPlayerTabs.firstOrNull { it.packageName == selectedTabKey }
                 val accent = playerAccentColor(selectedTabKey)
@@ -278,6 +324,16 @@ fun CrossAppLibrarySection(
                 accent = Color(0xFF38BDF8),
                 selected = selectedTabKey == "TUNEMIND_PLAYLISTS",
                 onClick = { selectedTabKey = "TUNEMIND_PLAYLISTS" }
+            )
+
+            PlayerFilterPill(
+                label = if (hasAudioPerm) "Phone Audio (${localPhoneTracks.size})" else "Phone Audio",
+                accent = Color(0xFF10B981),
+                selected = selectedTabKey == "LOCAL_FILES",
+                onClick = {
+                    hasAudioPerm = PermissionUtils.hasAudioStoragePermission(context)
+                    selectedTabKey = "LOCAL_FILES"
+                }
             )
         }
 
@@ -422,6 +478,94 @@ fun CrossAppLibrarySection(
 
         // 4. Scoped Content Body
         when {
+            selectedTabKey == "LOCAL_FILES" -> {
+                if (!hasAudioPerm) {
+                    LibraryEmptyCard(
+                        title = "Allow Phone Audio Access",
+                        body = localPermBanner ?: "Grant Music & Audio permission so TuneMind can scan and play songs downloaded onto your phone.",
+                        ctaLabel = "Allow Audio Access",
+                        onCtaClick = {
+                            runCatching {
+                                audioPermissionLauncher.launch(PermissionUtils.audioStoragePermissionName())
+                            }.onFailure {
+                                PermissionUtils.openAppDetailsSettings(context)
+                            }
+                        }
+                    )
+                } else if (localPhoneTracks.isEmpty()) {
+                    LibraryEmptyCard(
+                        title = "No Downloaded Audio Found",
+                        body = "Downloaded MP3/M4A/AAC songs on your device will appear here once Android finishes indexing your storage.",
+                        ctaLabel = "Rescan Phone Storage",
+                        onCtaClick = {
+                            scope.launch {
+                                localPhoneTracks = withContext(Dispatchers.IO) {
+                                    TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 150)
+                                }
+                            }
+                        }
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 110.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(localPhoneTracks, key = { it.contentUri.toString() }) { localTrack ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFF101726))
+                                    .border(1.dp, Color(0xFF10B981).copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        TuneMindInAppPlayer.playLocalUri(
+                                            context = context,
+                                            uri = localTrack.contentUri,
+                                            title = localTrack.title,
+                                            artist = localTrack.artist,
+                                            album = localTrack.album.ifBlank { null },
+                                            expectedDurationMs = localTrack.durationMs
+                                        )
+                                    }
+                                    .padding(14.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = localTrack.title,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = localTrack.artist.ifBlank { "Downloaded Audio" } +
+                                                if (localTrack.durationMs > 0L) " · ${formatDurationLabel(localTrack.durationMs)}" else "",
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play phone song",
+                                        tint = Color(0xFF10B981),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             selectedTabKey == spotifyPkg && spotifySubTab == "PLAYLISTS" -> {
                 if (spotifyPlaylists.isEmpty()) {
                     LibraryEmptyCard(
@@ -679,9 +823,10 @@ fun CrossAppLibrarySection(
                             artist = track.artist,
                             subtitle = track.genre.takeIf { it.isNotBlank() && it != "Music" },
                             appLabel = playerLabel,
+                            recordingVersion = track.recordingVersion,
                             playCount = truePlayCount,
                             showUnplayedLabel = true,
-                            zeroPlayLabel = "Not played yet",
+                            zeroPlayLabel = "0 observed plays",
                             isCurrentlyPlaying = isPlaying,
                             freshnessPercent = if (inVault || freshness > 0) freshness else null,
                             isCoolingDown = inVault,
@@ -709,14 +854,63 @@ fun CrossAppLibrarySection(
                                     playerPkg.takeIf { it != "unknown_player" }
                                 )
                             },
-                            onSyncClick = {
-                                onAskAgentAboutTrack(track.title, track.artist)
+                            onCardClick = {
+                                inspectedLibraryTrack = track
+                            },
+                            onMoreClick = {
+                                inspectedLibraryTrack = track
                             }
                         )
                     }
                 }
             }
         }
+    }
+
+    inspectedLibraryTrack?.let { tr ->
+        val (inVault, freshness) = resolveTrackVaultStatus(tr.title, tr.artist)
+        val truePlayCount = resolvePlayCount(
+            tr.title,
+            tr.artist,
+            tr.trackId.takeIf { it.startsWith("spotify:track:") }
+        )
+        val pkg = if (selectedTabKey != "ALL" && selectedTabKey != "LIKED") {
+            selectedTabKey
+        } else {
+            tr.primarySourcePackage
+        }
+        UniversalSongMemoryProfileSheet(
+            target = SongMemorySheetTarget(
+                title = tr.title,
+                artist = tr.artist,
+                album = tr.album.takeIf { it.isNotBlank() },
+                recordingId = tr.recordingId.takeIf { it.isNotBlank() },
+                trackId = tr.trackId,
+                spotifyUri = tr.trackId.takeIf { it.startsWith("spotify:track:") },
+                sourcePackage = pkg,
+                albumArtUrl = tr.albumArtUrl,
+                playCountHint = truePlayCount,
+                vaultStatusHint = TrackVaultUiStatus(
+                    freshnessPercent = freshness,
+                    isCoolingDown = inVault,
+                    isInVault = inVault,
+                    isInFresh = !inVault && freshness >= 70
+                )
+            ),
+            onDismiss = { inspectedLibraryTrack = null },
+            onPlayNow = {
+                onPlayTrack(tr.title, tr.artist, pkg.takeIf { it != "unknown_player" })
+            },
+            onMoveToResting = if (!inVault) {
+                { onToggleTrackVault(tr.title, tr.artist, pkg) }
+            } else null,
+            onMoveToFresh = if (inVault) {
+                { onToggleTrackVault(tr.title, tr.artist, pkg) }
+            } else null,
+            onAskAgent = {
+                onAskAgentAboutTrack(tr.title, tr.artist)
+            }
+        )
     }
 }
 

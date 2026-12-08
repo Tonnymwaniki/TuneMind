@@ -39,11 +39,12 @@ import com.tunemind.app.domain.vault.DopamineVaultEngine
 import com.tunemind.app.ui.TuneMindViewModel
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
-import com.tunemind.app.ui.components.NeuralTrackActionDialog
 import com.tunemind.app.ui.components.SoftGlassCard
+import com.tunemind.app.ui.components.SongMemorySheetTarget
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.LayeredSongArtistBadge
 import com.tunemind.app.ui.components.TuneMindTrackCard
+import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.components.rememberResolvedTrackMedia
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.util.PermissionUtils
@@ -626,7 +627,8 @@ fun SearchScreen(
                                     }
                                 },
                                 onPlayClick = { playUniversalItem(item) },
-                                onSyncClick = { inspectedSearchItem = item }
+                                onCardClick = { inspectedSearchItem = item },
+                                onMoreClick = { inspectedSearchItem = item }
                             )
                         } else {
                             val vStatus = vm.resolveTrackVaultStatus(item.title, item.artist, item.spotifyUri, item.trackId)
@@ -645,7 +647,8 @@ fun SearchScreen(
                                 spotifyUri = item.spotifyUri,
                                 trackId = item.trackId,
                                 onPlayClick = { playUniversalItem(item) },
-                                onSyncClick = { inspectedSearchItem = item }
+                                onCardClick = { inspectedSearchItem = item },
+                                onMoreClick = { inspectedSearchItem = item }
                             )
                         }
                     }
@@ -655,41 +658,43 @@ fun SearchScreen(
 
         inspectedSearchItem?.let { sel ->
             val vStatus = vm.resolveTrackVaultStatus(sel.title, sel.artist, sel.spotifyUri, sel.trackId)
-            NeuralTrackActionDialog(
-                title = sel.title,
-                artist = sel.artist,
-                freshnessPercent = vStatus.freshnessPercent,
-                playCount = sel.playCount,
-                isCoolingDown = vStatus.isCoolingDown,
-                isInFresh = vStatus.isInFresh && !vStatus.isCoolingDown,
-                spotifyUri = sel.spotifyUri,
-                trackId = sel.trackId,
-                cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
-                recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
-                vaultReason = vStatus.entryReason,
+            val accurateCount = vm.resolvePlayCount(sel.title, sel.artist, sel.spotifyUri, sel.trackId)
+            UniversalSongMemoryProfileSheet(
+                target = SongMemorySheetTarget(
+                    title = sel.title,
+                    artist = sel.artist,
+                    recordingId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                        trackId = sel.trackId,
+                        spotifyUri = sel.spotifyUri,
+                        title = sel.title,
+                        artist = sel.artist
+                    ),
+                    trackId = sel.trackId,
+                    spotifyUri = sel.spotifyUri,
+                    sourcePackage = sel.sourcePkg,
+                    playCountHint = accurateCount,
+                    vaultStatusHint = vStatus
+                ),
+                vm = vm,
                 onDismiss = { inspectedSearchItem = null },
                 onPlayNow = { playUniversalItem(sel) },
-                onAgentNeuralBreakdown = {
+                onMoveToResting = if (!vStatus.isCoolingDown && !vStatus.isInVault) {
+                    {
+                        vm.toggleTrackVaultStatus(sel.title, sel.artist, sel.sourcePkg, sel.spotifyUri, sel.trackId)
+                        feedbackBanner = "Moved \"${sel.title}\" to Resting"
+                    }
+                } else null,
+                onMoveToFresh = if (vStatus.isCoolingDown || vStatus.isInVault) {
+                    {
+                        vm.toggleTrackFreshStatus(sel.title, sel.artist, sel.sourcePkg, sel.spotifyUri, sel.trackId)
+                        feedbackBanner = "Moved \"${sel.title}\" back to Fresh"
+                    }
+                } else null,
+                onAskAgent = {
                     onAskAgentAboutTrack(sel.title, sel.artist, vStatus.freshnessPercent, sel.spotifyUri)
                     onBack()
                 },
-                onSyncAtmosphereToTrack = { vm.syncAtmosphereToTrack(sel.title, sel.artist) },
-                onToggleCooldownVault = {
-                    vm.toggleTrackVaultStatus(sel.title, sel.artist, sel.sourcePkg, sel.spotifyUri, sel.trackId)
-                    feedbackBanner = if (vStatus.isInVault) {
-                        "Restored \"${sel.title}\" back to Fresh"
-                    } else {
-                        "Moved \"${sel.title}\" to Resting Vault"
-                    }
-                },
-                onToggleFreshList = {
-                    vm.toggleTrackFreshStatus(sel.title, sel.artist, sel.sourcePkg, sel.spotifyUri, sel.trackId)
-                    feedbackBanner = if (vStatus.isInFresh && !vStatus.isCoolingDown) {
-                        "Removed \"${sel.title}\" from Fresh"
-                    } else {
-                        "Added \"${sel.title}\" to Fresh"
-                    }
-                }
+                onSyncAtmosphere = { vm.syncAtmosphereToTrack(sel.title, sel.artist) }
             )
         }
     }

@@ -24,6 +24,24 @@ interface CrossAppLibraryDao {
     @Query("SELECT * FROM cross_app_track_library WHERE canonical_track_key = :canonicalTrackKey LIMIT 1")
     suspend fun getTrackByKey(canonicalTrackKey: String): CrossAppTrackEntity?
 
+    @Query("SELECT * FROM cross_app_track_library WHERE recording_id = :recordingId LIMIT 1")
+    suspend fun getTrackByRecordingId(recordingId: String): CrossAppTrackEntity?
+
+    @Query("SELECT * FROM cross_app_play_log WHERE canonical_track_key = :canonicalTrackKey OR (recording_id != '' AND recording_id = :recordingId) ORDER BY played_at_ms DESC LIMIT :limit")
+    suspend fun getPlayLogsForRecording(canonicalTrackKey: String, recordingId: String, limit: Int = 100): List<CrossAppPlayLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecordingIdentity(identity: RecordingIdentityEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecordingPlatformIdentity(platform: RecordingPlatformIdentityEntity)
+
+    @Query("SELECT * FROM recording_identities WHERE recording_id = :recordingId LIMIT 1")
+    suspend fun getRecordingIdentity(recordingId: String): RecordingIdentityEntity?
+
+    @Query("SELECT * FROM recording_platform_identities WHERE recording_id = :recordingId ORDER BY matching_confidence DESC, last_observed_at_ms DESC")
+    suspend fun getPlatformIdentitiesForRecording(recordingId: String): List<RecordingPlatformIdentityEntity>
+
     @Query("SELECT * FROM cross_app_play_log ORDER BY played_at_ms DESC LIMIT :limit")
     suspend fun getPlayLogsOnce(limit: Int = 500): List<CrossAppPlayLogEntity>
 

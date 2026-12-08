@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Psychology
@@ -1092,6 +1093,18 @@ private fun WildcardTrioShowcaseCard(
                             )
                         }
 
+                        androidx.compose.material3.IconButton(
+                            onClick = { onInspectTrack(rec) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Song Memory Profile for ${rec.title}",
+                                tint = Color.White.copy(alpha = 0.68f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
                         LayeredSongArtistBadge(
                             albumArtUrl = resolvedMedia.albumArtUrl,
                             artistImageUrl = resolvedMedia.artistImageUrl,
@@ -1278,11 +1291,17 @@ private fun ForYouGenreTrackCard(
                     )
                 }
 
-                NeuralSonicActionButton(
-                    accentColor = accent,
-                    secondaryColor = theme.secondaryAccent,
-                    onClick = onCardClick
-                )
+                androidx.compose.material3.IconButton(
+                    onClick = onCardClick,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Song Memory Profile for ${rec.title}",
+                        tint = Color.White.copy(alpha = 0.68f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
 
                 LayeredSongArtistBadge(
                     albumArtUrl = resolvedMedia.albumArtUrl,

@@ -1,6 +1,11 @@
 import { getSupabaseAdminClient } from '../../config/supabase';
+import { SongIdentityService } from '../identity/SongIdentityService';
+import { resolveCanonicalTrackIdentity } from '../identity/trackIdentity';
 
 export interface IncomingTrackCard {
+  recording_id?: string;
+  recording_version?: string;
+  isrc?: string | null;
   canonical_track_key: string;
   track_id?: string;
   title: string;
@@ -71,6 +76,8 @@ export interface TrackCardSyncPayload {
 export interface StoredTrackCardRecord {
   id: string;
   user_id: string;
+  recording_id: string;
+  recording_version?: string;
   canonical_track_key: string;
   track_id: string;
   title: string;
@@ -92,6 +99,20 @@ export interface StoredTrackCardRecord {
   is_in_vault: boolean;
 }
 
+export interface MemoryPlayEventRecord {
+  playEventId: string;
+  canonicalKey: string;
+  recordingId: string;
+  sourcePackage: string;
+  sourceAppName: string;
+  listenedMs: number;
+  trackDurationMs: number;
+  completionRatio: number;
+  playedAtMs: number;
+  playedAtIso: string;
+  wasSkipped: boolean;
+}
+
 export interface TrackCardSyncResult {
   persistedToSupabase: boolean;
   upsertedTrackCards: number;
@@ -103,7 +124,7 @@ export interface TrackCardSyncResult {
 
 interface MemoryUserState {
   cardsByKey: Map<string, StoredTrackCardRecord>;
-  playEventsById: Map<string, { canonicalKey: string; listenedMs: number; playedAtIso: string; wasSkipped: boolean }>;
+  playEventsById: Map<string, MemoryPlayEventRecord>;
   playlistsById: Map<string, IncomingPlaylist>;
 }
 
@@ -250,8 +271,25 @@ export class TrackCardStore {
           ex?.spotify_uri ||
           null;
 
+        const resolvedIdentity = await SongIdentityService.resolveOrRegister({
+          recordingId: card.recording_id,
+          trackId: card.track_id || ex?.track_id,
+          spotifyUri: resolvedSpotifyUri,
+          ytmVideoId: card.ytm_video_id || ex?.ytm_video_id,
+          isrc: card.isrc,
+          title: card.title,
+          artist: card.artist,
+          album: card.album || ex?.album,
+          durationMs: Math.max(Number(card.duration_ms || 0), Number(ex?.duration_ms || 0)),
+          artworkReference: card.album_art_url || ex?.album_art_url,
+          recordingVersion: card.recording_version,
+          sourcePackage: card.primary_source_package
+        });
+
         const row: any = {
           user_id: cleanUserId,
+          recording_id: resolvedIdentity.recording.recordingId,
+          recording_version: resolvedIdentity.recording.recordingVersion,
           canonical_track_key: card.canonical_track_key,
           track_id: String(card.track_id || ex?.track_id || resolvedSpotifyUri || card.canonical_track_key).trim(),
           title: String(card.title || '').trim(),
@@ -290,22 +328,39 @@ export class TrackCardStore {
       }
 
       const cardIdByKey = new Map<string, string>();
+      const recIdByKey = new Map<string, string>();
       for (const [k, row] of existingByKey.entries()) {
         if (row.id) cardIdByKey.set(k, String(row.id));
+        if (row.recording_id) recIdByKey.set(k, String(row.recording_id));
+      }
+      for (const r of cardUpsertRows) {
+        if (r.canonical_track_key && r.recording_id) {
+          recIdByKey.set(sanitizeKey(r.canonical_track_key), String(r.recording_id));
+        }
       }
 
       if (cardUpsertRows.length > 0) {
         // Chunk upserts by 200 for PostgREST payload safety
         for (let i = 0; i < cardUpsertRows.length; i += 200) {
           const chunk = cardUpsertRows.slice(i, i + 200);
-          const { data: upserted, error: upsertErr } = await adminClient
+          let { data: upserted, error: upsertErr } = await adminClient
             .from('track_cards')
             .upsert(chunk, { onConflict: 'user_id,canonical_track_key' })
             .select('id, canonical_track_key');
 
+          if (upsertErr && /recording_id|recording_version/i.test(upsertErr.message || '')) {
+            const legacyChunk = chunk.map(({ recording_id, recording_version, ...rest }) => rest);
+            const retry = await adminClient
+              .from('track_cards')
+              .upsert(legacyChunk, { onConflict: 'user_id,canonical_track_key' })
+              .select('id, canonical_track_key');
+            upserted = retry.data;
+            upsertErr = retry.error;
+          }
+
           if (upsertErr) {
             console.error('[TrackCardStore] track_cards upsert error:', upsertErr.message);
-            return this.syncToMemoryFallback(cleanUserId, Array.from(cardMap.values()), rawEvents, rawPlaylists);
+            return await this.syncToMemoryFallback(cleanUserId, Array.from(cardMap.values()), rawEvents, rawPlaylists);
           }
 
           for (const r of upserted || []) {
@@ -323,11 +378,30 @@ export class TrackCardStore {
         const cardId = cardIdByKey.get(key);
         if (!eventId || !cardId) continue;
 
+        const recId = recIdByKey.get(key) || resolveCanonicalTrackIdentity({
+          trackId: ev.track_id,
+          title: ev.title,
+          artist: ev.artist,
+          album: ev.album
+        }).recordingId;
+        if (ev.source_package && (ev.title || key)) {
+          void SongIdentityService.resolveOrRegister({
+            recordingId: recId,
+            trackId: ev.track_id,
+            title: ev.title || key.split('|')[0],
+            artist: ev.artist || key.split('|')[1],
+            album: ev.album,
+            durationMs: ev.track_duration_ms,
+            sourcePackage: ev.source_package
+          });
+        }
+
         const playedAtIso = toIsoOrNull(ev.played_at_ms) || nowIso;
         eventRows.push({
           play_event_id: eventId,
           user_id: cleanUserId,
           track_card_id: cardId,
+          recording_id: recId,
           source_package: String(ev.source_package || 'unknown_player').trim(),
           source_app_name: String(ev.source_app_name || 'Music Player').trim(),
           played_at: playedAtIso,
@@ -342,9 +416,17 @@ export class TrackCardStore {
       if (eventRows.length > 0) {
         for (let i = 0; i < eventRows.length; i += 200) {
           const chunk = eventRows.slice(i, i + 200);
-          const { error: evErr } = await adminClient
+          let { error: evErr } = await adminClient
             .from('track_play_events')
             .upsert(chunk, { onConflict: 'play_event_id', ignoreDuplicates: true });
+
+          if (evErr && /recording_id/i.test(evErr.message || '')) {
+            const legacyChunk = chunk.map(({ recording_id, ...rest }) => rest);
+            const retry = await adminClient
+              .from('track_play_events')
+              .upsert(legacyChunk, { onConflict: 'play_event_id', ignoreDuplicates: true });
+            evErr = retry.error;
+          }
 
           if (evErr) {
             console.warn('[TrackCardStore] track_play_events insert notice:', evErr.message);
@@ -547,26 +629,42 @@ export class TrackCardStore {
     };
   }
 
-  private static syncToMemoryFallback(
+  private static async syncToMemoryFallback(
     userId: string,
     cards: IncomingTrackCard[],
     events: IncomingPlayEvent[],
     playlists: IncomingPlaylist[]
-  ): TrackCardSyncResult {
+  ): Promise<TrackCardSyncResult> {
     const state = getMemoryUser(userId);
     for (const c of cards) {
       const existing = state.cardsByKey.get(c.canonical_track_key);
+      const bundle = await SongIdentityService.resolveOrRegister({
+        recordingId: c.recording_id || existing?.recording_id,
+        trackId: c.track_id || existing?.track_id,
+        spotifyUri: c.spotify_uri || existing?.spotify_uri,
+        ytmVideoId: c.ytm_video_id || existing?.ytm_video_id,
+        isrc: c.isrc,
+        title: c.title,
+        artist: c.artist || existing?.artist,
+        album: c.album || existing?.album,
+        durationMs: Math.max(Number(c.duration_ms || 0), Number(existing?.duration_ms || 0)),
+        artworkReference: c.album_art_url || existing?.album_art_url,
+        recordingVersion: c.recording_version || existing?.recording_version,
+        sourcePackage: c.primary_source_package
+      });
       state.cardsByKey.set(c.canonical_track_key, {
         id: existing?.id || `mem_${c.canonical_track_key}`,
         user_id: userId,
+        recording_id: bundle.recording.recordingId,
+        recording_version: bundle.recording.recordingVersion,
         canonical_track_key: c.canonical_track_key,
-        track_id: c.track_id || existing?.track_id || c.canonical_track_key,
+        track_id: c.track_id || existing?.track_id || bundle.legacyTrackId || c.canonical_track_key,
         title: c.title,
         artist: c.artist || existing?.artist || '',
         album: c.album || existing?.album || '',
         genre: c.genre || existing?.genre || 'Music',
         duration_ms: Math.max(Number(c.duration_ms || 0), Number(existing?.duration_ms || 0)),
-        spotify_uri: c.spotify_uri || existing?.spotify_uri || null,
+        spotify_uri: c.spotify_uri || existing?.spotify_uri || bundle.spotifyUri || null,
         ytm_video_id: c.ytm_video_id || existing?.ytm_video_id || null,
         album_art_url: c.album_art_url || existing?.album_art_url || null,
         preview_url: c.preview_url || existing?.preview_url || null,
@@ -586,10 +684,28 @@ export class TrackCardStore {
       const id = String(ev.play_event_id || '').trim();
       const key = sanitizeKey(ev.canonical_track_key);
       if (!id || !key || state.playEventsById.has(id)) continue;
+      const existingCard = state.cardsByKey.get(key);
+      const bundle = await SongIdentityService.resolveOrRegister({
+        recordingId: existingCard?.recording_id,
+        trackId: ev.track_id || existingCard?.track_id,
+        title: ev.title || existingCard?.title,
+        artist: ev.artist || existingCard?.artist,
+        album: ev.album || existingCard?.album,
+        durationMs: ev.track_duration_ms || existingCard?.duration_ms,
+        sourcePackage: ev.source_package
+      });
+      const playedAtMs = Number(ev.played_at_ms || Date.now());
       state.playEventsById.set(id, {
+        playEventId: id,
         canonicalKey: key,
+        recordingId: bundle.recording.recordingId,
+        sourcePackage: String(ev.source_package || 'unknown_player').trim(),
+        sourceAppName: String(ev.source_app_name || 'Music Player').trim(),
         listenedMs: Math.max(0, Number(ev.listened_ms || 0)),
-        playedAtIso: toIsoOrNull(ev.played_at_ms) || new Date().toISOString(),
+        trackDurationMs: Math.max(0, Number(ev.track_duration_ms || 0)),
+        completionRatio: Math.max(0, Math.min(1, Number(ev.completion_ratio || 0))),
+        playedAtMs,
+        playedAtIso: toIsoOrNull(playedAtMs) || new Date().toISOString(),
         wasSkipped: Boolean(ev.was_skipped)
       });
       inserted++;
@@ -606,6 +722,8 @@ export class TrackCardStore {
       if (card) {
         card.verified_play_count += 1;
         card.total_listened_ms += ev.listenedMs;
+        if (!card.first_played_at || ev.playedAtIso < card.first_played_at) card.first_played_at = ev.playedAtIso;
+        if (!card.last_played_at || ev.playedAtIso > card.last_played_at) card.last_played_at = ev.playedAtIso;
       }
     }
 
@@ -630,5 +748,67 @@ export class TrackCardStore {
       upsertedPlaylistItems: itemCount,
       verifiedPlayCountsByKey
     };
+  }
+
+  static clearInMemoryStateForTests(): void {
+    memoryStore.clear();
+  }
+
+  static async getPlayEventsForRecording(
+    userId: string,
+    recordingId: string,
+    canonicalTrackKey?: string
+  ): Promise<MemoryPlayEventRecord[]> {
+    const cleanUserId = String(userId || '').trim();
+    const adminClient = getSupabaseAdminClient();
+    if (adminClient && cleanUserId) {
+      try {
+        const { data: cardRows } = await adminClient
+          .from('track_cards')
+          .select('id, canonical_track_key, recording_id')
+          .eq('user_id', cleanUserId)
+          .or(
+            canonicalTrackKey
+              ? `recording_id.eq.${recordingId},canonical_track_key.eq.${canonicalTrackKey}`
+              : `recording_id.eq.${recordingId}`
+          )
+          .limit(5);
+        const cardIds = (cardRows || []).map((r: any) => String(r.id));
+        if (cardIds.length > 0) {
+          const { data: evRows } = await adminClient
+            .from('track_play_events')
+            .select('*')
+            .eq('user_id', cleanUserId)
+            .in('track_card_id', cardIds)
+            .order('played_at', { ascending: false })
+            .limit(200);
+          if (Array.isArray(evRows) && evRows.length > 0) {
+            return evRows.map((e: any) => {
+              const iso = String(e.played_at || new Date().toISOString());
+              return {
+                playEventId: String(e.play_event_id),
+                canonicalKey: canonicalTrackKey || '',
+                recordingId: String(e.recording_id || recordingId),
+                sourcePackage: String(e.source_package || 'unknown_player'),
+                sourceAppName: String(e.source_app_name || 'Music Player'),
+                listenedMs: Number(e.listened_ms || 0),
+                trackDurationMs: Number(e.track_duration_ms || 0),
+                completionRatio: Number(e.completion_ratio || 0),
+                playedAtMs: new Date(iso).getTime() || 0,
+                playedAtIso: iso,
+                wasSkipped: Boolean(e.was_skipped)
+              };
+            });
+          }
+        }
+      } catch {
+        // fallback to in-memory below
+      }
+    }
+
+    const mem = getMemoryUser(cleanUserId || 'anonymous');
+    return Array.from(mem.playEventsById.values())
+      .filter((e) => e.recordingId === recordingId || (canonicalTrackKey && e.canonicalKey === canonicalTrackKey))
+      .sort((a, b) => b.playedAtMs - a.playedAtMs);
   }
 }

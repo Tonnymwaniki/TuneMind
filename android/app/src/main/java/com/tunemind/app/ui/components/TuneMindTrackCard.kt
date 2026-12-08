@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -115,18 +117,25 @@ fun formatCompactPlayCount(count: Int): String {
     }
 }
 
-fun formatPlaysLabel(count: Int, zeroLabel: String = "0 plays"): String {
+fun formatPlaysLabel(count: Int, zeroLabel: String = "0 observed plays"): String {
     val safe = count.coerceAtLeast(0)
     return when {
         safe <= 0 -> zeroLabel
-        safe == 1 -> "1 play"
-        else -> "${formatCompactPlayCount(safe)} plays"
+        safe == 1 -> "1 observed play"
+        else -> "${formatCompactPlayCount(safe)} observed plays"
     }
 }
 
+fun filterReliablePlatformLabel(raw: String?): String? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    return TrackIdentityResolver.getReliablePlatformDisplayName(clean)
+}
+
 /**
- * Clean open-canvas track list row with hairline separator and unboxed middot metadata.
- * Eliminates heavy per-song card boxes and pill clutter.
+ * Shared Universal Song Identity Card row used consistently across TuneMind.
+ * Preserves the left Play button action while offering a dedicated More / Card tap
+ * trigger for opening the unified Song Memory Profile.
  */
 @Composable
 fun TuneMindTrackCard(
@@ -138,6 +147,9 @@ fun TuneMindTrackCard(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     appLabel: String? = null,
+    lastPlayedPlatformLabel: String? = null,
+    mostOftenPlayedPlatformLabel: String? = null,
+    recordingVersion: String? = null,
     freshnessPercent: Int? = null,
     isCoolingDown: Boolean = false,
     cooldownRemainingLabel: String? = null,
@@ -153,9 +165,10 @@ fun TuneMindTrackCard(
     albumArtUrl: String? = null,
     artistImageUrl: String? = null,
     trackId: String = "",
-    zeroPlayLabel: String = "0 plays",
+    zeroPlayLabel: String = "0 observed plays",
     trailingActions: (@Composable RowScope.() -> Unit)? = null,
     onSyncClick: (() -> Unit)? = null,
+    onMoreClick: (() -> Unit)? = null,
     onCardClick: (() -> Unit)? = null
 ) {
     val liveGreen = Color(0xFF10B981)
@@ -180,6 +193,28 @@ fun TuneMindTrackCard(
     val effectiveArtistUrl = artistImageUrl?.takeIf { it.isNotBlank() } ?: resolvedMedia.artistImageUrl
 
     val safePlayCount = playCount.coerceAtLeast(0)
+    val reliablePlatform = remember(appLabel, lastPlayedPlatformLabel, mostOftenPlayedPlatformLabel) {
+        filterReliablePlatformLabel(mostOftenPlayedPlatformLabel)
+            ?: filterReliablePlatformLabel(lastPlayedPlatformLabel)
+            ?: filterReliablePlatformLabel(appLabel)
+    }
+    val platformSummary = remember(reliablePlatform, lastPlayedPlatformLabel, mostOftenPlayedPlatformLabel) {
+        val lastClean = filterReliablePlatformLabel(lastPlayedPlatformLabel)
+        val topClean = filterReliablePlatformLabel(mostOftenPlayedPlatformLabel)
+        when {
+            lastClean != null && topClean != null && !lastClean.equals(topClean, ignoreCase = true) ->
+                "Top: $topClean · Last: $lastClean"
+            else -> reliablePlatform
+        }
+    }
+    val versionBadge = remember(title, recordingVersion) {
+        val v = if (!recordingVersion.isNullOrBlank()) {
+            com.tunemind.app.domain.model.RecordingVersion.fromWire(recordingVersion)
+        } else {
+            TrackIdentityResolver.extractRecordingVersionInfo(title = title).version
+        }
+        v.badgeLabel
+    }
     val metadataLine = remember(
         artist,
         subtitle,
@@ -190,11 +225,11 @@ fun TuneMindTrackCard(
         cooldownRemainingLabel,
         recoveryPercent,
         freshnessPercent,
-        appLabel
+        platformSummary
     ) {
         val playSummary = when {
-            safePlayCount > 0 -> formatPlaysLabel(safePlayCount)
-            showUnplayedLabel -> zeroPlayLabel.ifBlank { "0 plays" }
+            safePlayCount > 0 -> formatPlaysLabel(safePlayCount, zeroPlayLabel)
+            showUnplayedLabel -> zeroPlayLabel.ifBlank { "0 observed plays" }
             else -> null
         }
         val freshnessSummary = when {
@@ -215,7 +250,7 @@ fun TuneMindTrackCard(
             subtitle?.takeIf { it.isNotBlank() },
             playSummary,
             if (progressFraction == null) freshnessSummary else null,
-            appLabel?.takeIf { it.isNotBlank() }
+            platformSummary
         ).joinToString(" · ")
     }
 
@@ -234,7 +269,7 @@ fun TuneMindTrackCard(
                     indication = null
                 ) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    (onCardClick ?: onPlayClick).invoke()
+                    (onCardClick ?: onMoreClick ?: onSyncClick ?: onPlayClick).invoke()
                 }
                 .padding(horizontal = 4.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -293,16 +328,38 @@ fun TuneMindTrackCard(
                 }
             }
 
-            // Middle: Song Title & Metadata
+            // Middle: Song Title (plus optional non-studio version badge) & Metadata
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = if (isCurrentlyPlaying) liveGreen else Color(0xFFF8FAFC),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = title,
+                        color = if (isCurrentlyPlaying) liveGreen else Color(0xFFF8FAFC),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!versionBadge.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(effectiveAccent.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = versionBadge,
+                                color = effectiveAccent,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = metadataLine,
@@ -343,12 +400,25 @@ fun TuneMindTrackCard(
             // Optional custom inline trailing actions (e.g. Promote/Swap in Up Next)
             trailingActions?.invoke(this)
 
-            // Gently left of the end photo: Neural Sonic Action button when provided
-            if (onSyncClick != null) {
+            // Dedicated More button opening Song Memory Profile (separate from Play)
+            val effectiveMore = onMoreClick ?: onSyncClick
+            if (onMoreClick != null) {
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Song Memory Profile for $title",
+                        tint = Color.White.copy(alpha = 0.68f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            } else if (effectiveMore != null) {
                 NeuralSonicActionButton(
                     accentColor = effectiveAccent,
                     secondaryColor = secondaryAccent,
-                    onClick = onSyncClick
+                    onClick = effectiveMore
                 )
             }
 

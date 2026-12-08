@@ -33,8 +33,10 @@ import com.tunemind.app.domain.execution.PlaylistTrackInput
 import com.tunemind.app.domain.memory.ListeningPlayDeduplicator
 import com.tunemind.app.provider.SpotifyPremiumConnectManager
 import com.tunemind.app.ui.TuneMindViewModel
+import com.tunemind.app.ui.components.SongMemorySheetTarget
 import com.tunemind.app.ui.components.StudioHairlineDivider
 import com.tunemind.app.ui.components.TuneMindTrackCard
+import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 private fun formatPlaylistPlayCount(plays: Int): String =
@@ -809,6 +811,7 @@ private fun PlaylistDetailContent(
     onPlayTrack: (title: String, artist: String, spotifyUri: String?, sourcePackage: String) -> Unit,
     onRemoveTrack: (entryId: String) -> Unit
 ) {
+    var inspectedPlaylistTrack by remember { mutableStateOf<com.tunemind.app.data.local.TuneMindPlaylistTrackEntity?>(null) }
     val dedupedTracks = remember(playlistWithTracks.tracks) {
         playlistWithTracks.tracks.distinctBy {
             ListeningPlayDeduplicator.canonicalTrackKey(it.title, it.artist)
@@ -1079,10 +1082,36 @@ private fun PlaylistDetailContent(
                             extUri,
                             tr.sourcePlayer.ifBlank { selectedTargetPlayer }
                         )
-                    }
+                    },
+                    onCardClick = { inspectedPlaylistTrack = tr },
+                    onMoreClick = { inspectedPlaylistTrack = tr }
                 )
             }
         }
+    }
+
+    inspectedPlaylistTrack?.let { tr ->
+        val extUri = tr.externalUri.takeIf { it.isNotBlank() }
+        val truePlays = resolvePlayCount(tr.title, tr.artist, extUri, tr.trackId.takeIf { it.isNotBlank() })
+        val pkg = tr.sourcePlayer.ifBlank { selectedTargetPlayer }
+        UniversalSongMemoryProfileSheet(
+            target = SongMemorySheetTarget(
+                title = tr.title,
+                artist = tr.artist.ifBlank { "Unknown Artist" },
+                recordingId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                    trackId = tr.trackId,
+                    spotifyUri = extUri,
+                    title = tr.title,
+                    artist = tr.artist
+                ),
+                trackId = tr.trackId,
+                spotifyUri = extUri,
+                sourcePackage = pkg,
+                playCountHint = truePlays
+            ),
+            onDismiss = { inspectedPlaylistTrack = null },
+            onPlayNow = { onPlayTrack(tr.title, tr.artist, extUri, pkg) }
+        )
     }
 }
 

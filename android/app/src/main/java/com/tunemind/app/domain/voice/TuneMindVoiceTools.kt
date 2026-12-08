@@ -2398,16 +2398,12 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             verifiedPlays == 1 -> "Fresh Discovery (Played Once)"
             else -> "Unplayed / Brand New"
         }
-        val vibeTag = com.tunemind.app.ui.components.SongProfileData.pickVibeTag(resolvedTitle, resolvedArtist, satiety)
-        val anchors = com.tunemind.app.ui.components.SongProfileData.generateAnchorWeights(resolvedTitle, resolvedArtist, satiety)
-        val anchorsArr = JSONArray()
-        anchors.forEach { a ->
-            anchorsArr.put(JSONObject().apply {
-                put("name", a.name)
-                put("weight_percent", a.weightPercent)
-                put("description", a.description)
-            })
+        val vibeTag = when {
+            satiety >= 75 -> "Heavy Repeat"
+            satiety >= 55 -> "Steady Rotation"
+            else -> "Fresh Balance"
         }
+        val anchorsArr = JSONArray()
 
         val playlistsContaining = JSONArray()
         val pDao = scopedDb().tuneMindPlaylistDao()

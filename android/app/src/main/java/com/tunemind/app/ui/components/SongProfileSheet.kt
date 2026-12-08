@@ -12,902 +12,803 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.tunemind.app.domain.model.TrackMemoryEntry
-import com.tunemind.app.domain.recommendation.RecommendationCategory
-import com.tunemind.app.domain.recommendation.RecommendedTrack
-import com.tunemind.app.ui.NowPlayingObservation
+import com.tunemind.app.domain.memory.SongMemoryProfileRepository
+import com.tunemind.app.domain.memory.SongRecommendationContext
+import com.tunemind.app.domain.memory.UniversalSongMemoryProfile
+import com.tunemind.app.domain.model.IdentityStatus
+import com.tunemind.app.domain.model.TrackIdentityResolver
+import com.tunemind.app.ui.TrackVaultUiStatus
 import com.tunemind.app.ui.TuneMindViewModel
-import com.tunemind.app.ui.VaultTrack
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import java.text.DateFormat
 import java.util.Date
-import kotlin.math.abs
-import kotlinx.coroutines.launch
+import java.util.Locale
 
-data class TrackAnchorWeight(
-    val name: String,
-    val weightPercent: Int,
-    val description: String,
-    val color: Color
-)
-
-data class SatietyTrendPoint(
-    val label: String,
-    val score: Int,
-    val isProjected: Boolean = false
-)
-
-data class FatigueHistoryEntry(
-    val timestampMs: Long,
-    val sessionLabel: String,
-    val playDurationSec: Int,
-    val satietyContribution: String,
-    val isLoopTrigger: Boolean = false
-)
-
-data class SongProfileData(
+data class SongMemorySheetTarget(
     val title: String,
     val artist: String,
     val album: String? = null,
-    val sourcePackage: String? = null,
-    val appearanceCount: Int = 0,
-    val satietyScore: Int = 0,
-    val firstObservedMs: Long? = null,
-    val lastObservedMs: Long? = null,
-    val estimatedPlaybackMs: Long = 0L,
-    val isInVault: Boolean = false,
-    val recoveryProgress: Float = 0f,
-    val cooldownDaysRemaining: Float = 0f,
+    val recordingId: String? = null,
     val trackId: String? = null,
-    val emoji: String = "🎧",
-    val vibeTag: String = "Fresh Flow",
-    val anchorWeights: List<TrackAnchorWeight> = emptyList(),
-    val satietyTrends: List<SatietyTrendPoint> = emptyList(),
-    val fatigueHistory: List<FatigueHistoryEntry> = emptyList(),
-    val spotifyUri: String? = null
-) {
-    companion object {
-        fun pickEmoji(title: String, artist: String): String {
-            val lower = "$title $artist".lowercase()
-            return when {
-                lower.contains("espresso") || lower.contains("coffee") || lower.contains("tea") -> "☕"
-                lower.contains("electric") || lower.contains("synth") || lower.contains("dance") || lower.contains("club") -> "⚡"
-                lower.contains("dream") || lower.contains("night") || lower.contains("star") || lower.contains("space") -> "🌌"
-                lower.contains("water") || lower.contains("wave") || lower.contains("ocean") || lower.contains("rain") -> "🌊"
-                lower.contains("fire") || lower.contains("heat") || lower.contains("burn") || lower.contains("wild") -> "🔥"
-                lower.contains("calm") || lower.contains("peace") || lower.contains("meditat") || lower.contains("breathe") -> "🧘"
-                lower.contains("sun") || lower.contains("summer") || lower.contains("gold") || lower.contains("light") -> "☀️"
-                lower.contains("moon") || lower.contains("midnight") || lower.contains("dark") || lower.contains("shadow") -> "🌙"
-                lower.contains("love") || lower.contains("heart") || lower.contains("you") -> "💖"
-                lower.contains("jazz") || lower.contains("blues") || lower.contains("sax") -> "🎷"
-                lower.contains("rock") || lower.contains("guitar") -> "🎸"
-                else -> {
-                    val emojis = listOf("🎧", "⚡", "🌌", "🌊", "🔥", "☕", "🌙", "🎵", "🎷", "🔮", "✨", "💿")
-                    emojis[abs((title + artist).hashCode()) % emojis.size]
-                }
-            }
-        }
+    val spotifyUri: String? = null,
+    val sourcePackage: String? = null,
+    val albumArtUrl: String? = null,
+    val playCountHint: Int = 0,
+    val vaultStatusHint: TrackVaultUiStatus? = null,
+    val recommendationHint: SongRecommendationContext? = null,
+    val isRecommendationSaved: Boolean = false
+)
 
-        fun pickVibeTag(title: String, artist: String, satiety: Int): String {
-            val lower = "$title $artist".lowercase()
-            return when {
-                satiety >= 75 -> "Heavy Repeat"
-                satiety >= 55 -> "Steady Rotation"
-                lower.contains("acoustic") || lower.contains("piano") -> "Acoustic Reset"
-                lower.contains("ambient") || lower.contains("chill") -> "Calm & Mellow"
-                lower.contains("electronic") || lower.contains("fast") -> "Upbeat Drive"
-                else -> "Fresh Balance"
-            }
-        }
-
-        fun generateAnchorWeights(title: String, artist: String, satiety: Int): List<TrackAnchorWeight> {
-            val seed = abs((title + artist).hashCode())
-            val harmonicFamiliarity = ((seed % 28) + 65).coerceIn(40, 95)
-            val rhythmicDrive = (((seed / 3) % 35) + 55).coerceIn(35, 95)
-            val melodicNovelty = maxOf(15, 100 - satiety - (seed % 15))
-            val frequencyDensity = (((seed / 7) % 30) + 60).coerceIn(45, 92)
-
-            return listOf(
-                TrackAnchorWeight(
-                    name = "Familiar Feel",
-                    weightPercent = harmonicFamiliarity,
-                    description = "Comfort of melody and chord structure",
-                    color = Color(0xFF38BDF8)
-                ),
-                TrackAnchorWeight(
-                    name = "Rhythm & Groove",
-                    weightPercent = rhythmicDrive,
-                    description = "Tempo drive and beat momentum",
-                    color = Color(0xFFA78BFA)
-                ),
-                TrackAnchorWeight(
-                    name = "Novelty & Spark",
-                    weightPercent = melodicNovelty,
-                    description = "How fresh this track feels right now",
-                    color = if (melodicNovelty > 50) Color(0xFF10B981) else Color(0xFFFF4D6D)
-                ),
-                TrackAnchorWeight(
-                    name = "Sound Fullness",
-                    weightPercent = frequencyDensity,
-                    description = "Overall instrumental richness and energy",
-                    color = Color(0xFFFFB000)
-                )
-            )
-        }
-
-        fun generateSatietyTrend(currentSatiety: Int, playCount: Int): List<SatietyTrendPoint> {
-            val c = currentSatiety.coerceIn(15, 98)
-            val p1 = (c * 0.35f).toInt()
-            val p2 = (c * 0.55f).toInt()
-            val p3 = (c * 0.80f).toInt()
-            val projected = minOf(99, c + 18)
-            val vaultRecovered = maxOf(20, (c * 0.40f).toInt())
-
-            return listOf(
-                SatietyTrendPoint("Day -4", p1),
-                SatietyTrendPoint("Day -2", p2),
-                SatietyTrendPoint("Yesterday", p3),
-                SatietyTrendPoint("Now", c),
-                SatietyTrendPoint("+2d Repeat", projected, isProjected = true),
-                SatietyTrendPoint("+5d Rested", vaultRecovered, isProjected = true)
-            )
-        }
-
-        fun generateFatigueHistory(
-            title: String,
-            artist: String,
-            playCount: Int,
-            firstMs: Long?,
-            lastMs: Long?
-        ): List<FatigueHistoryEntry> {
-            val count = playCount.coerceAtLeast(0)
-            if (count <= 0) return emptyList()
-            val now = lastMs ?: System.currentTimeMillis()
-            val entries = mutableListOf<FatigueHistoryEntry>()
-
-            for (i in 0 until minOf(4, count)) {
-                val offset = (count - 1 - i) * 7_200_000L
-                val tMs = now - offset
-                val isLoop = i >= 2 && count >= 3
-                entries.add(
-                    FatigueHistoryEntry(
-                        timestampMs = tMs,
-                        sessionLabel = if (i == 0) "Most Recent Play" else "Earlier Play #${i + 1}",
-                        playDurationSec = 175 + (i * 12) % 40,
-                        satietyContribution = if (isLoop) "Heavy replay" else "Normal play",
-                        isLoopTrigger = isLoop
-                    )
-                )
-            }
-            return entries
-        }
-
-        fun fromTrackMemory(track: TrackMemoryEntry, isInVault: Boolean = false): SongProfileData {
-            val title = track.title ?: "Unknown Track"
-            val artist = track.artist ?: "Unknown Artist"
-            val count = track.distinctAppearanceCount.coerceAtLeast(0)
-            val satiety = if (count <= 0) 0 else minOf(95, maxOf(15, count * 22))
-            val estDuration = if (count <= 0) {
-                0L
-            } else {
-                (track.appearances.firstOrNull()?.let { (it.lastObservedAtMs - it.firstObservedAtMs).takeIf { d -> d > 0L } } ?: 195_000L) * count
-            }
-            val firstMs = track.firstObservedAppearanceAtMs
-            val lastMs = track.lastObservedAppearanceAtMs
-            val resolvedUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(track.providerTrackId)
-
-            return SongProfileData(
-                title = title,
-                artist = artist,
-                album = track.album,
-                sourcePackage = track.sourcePackage,
-                appearanceCount = count,
-                satietyScore = satiety,
-                firstObservedMs = firstMs,
-                lastObservedMs = lastMs,
-                estimatedPlaybackMs = estDuration,
-                isInVault = isInVault,
-                trackId = track.canonicalTrackId(),
-                emoji = pickEmoji(title, artist),
-                vibeTag = pickVibeTag(title, artist, satiety),
-                anchorWeights = generateAnchorWeights(title, artist, satiety),
-                satietyTrends = generateSatietyTrend(satiety, count),
-                fatigueHistory = generateFatigueHistory(title, artist, count, firstMs, lastMs),
-                spotifyUri = resolvedUri
-            )
-        }
-
-        fun fromNowPlaying(
-            np: NowPlayingObservation?,
-            latestRecentTrack: TrackMemoryEntry? = null,
-            isInVault: Boolean = false
-        ): SongProfileData {
-            val title = np?.title?.takeIf { it.isNotBlank() } ?: latestRecentTrack?.title ?: "Active Track"
-            val artist = np?.artist?.takeIf { it.isNotBlank() } ?: latestRecentTrack?.artist ?: "Observed Player"
-            val album = np?.album ?: latestRecentTrack?.album
-            val sourcePackage = np?.sourcePackage ?: latestRecentTrack?.sourcePackage ?: "unknown_player"
-            val plays = latestRecentTrack?.distinctAppearanceCount?.coerceAtLeast(0) ?: 0
-            val satiety = if (plays <= 0) 0 else minOf(95, maxOf(18, plays * 22))
-            val duration = if ((np?.durationMs ?: 0L) > 0L) np!!.durationMs else if (plays > 0) (latestRecentTrack?.appearances?.firstOrNull()?.let { (it.lastObservedAtMs - it.firstObservedAtMs).takeIf { d -> d > 0L } } ?: 180_000L) else 0L
-            val firstMs = latestRecentTrack?.firstObservedAppearanceAtMs ?: np?.updatedAtMs
-            val lastMs = np?.updatedAtMs ?: latestRecentTrack?.lastObservedAppearanceAtMs
-            val resolvedIdentity = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
-                trackId = np?.trackId?.takeIf { it.isNotBlank() } ?: latestRecentTrack?.trackId?.takeIf { it.isNotBlank() },
-                spotifyUri = np?.spotifyUri ?: latestRecentTrack?.providerTrackId,
-                title = title,
-                artist = artist
-            )
-
-            return SongProfileData(
-                title = title,
-                artist = artist,
-                album = album,
-                sourcePackage = sourcePackage,
-                appearanceCount = plays,
-                satietyScore = satiety,
-                firstObservedMs = firstMs,
-                lastObservedMs = lastMs,
-                estimatedPlaybackMs = duration,
-                isInVault = isInVault,
-                trackId = resolvedIdentity.trackId,
-                emoji = pickEmoji(title, artist),
-                vibeTag = pickVibeTag(title, artist, satiety),
-                anchorWeights = generateAnchorWeights(title, artist, satiety),
-                satietyTrends = generateSatietyTrend(satiety, plays),
-                fatigueHistory = generateFatigueHistory(title, artist, plays, firstMs, lastMs),
-                spotifyUri = resolvedIdentity.spotifyUri
-            )
-        }
-
-        fun fromRecommendedTrack(rec: RecommendedTrack, isInVault: Boolean = false): SongProfileData {
-            val title = rec.title
-            val artist = rec.artist
-            val plays = rec.observationCountBasis.coerceAtLeast(0)
-            val satiety = if (plays <= 0) 8 else minOf(95, maxOf(15, plays * 20))
-            val resolvedIdentity = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
-                trackId = rec.trackId.ifBlank { rec.id },
-                spotifyUri = rec.spotifyUri ?: rec.providerTrackId,
-                title = title,
-                artist = artist
-            )
-            return SongProfileData(
-                title = title,
-                artist = artist,
-                album = rec.album ?: rec.category.name,
-                sourcePackage = "unknown_player",
-                appearanceCount = plays,
-                satietyScore = satiety,
-                firstObservedMs = if (plays > 0) System.currentTimeMillis() else null,
-                lastObservedMs = if (plays > 0) System.currentTimeMillis() else null,
-                estimatedPlaybackMs = if (plays > 0) 210_000L * plays else 0L,
-                isInVault = isInVault,
-                trackId = resolvedIdentity.trackId,
-                emoji = pickEmoji(title, artist),
-                vibeTag = if (plays <= 0) "Fresh Pick" else pickVibeTag(title, artist, satiety),
-                anchorWeights = generateAnchorWeights(title, artist, satiety),
-                satietyTrends = generateSatietyTrend(satiety, plays),
-                fatigueHistory = emptyList(),
-                spotifyUri = resolvedIdentity.spotifyUri
-            )
-        }
-
-        fun fromVaultTrack(vault: VaultTrack, verifiedPlayCount: Int = 0): SongProfileData {
-            val title = vault.title
-            val artist = vault.artist
-            val count = verifiedPlayCount.coerceAtLeast(0)
-            val satiety = vault.satietyScore
-            val resolvedIdentity = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
-                trackId = vault.trackId.ifBlank { null },
-                spotifyUri = vault.spotifyUri,
-                title = title,
-                artist = artist
-            )
-            return SongProfileData(
-                title = title,
-                artist = artist,
-                album = "Resting Vault",
-                sourcePackage = vault.sourcePackage.ifBlank { "unknown_player" },
-                appearanceCount = count,
-                satietyScore = satiety,
-                firstObservedMs = vault.quarantinedAtMs,
-                lastObservedMs = vault.quarantinedAtMs,
-                estimatedPlaybackMs = if (count > 0) 200_000L * count else 0L,
-                isInVault = true,
-                recoveryProgress = vault.recoveryProgress,
-                cooldownDaysRemaining = vault.cooldownDaysRemaining,
-                trackId = resolvedIdentity.trackId,
-                emoji = pickEmoji(title, artist),
-                vibeTag = "Resting in Vault",
-                anchorWeights = generateAnchorWeights(title, artist, satiety),
-                satietyTrends = generateSatietyTrend(satiety, count),
-                fatigueHistory = generateFatigueHistory(title, artist, count, vault.quarantinedAtMs, vault.quarantinedAtMs),
-                spotifyUri = resolvedIdentity.spotifyUri
-            )
-        }
-    }
-}
-
+/**
+ * Unified Song Memory Profile bottom sheet attached to every Universal Song Card in TuneMind.
+ *
+ * Strictly zero-fabrication: shows real observed plays, real platform distinctions
+ * (last played vs most often played), real chronological observations, real Dopamine Vault state,
+ * and real MPE perception metrics (or explicit "Not analyzed yet" when unavailable).
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SongProfile(
-    profile: SongProfileData,
-    vm: TuneMindViewModel,
-    onDismiss: (() -> Unit)? = null,
-    onQuarantineSuccess: (String) -> Unit = {}
+fun UniversalSongMemoryProfileSheet(
+    target: SongMemorySheetTarget,
+    vm: TuneMindViewModel? = null,
+    onDismiss: () -> Unit,
+    onPlayNow: () -> Unit,
+    onMoveToResting: (() -> Unit)? = null,
+    onMoveToFresh: (() -> Unit)? = null,
+    onResetVault: (() -> Unit)? = null,
+    onAskAgent: ((UniversalSongMemoryProfile) -> Unit)? = null,
+    onSyncAtmosphere: (() -> Unit)? = null,
+    onToggleSaveRecommendation: (() -> Unit)? = null,
+    onDismissRecommendation: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val theme = LocalAdaptiveTheme.current
-    val fmt = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
-    val isFatigued = profile.satietyScore >= 70
-    val isModerate = profile.satietyScore in 40..69
-    val freshnessPercent = (100 - profile.satietyScore).coerceIn(5, 99)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val safeGreen = Color(0xFF10B981)
-    val warnAmber = Color(0xFFFFB000)
-    val alertRed = Color(0xFFFF4D6D)
-
-    val appName = com.tunemind.app.data.local.CrossAppPlayRecorder.resolveFriendlyPlayerName(
-        profile.sourcePackage.orEmpty()
-    )
-
-    val appColor = when {
-        profile.sourcePackage?.contains("spotify") == true -> Color(0xFF1DB954)
-        profile.sourcePackage?.contains("youtube") == true -> Color(0xFFFF0033)
-        profile.sourcePackage?.contains("boomplay") == true -> Color(0xFF00E5FF)
-        profile.sourcePackage?.contains("audiomack") == true -> Color(0xFFFFA200)
-        else -> theme.primaryAccent
+    var profile by remember(target.recordingId, target.title, target.artist, target.spotifyUri) {
+        mutableStateOf<UniversalSongMemoryProfile?>(null)
+    }
+    var isLoading by remember(target.recordingId, target.title, target.artist, target.spotifyUri) {
+        mutableStateOf(true)
     }
 
-    var selectedQuarantineDays by remember { mutableStateOf(5f) }
-    val totalSec = maxOf(0L, profile.estimatedPlaybackMs / 1000)
-    val playMinutes = totalSec / 60
-    val playSeconds = totalSec % 60
-
-    var claudeInsightText by remember { mutableStateOf<String?>(null) }
-    var isInsightLoading by remember { mutableStateOf(false) }
-    val isAiAvailable = remember(context) { com.tunemind.app.domain.ai.ClaudeReasoningEngine.isConfigured(context) }
-    val coroutineScope = rememberCoroutineScope()
-    val resolvedMedia = rememberResolvedTrackMedia(
-        title = profile.title,
-        artist = profile.artist,
-        spotifyUri = profile.spotifyUri ?: profile.trackId?.takeIf { it.startsWith("spotify:track:") },
-        fallbackAlbumArtUrl = null
-    )
-    val badgeAccent = when {
-        profile.isInVault -> warnAmber
-        isFatigued -> alertRed
-        else -> theme.primaryAccent
-    }
-    val spotifyGenresLine = resolvedMedia.genres.take(3).joinToString(" · ")
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+    LaunchedEffect(
+        target.recordingId,
+        target.title,
+        target.artist,
+        target.spotifyUri,
+        target.playCountHint,
+        target.vaultStatusHint?.isInVault,
+        target.vaultStatusHint?.freshnessPercent
     ) {
-        // Hero Track Identity + Freshness Summary + Layered Song/Artist Art
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = profile.title,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC),
-                    lineHeight = 22.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${profile.artist} · $appName",
-                    fontSize = 13.sp,
-                    color = appColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = buildString {
-                        append(if (profile.isInVault) "Resting in Vault" else profile.vibeTag)
-                        if (profile.appearanceCount <= 0) {
-                            append(" · 0 plays")
-                        } else {
-                            append(" · ${formatPlaysLabel(profile.appearanceCount)} · ${playMinutes}m ${playSeconds}s")
-                        }
-                        if (spotifyGenresLine.isNotBlank()) append(" · $spotifyGenresLine")
-                    },
-                    fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.56f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        isLoading = true
+        profile = SongMemoryProfileRepository.loadProfile(
+            context = context,
+            title = target.title,
+            artist = target.artist,
+            album = target.album,
+            recordingIdHint = target.recordingId,
+            trackIdHint = target.trackId,
+            spotifyUriHint = target.spotifyUri,
+            sourcePackageHint = target.sourcePackage,
+            albumArtUrlHint = target.albumArtUrl,
+            fallbackPlayCount = target.playCountHint,
+            vaultStatusHint = target.vaultStatusHint ?: vm?.resolveTrackVaultStatus(
+                target.title,
+                target.artist,
+                target.spotifyUri,
+                target.trackId
+            ),
+            recommendationHint = target.recommendationHint
+        )
+        isLoading = false
+    }
 
-            LayeredSongArtistBadge(
-                albumArtUrl = resolvedMedia.albumArtUrl,
-                artistImageUrl = resolvedMedia.artistImageUrl,
-                title = profile.title,
-                artist = profile.artist,
-                accentColor = badgeAccent,
-                size = 64.dp
-            )
+    val resolvedMedia = rememberResolvedTrackMedia(
+        title = target.title,
+        artist = target.artist,
+        spotifyUri = TrackIdentityResolver.normalizeSpotifyUri(target.spotifyUri),
+        fallbackAlbumArtUrl = target.albumArtUrl
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = theme.elevatedSurface,
+        contentColor = Color(0xFFF8FAFC),
+        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.28f)) }
+    ) {
+        val loaded = profile
+        val versionLabel = remember(target.title, loaded?.recordingVersion) {
+            (loaded?.recordingVersion ?: TrackIdentityResolver.extractRecordingVersionInfo(target.title, target.album).version).badgeLabel
+        }
+        val effectiveVault = loaded?.vaultSummary
+        val isResting = effectiveVault?.currentState == "RESTING"
+        val isFresh = effectiveVault?.currentState == "FRESH"
+        val statusColor = when {
+            isResting -> Color(0xFFFFB000)
+            isFresh -> Color(0xFF10B981)
+            else -> theme.primaryAccent
         }
 
-        StudioHairlineDivider()
-
-        // Freshness Progress Section
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // ── 1. Canonical Song Header + Preserved Play Trigger ─────────────────────
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = when {
-                        profile.isInVault -> "Resting in Vault"
-                        isFatigued -> "Ready for a short break"
-                        isModerate -> "Balanced rotation"
-                        else -> "Feels crisp & new"
-                    },
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFF8FAFC)
+                LayeredSongArtistBadge(
+                    albumArtUrl = target.albumArtUrl ?: loaded?.albumArtUrl ?: resolvedMedia.albumArtUrl,
+                    artistImageUrl = resolvedMedia.artistImageUrl,
+                    title = target.title,
+                    artist = target.artist,
+                    accentColor = statusColor,
+                    size = 60.dp
                 )
-                Text(
-                    text = "$freshnessPercent% fresh",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isFatigued) alertRed else safeGreen
-                )
-            }
 
-            LinearProgressIndicator(
-                progress = { (freshnessPercent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(CircleShape),
-                color = when {
-                    profile.isInVault -> warnAmber
-                    isFatigued -> alertRed
-                    isModerate -> theme.secondaryAccent
-                    else -> safeGreen
-                },
-                trackColor = Color.White.copy(alpha = 0.08f)
-            )
-
-            Text(
-                text = when {
-                    profile.isInVault -> "Cooling down so it hits like new again (${(profile.recoveryProgress * 100).toInt()}% recovered)."
-                    isFatigued -> "Played frequently recently. Resting it for 3–5 days keeps it exciting."
-                    isModerate -> "Good rotation balance — still enjoyable without burnout."
-                    else -> "High freshness with plenty of room in your daily flow."
-                },
-                fontSize = 12.sp,
-                color = Color.White.copy(alpha = 0.62f),
-                lineHeight = 17.sp
-            )
-        }
-
-        StudioHairlineDivider()
-
-        // Track Insight (Claude API behind backend)
-        if (isAiAvailable) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = theme.primaryAccent,
-                            modifier = Modifier.size(17.dp)
-                        )
                         Text(
-                            text = "Track Insight",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFF8FAFC)
+                            text = target.title,
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (!versionLabel.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(statusColor.copy(alpha = 0.16f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = versionLabel,
+                                    color = statusColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
 
-                    if (claudeInsightText != null) {
-                        IconButton(
-                            onClick = {
-                                isInsightLoading = true
-                                coroutineScope.launch {
-                                    val result = com.tunemind.app.domain.ai.ClaudeReasoningEngine.generateSongProfileDossier(
-                                        context = context,
-                                        title = profile.title,
-                                        artist = profile.artist,
-                                        playCount = profile.appearanceCount,
-                                        satietyPercent = profile.satietyScore
-                                    )
-                                    isInsightLoading = false
-                                    claudeInsightText = result.getOrNull()
-                                }
-                            },
-                            modifier = Modifier.size(28.dp)
+                    Text(
+                        text = listOfNotNull(
+                            target.artist.ifBlank { "Unknown Artist" },
+                            (loaded?.album ?: target.album)?.takeIf { it.isNotBlank() }
+                        ).joinToString(" · "),
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (loaded != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh",
-                                tint = Color.White.copy(alpha = 0.60f),
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Rounded.Fingerprint,
+                                contentDescription = null,
+                                tint = theme.secondaryAccent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "${loaded.recordingId.take(22)}… · ${
+                                    when (loaded.identityStatus) {
+                                        IdentityStatus.VERIFIED -> "Verified"
+                                        IdentityStatus.PROVISIONAL -> "Provisional"
+                                        IdentityStatus.AMBIGUOUS -> "Needs metadata"
+                                    }
+                                }",
+                                color = Color.White.copy(alpha = 0.56f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
 
-                if (isInsightLoading) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    ) {
-                        TuneMindStudioLoader(size = 16.dp, color = theme.primaryAccent, strokeWidth = 2.dp)
-                        Text("Getting track notes…", fontSize = 13.sp, color = Color.White.copy(alpha = 0.62f))
-                    }
-                } else if (claudeInsightText != null) {
-                    Text(
-                        text = claudeInsightText ?: "",
-                        fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.84f),
-                        lineHeight = 19.sp
+                // Play button strictly triggers existing Play handler
+                FilledIconButton(
+                    onClick = onPlayNow,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = theme.primaryAccent,
+                        contentColor = Color(0xFF041016)
+                    ),
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play ${target.title}",
+                        modifier = Modifier.size(26.dp)
                     )
-                } else {
-                    OutlinedButton(
-                        onClick = {
-                            isInsightLoading = true
-                            coroutineScope.launch {
-                                val result = com.tunemind.app.domain.ai.ClaudeReasoningEngine.generateSongProfileDossier(
-                                    context = context,
-                                    title = profile.title,
-                                    artist = profile.artist,
-                                    playCount = profile.appearanceCount,
-                                    satietyPercent = profile.satietyScore
-                                )
-                                isInsightLoading = false
-                                claudeInsightText = result.getOrNull() ?: "Unable to load track insight right now."
-                            }
-                        },
-                        shape = RoundedCornerShape(28.dp),
-                        border = BorderStroke(1.dp, theme.primaryAccent.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Load Track Insight", color = theme.primaryAccent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
                 }
             }
-            StudioHairlineDivider()
-        }
 
-        // Sound Breakdown (Hairline bars)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = "Sound Breakdown",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFF8FAFC)
-            )
+            if (isLoading && loaded == null) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = theme.primaryAccent,
+                    trackColor = Color.White.copy(alpha = 0.1f)
+                )
+            }
 
-            profile.anchorWeights.forEach { anchor ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (loaded != null) {
+                // ── 2. Personal Listening Memory ───────────────────────────────────────
+                SectionContainer(
+                    title = "Personal Listening Memory",
+                    icon = Icons.Rounded.History,
+                    accent = theme.primaryAccent
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MetricTile(
+                            label = "Observed Plays",
+                            value = loaded.observedPlayCount.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            label = "Listened Time",
+                            value = formatProfileDuration(loaded.totalListenedMs),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            label = "Active Days",
+                            value = if (loaded.observedDaysCount > 0) loaded.observedDaysCount.toString() else "—",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Explicit distinction: Last played platform vs Most often played platform
+                    val hasPlatformFacts = loaded.lastPlayedPlatform != null || loaded.mostOftenPlayedPlatform != null
+                    if (hasPlatformFacts) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MetricTile(
+                                label = "Last Played App",
+                                value = loaded.lastPlayedPlatform ?: "Not recorded",
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricTile(
+                                label = "Most Often Played",
+                                value = loaded.mostOftenPlayedPlatform ?: "Not recorded",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    if (loaded.firstObservedAtMs != null || loaded.lastPlayedAtMs != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                        Text(
+                            text = buildString {
+                                loaded.firstObservedAtMs?.let { append("First observed: ${fmt.format(Date(it))}") }
+                                if (loaded.firstObservedAtMs != null && loaded.lastPlayedAtMs != null) append("\n")
+                                loaded.lastPlayedAtMs?.let { append("Last played: ${fmt.format(Date(it))}") }
+                            },
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+
+                    if (loaded.perPlatformCounts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Observed Breakdown by Platform",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        loaded.perPlatformCounts.forEach { plat ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = plat.displayName,
+                                    color = Color(0xFFF8FAFC),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "${plat.playCount} ${if (plat.playCount == 1) "play" else "plays"} · ${formatProfileDuration(plat.listenedMs)}",
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (loaded.timeline.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Recent Observed Events",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val shortFmt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                        loaded.timeline.take(6).forEach { ev ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 5.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (ev.kind == "VAULT_TRANSITION") Color(0xFFFFB000) else theme.primaryAccent
+                                        )
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = ev.title,
+                                            color = Color(0xFFF8FAFC),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = shortFmt.format(Date(ev.occurredAtMs)),
+                                            color = Color.White.copy(alpha = 0.50f),
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    if (ev.detail.isNotBlank()) {
+                                        Text(
+                                            text = ev.detail,
+                                            color = Color.White.copy(alpha = 0.64f),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── 3. Platform Relationships ──────────────────────────────────────────
+                SectionContainer(
+                    title = "Platform Relationships",
+                    icon = Icons.Rounded.Link,
+                    accent = theme.secondaryAccent
+                ) {
+                    if (loaded.platformLinks.isEmpty()) {
+                        Text(
+                            text = "No verified platform links recorded for this song yet.",
+                            color = Color.White.copy(alpha = 0.60f),
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            loaded.platformLinks.forEach { link ->
+                                val confPct = (link.matchingConfidence * 100).toInt().coerceIn(0, 100)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White.copy(alpha = 0.06f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(
+                                            text = link.displayName,
+                                            color = Color(0xFFF8FAFC),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${link.matchingMethod.replace('_', ' ')} · $confPct%",
+                                            color = Color.White.copy(alpha = 0.58f),
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── 4. Dopamine Vault Status & Controls ────────────────────────────────
+                SectionContainer(
+                    title = "Dopamine Vault Status",
+                    icon = Icons.Rounded.AcUnit,
+                    accent = statusColor
+                ) {
+                    val v = loaded.vaultSummary
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = anchor.name,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFF8FAFC)
+                            text = when (v.currentState) {
+                                "RESTING" -> "Resting (Recovering Exposure)"
+                                "FRESH" -> "Fresh (Ready to Rediscover)"
+                                "ACTIVE_ROTATION" -> "Active Rotation"
+                                else -> "Not in Vault yet"
+                            },
+                            color = statusColor,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            text = "${anchor.weightPercent}%",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = anchor.color
-                        )
-                    }
-
-                    LinearProgressIndicator(
-                        progress = { (anchor.weightPercent / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape),
-                        color = anchor.color,
-                        trackColor = Color.White.copy(alpha = 0.08f)
-                    )
-
-                    Text(
-                        text = anchor.description,
-                        fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.54f)
-                    )
-                }
-            }
-        }
-
-        // Freshness Trajectory
-        if (profile.satietyTrends.isNotEmpty()) {
-            StudioHairlineDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Rotation Trajectory",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFF8FAFC)
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF07090E))
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    profile.satietyTrends.forEach { pt ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
+                        v.freshnessScore?.let { fresh ->
                             Text(
-                                text = "${pt.score}%",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (pt.isProjected) Color.White.copy(alpha = 0.50f) else if (pt.score >= 70) alertRed else theme.primaryAccent
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(14.dp)
-                                    .height((pt.score * 0.52f).dp)
-                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                    .background(
-                                        when {
-                                            pt.isProjected -> Color.White.copy(alpha = 0.16f)
-                                            pt.score >= 70 -> alertRed
-                                            else -> theme.primaryAccent
-                                        }
-                                    )
-                            )
-                            Text(
-                                text = pt.label,
-                                fontSize = 8.sp,
-                                color = if (pt.isProjected) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.85f),
-                                maxLines = 1
+                                text = "$fresh% fresh",
+                                color = Color(0xFFF8FAFC),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
-                }
-            }
-        }
 
-        // Recent Play Log
-        if (profile.fatigueHistory.isNotEmpty()) {
-            StudioHairlineDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.History, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(16.dp))
-                    Text("Recent Plays", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF8FAFC))
-                }
-                profile.fatigueHistory.forEach { entry ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(entry.sessionLabel, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text(fmt.format(Date(entry.timestampMs)), fontSize = 11.sp, color = Color.White.copy(alpha = 0.54f))
-                        }
-                        Text(
-                            text = entry.satietyContribution,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (entry.isLoopTrigger) alertRed else safeGreen
-                        )
-                    }
-                }
-            }
-        }
-
-        StudioHairlineDivider()
-
-        // Vault Action Section
-        if (profile.isInVault) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Resting in Vault", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = warnAmber)
-                    Text("${profile.cooldownDaysRemaining}d left", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = warnAmber)
-                }
-                Button(
-                    onClick = {
-                        profile.trackId?.let { vm.restoreFromVault(it) }
-                        onDismiss?.invoke()
-                        onQuarantineSuccess("Returned '${profile.title}' to Fresh rotation.")
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent, contentColor = Color(0xFF05060A)),
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Return to Fresh Rotation", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Rest Track in Vault", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF8FAFC))
-                Text(
-                    text = "Pause this track from active picks for a few days so it feels brand new later.",
-                    fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.60f)
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(3f to "3 Days", 5f to "5 Days", 7f to "7 Days").forEach { (days, label) ->
-                        val isSelected = selectedQuarantineDays == days
-                        Box(
-                            contentAlignment = Alignment.Center,
+                    if (isResting && v.recoveryProgressPercent != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { (v.recoveryProgressPercent / 100f).coerceIn(0.02f, 1f) },
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) theme.primaryAccent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f))
-                                .border(
-                                    1.dp,
-                                    if (isSelected) theme.primaryAccent else Color.White.copy(alpha = 0.10f),
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable { selectedQuarantineDays = days }
-                                .padding(vertical = 10.dp)
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = statusColor,
+                            trackColor = Color.White.copy(alpha = 0.1f)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Recovery progress: ${v.recoveryProgressPercent}%${v.cooldownRemainingLabel?.let { " · $it" } ?: ""}",
+                            color = Color.White.copy(alpha = 0.68f),
+                            fontSize = 11.5.sp
+                        )
+                    }
+
+                    v.reason?.let { r ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = r,
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+
+                    if (onMoveToResting != null || onMoveToFresh != null || onResetVault != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isSelected) theme.primaryAccent else Color.White.copy(alpha = 0.72f),
-                                textAlign = TextAlign.Center
+                            if (isResting && onMoveToFresh != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onMoveToFresh()
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.55f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF10B981))
+                                ) {
+                                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Move to Fresh", fontSize = 12.sp, maxLines = 1)
+                                }
+                            } else if (!isResting && onMoveToResting != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onMoveToResting()
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    border = BorderStroke(1.dp, Color(0xFFFFB000).copy(alpha = 0.55f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFFB000))
+                                ) {
+                                    Icon(Icons.Rounded.AcUnit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Move to Resting", fontSize = 12.sp, maxLines = 1)
+                                }
+                            }
+                            if (onResetVault != null && v.isInVault) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onResetVault()
+                                        onDismiss()
+                                    },
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.85f))
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Reset", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── 5. Musical Perception (MPE / TTMR) ─────────────────────────────────
+                SectionContainer(
+                    title = "Musical Perception (MPE)",
+                    icon = Icons.Rounded.GraphicEq,
+                    accent = Color(0xFFA78BFA)
+                ) {
+                    val mpe = loaded.mpeSummary
+                    if (mpe == null) {
+                        Text(
+                            text = "Not analyzed yet. Acoustic tempo, key, and timbre traits appear automatically once an audio sample or preview is processed by MPE.",
+                            color = Color.White.copy(alpha = 0.62f),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MetricTile(
+                                label = "Tempo",
+                                value = mpe.primaryBpm?.let { "${it.toInt()} BPM" } ?: "—",
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricTile(
+                                label = "Key",
+                                value = listOfNotNull(mpe.estimatedKey, mpe.estimatedScale).joinToString(" ").ifBlank { "—" },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricTile(
+                                label = "Vocals",
+                                value = mpe.vocalPresenceRatio?.let { "${(it * 100).toInt()}%" } ?: "—",
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
-                OutlinedButton(
-                    onClick = {
-                        vm.quarantineTrack(
-                            title = profile.title,
-                            artist = profile.artist,
-                            durationDays = selectedQuarantineDays,
-                            spotifyUri = profile.spotifyUri,
-                            trackId = profile.trackId
+
+                // ── 6. Recommendation Context (For You) ────────────────────────────────
+                val recCtx = loaded.recommendationContext ?: target.recommendationHint
+                if (recCtx != null) {
+                    SectionContainer(
+                        title = "Why TuneMind Surfaced This",
+                        icon = Icons.Rounded.AutoAwesome,
+                        accent = theme.secondaryAccent
+                    ) {
+                        Text(
+                            text = recCtx.reason.ifBlank { "Matched your listening momentum in ${recCtx.genre}." },
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
                         )
-                        onDismiss?.invoke()
-                        onQuarantineSuccess("Resting '${profile.title}' for ${selectedQuarantineDays.toInt()} days.")
-                    },
-                    border = BorderStroke(1.dp, warnAmber.copy(alpha = 0.55f)),
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.AcUnit, contentDescription = null, tint = warnAmber, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Rest in Cooldown Vault", color = warnAmber, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${recCtx.genre} · ${recCtx.matchScorePercent}% match",
+                            color = theme.secondaryAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (onToggleSaveRecommendation != null || onDismissRecommendation != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (onToggleSaveRecommendation != null) {
+                                    OutlinedButton(
+                                        onClick = onToggleSaveRecommendation,
+                                        modifier = Modifier.weight(1f),
+                                        border = BorderStroke(1.dp, theme.secondaryAccent.copy(alpha = 0.5f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.secondaryAccent)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (target.isRecommendationSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (target.isRecommendationSaved) "Saved" else "Save", fontSize = 12.sp)
+                                    }
+                                }
+                                if (onDismissRecommendation != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onDismissRecommendation()
+                                            onDismiss()
+                                        },
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.78f))
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Dismiss", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── Agent / Atmosphere Secondary Triggers ──────────────────────────────
+                if (onAskAgent != null || onSyncAtmosphere != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onAskAgent != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onAskAgent(loaded)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, theme.primaryAccent.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.primaryAccent)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Ask Agent", fontSize = 12.sp)
+                            }
+                        }
+                        if (onSyncAtmosphere != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onSyncAtmosphere()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.85f))
+                            ) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sync Atmosphere", fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
             }
         }
-
-        Button(
-            onClick = {
-                val resolvedIdentity = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
-                    trackId = profile.trackId,
-                    spotifyUri = profile.spotifyUri,
-                    title = profile.title,
-                    artist = profile.artist
-                )
-                val rec = RecommendedTrack(
-                    id = resolvedIdentity.trackId,
-                    title = profile.title,
-                    artist = profile.artist,
-                    album = profile.album,
-                    category = RecommendationCategory.PALATE_CLEANSER,
-                    reason = profile.vibeTag,
-                    confidence = 0.95f,
-                    providerTrackId = resolvedIdentity.spotifyUri,
-                    observationCountBasis = profile.appearanceCount.coerceAtLeast(0),
-                    trackId = resolvedIdentity.trackId,
-                    spotifyUri = resolvedIdentity.spotifyUri
-                )
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    vm.playRecommendation(context, rec)
-                }
-                onDismiss?.invoke()
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent, contentColor = Color(0xFF05060A)),
-            shape = RoundedCornerShape(28.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Play in $appName", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        }
-
-        Spacer(Modifier.height(16.dp))
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SongProfileSheet(
-    profile: SongProfileData,
-    vm: TuneMindViewModel,
-    onDismiss: () -> Unit,
-    onQuarantineSuccess: (String) -> Unit = {}
+private fun SectionContainer(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = LocalAdaptiveTheme.current.cardSurface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            Surface(
-                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
-                color = Color.White.copy(alpha = 0.20f),
-                shape = CircleShape
-            ) {
-                Box(Modifier.size(width = 36.dp, height = 4.dp))
-            }
-        }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.04f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .padding(14.dp)
     ) {
-        SongProfile(
-            profile = profile,
-            vm = vm,
-            onDismiss = onDismiss,
-            onQuarantineSuccess = onQuarantineSuccess
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = title,
+                color = Color(0xFFF8FAFC),
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        content()
+    }
+}
+
+@Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.56f),
+            fontSize = 10.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            color = Color(0xFFF8FAFC),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun formatProfileDuration(ms: Long): String {
+    if (ms <= 0L) return "0m"
+    val totalMinutes = ms / 60_000L
+    val hours = totalMinutes / 60L
+    val mins = totalMinutes % 60L
+    return when {
+        hours > 0 -> "${hours}h ${mins}m"
+        totalMinutes > 0 -> "${totalMinutes}m"
+        else -> "${(ms / 1000L).coerceAtLeast(1L)}s"
     }
 }

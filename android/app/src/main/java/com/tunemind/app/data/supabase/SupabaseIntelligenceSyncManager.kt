@@ -311,11 +311,26 @@ object SupabaseIntelligenceSyncManager {
                             val rawSpotifyUri = obj.optString("spotify_uri", "").takeIf { it.isNotBlank() && it != "null" }
                             val rawTrackId = obj.optString("track_id", "").trim()
                                 .ifBlank { rawSpotifyUri ?: existing?.trackId ?: canonicalKey }
+                            val remoteRecordingId = obj.optString("recording_id", "").trim()
+                                .takeIf { it.isNotBlank() && it != "null" }
+                                ?: existing?.recordingId?.takeIf { it.isNotBlank() }
+                                ?: com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                                    trackId = rawTrackId,
+                                    spotifyUri = rawSpotifyUri,
+                                    title = title,
+                                    artist = obj.optString("artist", existing?.artist ?: "").trim()
+                                )
+                            val remoteRecordingVersion = obj.optString("recording_version", "").trim()
+                                .takeIf { it.isNotBlank() && it != "null" }
+                                ?: existing?.recordingVersion?.takeIf { it.isNotBlank() }
+                                ?: "studio"
 
                             toUpsert.add(
                                 CrossAppTrackEntity(
                                     canonicalTrackKey = canonicalKey,
                                     trackId = rawTrackId,
+                                    recordingId = remoteRecordingId,
+                                    recordingVersion = remoteRecordingVersion,
                                     title = title,
                                     artist = obj.optString("artist", existing?.artist ?: "").trim(),
                                     album = obj.optString("album", existing?.album ?: "").trim(),
@@ -609,6 +624,18 @@ object SupabaseIntelligenceSyncManager {
                 trackCardsArr.put(JSONObject().apply {
                     put("canonical_track_key", t.canonicalTrackKey)
                     put("track_id", t.trackId)
+                    put(
+                        "recording_id",
+                        t.recordingId.ifBlank {
+                            com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                                trackId = t.trackId,
+                                title = t.title,
+                                artist = t.artist,
+                                album = t.album
+                            )
+                        }
+                    )
+                    put("recording_version", t.recordingVersion.ifBlank { "studio" })
                     put("title", t.title)
                     put("artist", t.artist)
                     put("album", t.album)
@@ -635,6 +662,17 @@ object SupabaseIntelligenceSyncManager {
                     put("play_event_id", ev.playLogId)
                     put("canonical_track_key", ev.canonicalTrackKey)
                     put("track_id", ev.trackId)
+                    put(
+                        "recording_id",
+                        ev.recordingId.ifBlank {
+                            com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                                trackId = ev.trackId,
+                                title = ev.title,
+                                artist = ev.artist,
+                                album = ev.album
+                            )
+                        }
+                    )
                     put("title", ev.title)
                     put("artist", ev.artist)
                     put("album", ev.album)

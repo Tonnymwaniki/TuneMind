@@ -151,3 +151,39 @@ CREATE TABLE IF NOT EXISTS vault_state_transitions (
 CREATE INDEX IF NOT EXISTS idx_vault_transitions_user_time
     ON vault_state_transitions (user_id, transitioned_at_ms DESC);
 
+-- Universal Song Identity Card Architecture
+CREATE TABLE IF NOT EXISTS recording_identities (
+    recording_id TEXT PRIMARY KEY,
+    canonical_title TEXT NOT NULL,
+    primary_artist_id TEXT,
+    primary_artist_name TEXT NOT NULL DEFAULT 'Unknown Artist',
+    album_id TEXT,
+    album_name TEXT,
+    duration_ms BIGINT NOT NULL DEFAULT 0,
+    artwork_reference TEXT,
+    recording_version TEXT NOT NULL DEFAULT 'studio',
+    version_qualifier TEXT NOT NULL DEFAULT '',
+    version_aware_key TEXT NOT NULL DEFAULT '',
+    isrc TEXT,
+    identity_confidence FLOAT NOT NULL DEFAULT 0.84,
+    identity_status TEXT NOT NULL DEFAULT 'provisional',
+    schema_version TEXT NOT NULL DEFAULT 'tm.recording/v1',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS recording_platform_identities (
+    platform_identity_id TEXT PRIMARY KEY,
+    recording_id TEXT NOT NULL REFERENCES recording_identities(recording_id) ON DELETE CASCADE,
+    platform TEXT NOT NULL,
+    external_track_id TEXT,
+    external_album_id TEXT,
+    external_artist_id TEXT,
+    source_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    matching_method TEXT NOT NULL DEFAULT 'strict_metadata',
+    matching_confidence FLOAT NOT NULL DEFAULT 0.85,
+    verification_status TEXT NOT NULL DEFAULT 'provisional',
+    first_observed_at TIMESTAMPTZ DEFAULT NOW(),
+    last_observed_at TIMESTAMPTZ DEFAULT NOW()
+);
+

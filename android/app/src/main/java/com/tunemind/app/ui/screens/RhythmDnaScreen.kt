@@ -49,13 +49,14 @@ import com.tunemind.app.ui.HearingInsightsState
 import com.tunemind.app.ui.TrackVaultUiStatus
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
-import com.tunemind.app.ui.components.NeuralTrackActionDialog
 import com.tunemind.app.ui.components.SoftGlassCard
+import com.tunemind.app.ui.components.SongMemorySheetTarget
 import com.tunemind.app.ui.components.SpotifyAvatarCircle
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioHairlineDivider
 import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.components.TuneMindTrackCard
+import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.components.rememberResolvedArtistPhoto
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.ui.theme.ThemeBehavior
@@ -503,7 +504,26 @@ fun RhythmDnaScreen(
                                             onPlayClick = {
                                                 onPlayTrack(track.title, track.artist, cleanUri, track.primarySourcePackage)
                                             },
-                                            onSyncClick = {
+                                            onMoreClick = {
+                                                activeSyncTrack = TrackMemoryEntry(
+                                                    entryId = track.entryId,
+                                                    sourcePackage = track.primarySourcePackage,
+                                                    providerTrackId = cleanUri,
+                                                    title = track.title,
+                                                    artist = track.artist,
+                                                    album = track.album,
+                                                    distinctAppearanceCount = plays,
+                                                    firstObservedAppearanceAtMs = track.firstPlayedAtMs,
+                                                    lastObservedAppearanceAtMs = track.lastPlayedAtMs,
+                                                    supportingObservationIds = emptyList(),
+                                                    identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                    evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                    historyMayBeIncomplete = false,
+                                                    appearances = emptyList(),
+                                                    trackId = canonicalId
+                                                )
+                                            },
+                                            onCardClick = {
                                                 activeSyncTrack = TrackMemoryEntry(
                                                     entryId = track.entryId,
                                                     sourcePackage = track.primarySourcePackage,
@@ -584,7 +604,26 @@ fun RhythmDnaScreen(
                                             onPlayClick = {
                                                 onPlayTrack(ev.title, ev.artist, cleanUri, ev.sourcePackage)
                                             },
-                                            onSyncClick = {
+                                            onCardClick = {
+                                                activeSyncTrack = TrackMemoryEntry(
+                                                    entryId = ev.playId,
+                                                    sourcePackage = ev.sourcePackage,
+                                                    providerTrackId = cleanUri,
+                                                    title = ev.title,
+                                                    artist = ev.artist,
+                                                    album = ev.album,
+                                                    distinctAppearanceCount = plays,
+                                                    firstObservedAppearanceAtMs = ev.playedAtMs,
+                                                    lastObservedAppearanceAtMs = ev.playedAtMs,
+                                                    supportingObservationIds = emptyList(),
+                                                    identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                    evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                    historyMayBeIncomplete = false,
+                                                    appearances = emptyList(),
+                                                    trackId = canonicalId
+                                                )
+                                            },
+                                            onMoreClick = {
                                                 activeSyncTrack = TrackMemoryEntry(
                                                     entryId = ev.playId,
                                                     sourcePackage = ev.sourcePackage,
@@ -814,7 +853,8 @@ fun RhythmDnaScreen(
                                         spotifyUri = uri,
                                         trackId = canonicalId,
                                         onPlayClick = { onPlayTrack(title, artist, uri, pkg) },
-                                        onSyncClick = { activeSyncTrack = track }
+                                        onCardClick = { activeSyncTrack = track },
+                                        onMoreClick = { activeSyncTrack = track }
                                     )
                                 }
                             }
@@ -881,32 +921,46 @@ fun RhythmDnaScreen(
             selected.sourcePackage?.ifBlank { "unknown_player" } ?: "unknown_player"
         }
 
-        NeuralTrackActionDialog(
-            title = title,
-            artist = artist,
-            freshnessPercent = freshness,
-            playCount = plays,
-            isCoolingDown = vStatus.isInVault || vStatus.isCoolingDown,
-            isInFresh = vStatus.isInFresh && !(vStatus.isInVault || vStatus.isCoolingDown),
-            spotifyUri = uri,
-            trackId = canonicalId,
-            cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
-            recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
-            vaultReason = vStatus.entryReason,
+        UniversalSongMemoryProfileSheet(
+            target = SongMemorySheetTarget(
+                title = title,
+                artist = artist,
+                album = selected.album?.takeIf { it.isNotBlank() },
+                recordingId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                    trackId = canonicalId,
+                    spotifyUri = uri,
+                    title = title,
+                    artist = artist,
+                    album = selected.album
+                ),
+                trackId = canonicalId,
+                spotifyUri = uri,
+                sourcePackage = pkg,
+                playCountHint = plays,
+                vaultStatusHint = vStatus
+            ),
             onDismiss = { activeSyncTrack = null },
             onPlayNow = { onPlayTrack(title, artist, uri, pkg) },
-            onAgentNeuralBreakdown = { onAskAgentAboutTrack(title, artist, freshness, uri) },
-            onSyncAtmosphereToTrack = { onSyncAtmosphereToTrack(title, artist) },
-            onToggleCooldownVault = {
-                if (onToggleTrackVault != null) {
-                    onToggleTrackVault(title, artist, pkg, uri, canonicalId)
-                } else {
-                    onQuarantineTrack(title, artist)
+            onMoveToResting = if (!vStatus.isInVault && !vStatus.isCoolingDown) {
+                {
+                    if (onToggleTrackVault != null) {
+                        onToggleTrackVault(title, artist, pkg, uri, canonicalId)
+                    } else {
+                        onQuarantineTrack(title, artist)
+                    }
                 }
-            },
-            onToggleFreshList = if (onToggleTrackFresh != null) {
-                { onToggleTrackFresh(title, artist, pkg, uri, canonicalId) }
-            } else null
+            } else null,
+            onMoveToFresh = if (vStatus.isInVault || vStatus.isCoolingDown) {
+                {
+                    if (onToggleTrackFresh != null) {
+                        onToggleTrackFresh(title, artist, pkg, uri, canonicalId)
+                    } else if (onToggleTrackVault != null) {
+                        onToggleTrackVault(title, artist, pkg, uri, canonicalId)
+                    }
+                }
+            } else null,
+            onAskAgent = { onAskAgentAboutTrack(title, artist, freshness, uri) },
+            onSyncAtmosphere = { onSyncAtmosphereToTrack(title, artist) }
         )
     }
 }

@@ -47,6 +47,7 @@ import com.tunemind.app.data.local.CrossAppPlayRecorder
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.data.local.TuneMindPlaylistWithTracks
 import com.tunemind.app.domain.ai.ForYouLearningSummary
+import com.tunemind.app.domain.memory.SongRecommendationContext
 import com.tunemind.app.domain.model.TrackMemoryEntry
 import com.tunemind.app.domain.recommendation.AiRecommendationEntity
 import com.tunemind.app.domain.vault.DopamineVaultEngine
@@ -59,9 +60,10 @@ import com.tunemind.app.ui.VaultTrack
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
 import com.tunemind.app.ui.components.SoftGlassCard
+import com.tunemind.app.ui.components.SongMemorySheetTarget
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.TuneMindTrackCard
-import com.tunemind.app.ui.components.VaultSongDetailSheet
+import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -159,6 +161,7 @@ fun DopamineVaultScreen(
     var selectedTab by remember { mutableStateOf(requestedSubTab?.takeIf { it in 0..2 } ?: 0) } // 0 = Fresh, 1 = Resting, 2 = For You
     var freshFilter by remember { mutableStateOf(0) } // 0 = All, 1 = Rediscover, 2 = Untouched, 3 = Active
     var activeSyncSong by remember { mutableStateOf<DopamineSongItem?>(null) }
+    var activeForYouInspectRec by remember { mutableStateOf<AiRecommendationEntity?>(null) }
     var showManualPickerSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedTab) {
@@ -928,19 +931,7 @@ fun DopamineVaultScreen(
                             onSaveTrack = onSaveForYou,
                             onDismissTrack = onDismissForYou,
                             onInspectTrack = { rec ->
-                                val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
-                                activeSyncSong = DopamineSongItem(
-                                    id = rec.id,
-                                    title = rec.title,
-                                    artist = rec.artist,
-                                    freshnessPercent = rec.matchScorePercent.coerceIn(72, 99),
-                                    playCount = resolvePlayCount(rec.title, rec.artist, cleanUri).coerceAtLeast(0),
-                                    spotifyUri = cleanUri,
-                                    sourcePackage = "unknown_player",
-                                    isCoolingDown = false,
-                                    isFromVault = false,
-                                    trackId = rec.resolvedCanonicalTrackId()
-                                )
+                                activeForYouInspectRec = rec
                             },
                             onExportPlaylist = onExportForYouPlaylist,
                             hasProAccess = hasProAccess,
@@ -1000,6 +991,7 @@ fun DopamineVaultScreen(
                                 playCount = accurateCount,
                                 showUnplayedLabel = true,
                                 isCurrentlyPlaying = isCurrentlyPlaying,
+                                appLabel = CrossAppPlayRecorder.resolveFriendlyPlayerName(song.sourcePackage),
                                 freshnessPercent = song.freshnessPercent,
                                 isCoolingDown = song.isCoolingDown,
                                 cooldownRemainingLabel = song.statusLabel,
@@ -1018,7 +1010,7 @@ fun DopamineVaultScreen(
                                 onCardClick = {
                                     activeSyncSong = song.copy(playCount = accurateCount)
                                 },
-                                onSyncClick = {
+                                onMoreClick = {
                                     activeSyncSong = song.copy(playCount = accurateCount)
                                 }
                             )
@@ -1036,63 +1028,98 @@ fun DopamineVaultScreen(
                     DopamineVaultEngine.normalizeTrackKey(selectedSong.title, selectedSong.artist)
                 }
         }
-        val matchingLogs = remember(vaultPlayLogs, selectedSong) {
-            val nKey = selectedSong.canonicalTrackKey.ifBlank {
-                DopamineVaultEngine.normalizeTrackKey(selectedSong.title, selectedSong.artist)
-            }
-            vaultPlayLogs.filter {
-                it.trackId == selectedSong.trackId ||
-                    DopamineVaultEngine.normalizeTrackKey(it.title, it.artist) == nKey
-            }
-        }
-        val matchingTransitions = remember(vaultTransitions, selectedSong) {
-            vaultTransitions.filter {
-                it.recordingId == selectedSong.trackId ||
-                    DopamineVaultEngine.normalizeTrackKey(it.title, it.artist) == DopamineVaultEngine.normalizeTrackKey(selectedSong.title, selectedSong.artist)
-            }
-        }
-        VaultSongDetailSheet(
-            title = selectedSong.title,
-            artist = selectedSong.artist,
-            spotifyUri = selectedSong.spotifyUri,
-            albumArtUrl = selectedSong.albumArtUrl,
-            recordingId = selectedSong.trackId,
-            isResting = selectedSong.isCoolingDown,
-            scorePercent = selectedSong.freshnessPercent,
-            progressFraction = selectedSong.progressFraction,
-            statusLabel = selectedSong.statusLabel,
-            enteredAtMs = selectedSong.enteredAtMs,
-            explanation = matchingRoomState?.explanationSummary
-                ?: selectedSong.explanation.ifBlank { "Tracked from your personal listening activity." },
-            totalListeningMs = matchingRoomState?.totalListeningMs ?: selectedSong.totalListeningMs,
-            recentSessionCount = matchingRoomState?.recentListeningCount ?: selectedSong.recentListeningCount,
-            sessionsSinceTransition = matchingRoomState?.listeningSinceTransitionCount ?: selectedSong.sessionsSinceTransition,
-            evidenceQualityLabel = matchingRoomState?.lastEvidenceQuality ?: selectedSong.evidenceQuality,
-            playLogs = matchingLogs,
-            transitions = matchingTransitions,
-            vaultStateEntity = matchingRoomState,
+        val statusHint = TrackVaultUiStatus(
+            freshnessPercent = selectedSong.freshnessPercent,
+            recoveryPercent = selectedSong.recoveryPercent ?: 0,
+            isCoolingDown = selectedSong.isCoolingDown,
+            isInVault = selectedSong.isFromVault || selectedSong.isCoolingDown,
+            isInFresh = !selectedSong.isCoolingDown,
+            cooldownRemainingLabel = selectedSong.statusLabel,
+            entryReason = (matchingRoomState?.explanationSummary ?: selectedSong.explanation).takeIf { it.isNotBlank() }
+        )
+        UniversalSongMemoryProfileSheet(
+            target = SongMemorySheetTarget(
+                title = selectedSong.title,
+                artist = selectedSong.artist,
+                recordingId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+                    trackId = selectedSong.trackId,
+                    spotifyUri = selectedSong.spotifyUri,
+                    title = selectedSong.title,
+                    artist = selectedSong.artist
+                ),
+                trackId = selectedSong.trackId,
+                spotifyUri = selectedSong.spotifyUri,
+                sourcePackage = selectedSong.sourcePackage,
+                albumArtUrl = selectedSong.albumArtUrl,
+                playCountHint = selectedSong.playCount,
+                vaultStatusHint = statusHint
+            ),
             onDismiss = { activeSyncSong = null },
             onPlayNow = {
                 onPlayTrack(selectedSong.title, selectedSong.artist, selectedSong.spotifyUri, selectedSong.sourcePackage)
             },
-            onToggleState = {
-                if (selectedSong.isFromVault || selectedSong.vaultId != null || selectedSong.isCoolingDown) {
-                    onRestoreVaultTrack(selectedSong.vaultId ?: selectedSong.trackId)
-                } else {
+            onMoveToResting = if (!selectedSong.isCoolingDown) {
+                {
                     onQuarantineTrack(selectedSong.title, selectedSong.artist)
                     selectedTab = 1
                 }
-            },
-            onAddToQueue = {
-                onAddToQueue(selectedSong.title, selectedSong.artist, selectedSong.spotifyUri)
-            },
-            onAskCompanion = {
+            } else null,
+            onMoveToFresh = if (selectedSong.isCoolingDown || selectedSong.isFromVault || selectedSong.vaultId != null) {
+                { onRestoreVaultTrack(selectedSong.vaultId ?: selectedSong.trackId) }
+            } else null,
+            onResetVault = if (selectedSong.isFromVault || selectedSong.vaultId != null) {
+                { onRestoreVaultTrack(selectedSong.vaultId ?: selectedSong.trackId) }
+            } else null,
+            onAskAgent = {
                 onAskAgentAboutTrack(
                     selectedSong.title,
                     selectedSong.artist,
                     selectedSong.freshnessPercent,
                     selectedSong.spotifyUri
                 )
+            }
+        )
+    }
+
+    activeForYouInspectRec?.let { rec ->
+        val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
+        val plays = resolvePlayCount(rec.title, rec.artist, cleanUri).coerceAtLeast(0)
+        val canonicalRecId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
+            trackId = rec.resolvedCanonicalTrackId(),
+            spotifyUri = cleanUri,
+            title = rec.title,
+            artist = rec.artist
+        )
+        UniversalSongMemoryProfileSheet(
+            target = SongMemorySheetTarget(
+                title = rec.title,
+                artist = rec.artist,
+                recordingId = canonicalRecId,
+                trackId = rec.resolvedCanonicalTrackId(),
+                spotifyUri = cleanUri,
+                playCountHint = plays,
+                recommendationHint = SongRecommendationContext(
+                    genre = rec.genreTag.ifBlank { "For You" },
+                    matchScorePercent = rec.matchScorePercent,
+                    reason = rec.reason,
+                    outcomeStatus = if (rec.isSaved) "SAVED" else if (rec.wasPlayed) "PLAYED" else "PENDING",
+                    dropDate = rec.dropDateKey
+                ),
+                isRecommendationSaved = rec.isSaved
+            ),
+            onDismiss = { activeForYouInspectRec = null },
+            onPlayNow = { onPlayForYouTrack(rec) },
+            onMoveToResting = { onQuarantineTrack(rec.title, rec.artist) },
+            onAskAgent = {
+                onAskAgentAboutTrack(rec.title, rec.artist, rec.matchScorePercent, cleanUri)
+            },
+            onToggleSaveRecommendation = {
+                onSaveForYou(rec, !rec.isSaved)
+                activeForYouInspectRec = rec.copy(isSaved = !rec.isSaved)
+            },
+            onDismissRecommendation = {
+                onDismissForYou(rec)
+                activeForYouInspectRec = null
             }
         )
     }

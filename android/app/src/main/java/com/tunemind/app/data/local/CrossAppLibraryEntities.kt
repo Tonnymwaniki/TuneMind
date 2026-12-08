@@ -18,7 +18,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["last_played_at_ms"], orders = [Index.Order.DESC]),
         Index(value = ["play_count"], orders = [Index.Order.DESC]),
-        Index(value = ["primary_source_package"])
+        Index(value = ["primary_source_package"]),
+        Index(value = ["recording_id"])
     ]
 )
 data class CrossAppTrackEntity(
@@ -28,6 +29,12 @@ data class CrossAppTrackEntity(
 
     @ColumnInfo(name = "track_id")
     val trackId: String,
+
+    @ColumnInfo(name = "recording_id")
+    val recordingId: String = "",
+
+    @ColumnInfo(name = "recording_version")
+    val recordingVersion: String = "studio",
 
     @ColumnInfo(name = "title")
     val title: String,
@@ -95,7 +102,8 @@ data class CrossAppTrackEntity(
     indices = [
         Index(value = ["played_at_ms"], orders = [Index.Order.DESC]),
         Index(value = ["source_package"]),
-        Index(value = ["canonical_track_key"])
+        Index(value = ["canonical_track_key"]),
+        Index(value = ["recording_id"])
     ]
 )
 data class CrossAppPlayLogEntity(
@@ -108,6 +116,9 @@ data class CrossAppPlayLogEntity(
 
     @ColumnInfo(name = "track_id")
     val trackId: String,
+
+    @ColumnInfo(name = "recording_id")
+    val recordingId: String = "",
 
     @ColumnInfo(name = "title")
     val title: String,
@@ -283,4 +294,112 @@ data class DetectedPlayerTab(
     val totalPlays: Int,
     val totalListenedMs: Long,
     val lastPlayedAtMs: Long
+)
+
+/**
+ * Canonical global recording identity stored in Room, decoupled from user statistics.
+ * One unique recording (`tm_recording_...`) may have many connected platform identities.
+ */
+@Entity(
+    tableName = "recording_identities",
+    indices = [
+        Index(value = ["version_aware_key"]),
+        Index(value = ["isrc"])
+    ]
+)
+data class RecordingIdentityEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "recording_id")
+    val recordingId: String,
+
+    @ColumnInfo(name = "canonical_title")
+    val canonicalTitle: String,
+
+    @ColumnInfo(name = "primary_artist_name")
+    val primaryArtistName: String,
+
+    @ColumnInfo(name = "album_name")
+    val albumName: String? = null,
+
+    @ColumnInfo(name = "duration_ms")
+    val durationMs: Long = 0L,
+
+    @ColumnInfo(name = "artwork_reference")
+    val artworkReference: String? = null,
+
+    @ColumnInfo(name = "recording_version")
+    val recordingVersion: String = "studio",
+
+    @ColumnInfo(name = "version_qualifier")
+    val versionQualifier: String = "",
+
+    @ColumnInfo(name = "version_aware_key")
+    val versionAwareKey: String = "",
+
+    @ColumnInfo(name = "isrc")
+    val isrc: String? = null,
+
+    @ColumnInfo(name = "identity_confidence")
+    val identityConfidence: Double = 0.84,
+
+    @ColumnInfo(name = "identity_status")
+    val identityStatus: String = "provisional",
+
+    @ColumnInfo(name = "schema_version")
+    val schemaVersion: String = "tm.recording/v1",
+
+    @ColumnInfo(name = "created_at_ms")
+    val createdAtMs: Long = System.currentTimeMillis(),
+
+    @ColumnInfo(name = "updated_at_ms")
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Relationship linking a canonical TuneMind recordingId to an external platform observation/ID.
+ */
+@Entity(
+    tableName = "recording_platform_identities",
+    indices = [
+        Index(value = ["recording_id"]),
+        Index(value = ["platform", "external_track_id"])
+    ]
+)
+data class RecordingPlatformIdentityEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "platform_identity_id")
+    val platformIdentityId: String,
+
+    @ColumnInfo(name = "recording_id")
+    val recordingId: String,
+
+    @ColumnInfo(name = "platform")
+    val platform: String,
+
+    @ColumnInfo(name = "external_track_id")
+    val externalTrackId: String? = null,
+
+    @ColumnInfo(name = "external_album_id")
+    val externalAlbumId: String? = null,
+
+    @ColumnInfo(name = "external_artist_id")
+    val externalArtistId: String? = null,
+
+    @ColumnInfo(name = "source_package")
+    val sourcePackage: String? = null,
+
+    @ColumnInfo(name = "matching_method")
+    val matchingMethod: String = "strict_metadata",
+
+    @ColumnInfo(name = "matching_confidence")
+    val matchingConfidence: Double = 0.85,
+
+    @ColumnInfo(name = "verification_status")
+    val verificationStatus: String = "provisional",
+
+    @ColumnInfo(name = "first_observed_at_ms")
+    val firstObservedAtMs: Long = System.currentTimeMillis(),
+
+    @ColumnInfo(name = "last_observed_at_ms")
+    val lastObservedAtMs: Long = System.currentTimeMillis()
 )

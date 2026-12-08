@@ -13,6 +13,7 @@ import supportRouter from './api/v1/support';
 import accountRouter from './api/v1/account';
 import spotifyRouter from './api/v1/spotify';
 import trackCardsRouter from './api/v1/trackCards';
+import songsRouter, { userSongsRouter } from './api/v1/songs';
 import billingRouter from './api/v1/billing';
 import legalRouter from './api/v1/legalRoutes';
 import waitlistRouter, { renderWaitlistClientScript, renderWaitlistLandingHtml } from './api/v1/waitlist';
@@ -92,6 +93,8 @@ export function createApp(): express.Express {
   app.use('/api/v1/account', sensitiveOpsLimiter, accountRouter);
   app.use('/api/v1/spotify', authOAuthLimiter, spotifyRouter);
   app.use('/api/v1/track-cards', trackCardsRouter);
+  app.use('/api/v1/songs', songsRouter);
+  app.use('/api/v1/users/me/songs', userSongsRouter);
   app.use('/api/v1/billing', billingRouter);
 
   // ─── Live Supabase Intelligence Sync & Long-Term Growth Endpoints ──────────
