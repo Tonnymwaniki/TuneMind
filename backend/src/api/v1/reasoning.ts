@@ -231,6 +231,106 @@ router.post('/chat', requireAuthInProduction, async (req: Request, res: Response
 });
 
 /**
+ * POST /api/v1/reasoning/chat-stream
+ * Streams live real-time Gemini reasoning & tool-calling progress events (NDJSON),
+ * finishing with a single `{ type: "result", payload: ... }` line.
+ */
+router.post('/chat-stream', requireAuthInProduction, async (req: Request, res: Response) => {
+  const sendLine = (obj: Record<string, any>) => {
+    if (!res.writableEnded) {
+      res.write(`${JSON.stringify(obj)}\n`);
+    }
+  };
+
+  try {
+    const payload = { ...(req.body || {}) };
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    if (detectCrisisRisk(String(payload.message || payload.user_command || ''))) {
+      const crisis = buildCrisisAgentChatResponse(payload.user_name || payload.userName);
+      sendLine({ type: 'status', label: 'Checked safety guardrail' });
+      sendLine({
+        type: 'result',
+        payload: {
+          status: 'ok',
+          model_used: 'safety-guardrail',
+          reply_text: (crisis as any).voice_agent_tts || 'You are not alone. Help is available.',
+          display_mode: 'none',
+          reasoning_steps: ['Checked safety guardrail'],
+          candidate_tracks: [],
+          chart_entries: [],
+          playlist_tracks: [],
+          follow_up_suggestions: []
+        }
+      });
+      res.end();
+      return;
+    }
+
+    const identity = resolveEffectiveUserIdentity(
+      req,
+      payload.user_id || payload.userId,
+      payload.user_email || payload.userEmail
+    );
+    const effectiveUserId =
+      (req.authUser ? identity.userId : payload.user_id || payload.userId) || identity.userId;
+
+    const quota = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'agent');
+    if (!quota.allowed) {
+      sendLine({
+        type: 'error',
+        code: quota.code,
+        statusCode: quota.code === 'PRO_TRIAL_REQUIRED' ? 402 : 429,
+        message: quota.message,
+        entitlement: quota.entitlement
+      });
+      res.end();
+      return;
+    }
+
+    const { GeminiChatAgentService } = await import('../../domain/reasoning/GeminiChatAgentService');
+    const chatAgent = new GeminiChatAgentService();
+    const result = await chatAgent.runChatTurn(
+      {
+        ...payload,
+        user_id: effectiveUserId,
+        user_email: req.authUser ? identity.userEmail : payload.user_email || payload.userEmail,
+        message: String(payload.message || payload.user_command || '')
+      },
+      (progressEvent) => {
+        sendLine(progressEvent);
+      }
+    );
+
+    sendLine({
+      type: 'result',
+      payload: {
+        entitlement: quota.entitlement,
+        ...result
+      }
+    });
+    res.end();
+  } catch (error) {
+    console.error('[reasoning.ts] Error in /chat-stream:', error);
+    if (!res.headersSent) {
+      res.status(500).json({
+        status: 'error',
+        message: (error as Error).message
+      });
+      return;
+    }
+    sendLine({
+      type: 'error',
+      message: (error as Error).message
+    });
+    res.end();
+  }
+});
+
+/**
  * POST /api/v1/reasoning/tts
  * Lightweight OpenAI gpt-4o-mini-tts endpoint so wake greetings & local confirmations use the exact same voice.
  */

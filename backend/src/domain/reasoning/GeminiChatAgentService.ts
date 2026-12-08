@@ -31,6 +31,17 @@ export interface LocalAudioFileSnapshot {
 export interface ChatTurnHistoryItem {
   role: 'user' | 'assistant';
   text: string;
+  tracks?: Array<{
+    title: string;
+    artist?: string;
+    duration_ms?: number;
+  }>;
+}
+
+export interface ChatProgressEvent {
+  type: 'status' | 'tool_start' | 'tool_done';
+  tool?: string;
+  label: string;
 }
 
 export interface ChatAgentRequest {
@@ -118,6 +129,7 @@ export interface ChatRichTrackCard {
   ytm_video_id?: string;
   is_local_file?: boolean;
   play_count?: number;
+  duration_ms?: number;
 }
 
 export interface ChatChartRow {
@@ -130,6 +142,7 @@ export interface ChatChartRow {
   track_id?: string;
   url?: string;
   preview_url?: string;
+  duration_ms?: number;
 }
 
 export interface ChatUniversalCardSummary {
@@ -176,6 +189,7 @@ export interface ChatAgentResponse {
   universal_card?: ChatUniversalCardSummary | null;
   playlist_name?: string | null;
   playlist_tracks: ChatRichTrackCard[];
+  follow_up_suggestions?: string[];
   agent_tool_call?: {
     action: string;
     track_title?: string;
@@ -192,6 +206,7 @@ interface TurnGroundingState {
   lastChart: { chartName: string; entries: OpenMusicChartEntry[] } | null;
   universalCardsByKey: Map<string, ChatUniversalCardSummary>;
   lastInspectedCardKey: string | null;
+  lastCreatedPlaylist: { name: string; tracks: ChatRichTrackCard[] } | null;
   reasoningSteps: string[];
 }
 
@@ -404,7 +419,12 @@ export class GeminiChatAgentService {
             },
             playlist_name: {
               type: 'string',
-              description: 'Playlist title when display_mode is "playlist".'
+              description: 'Playlist title when display_mode is "playlist" or when creating/updating a playlist.'
+            },
+            follow_up_suggestions: {
+              type: 'array',
+              description: '2 to 3 concise, context-specific follow-up prompts the user might tap next (max 6 words each).',
+              items: { type: 'string' }
             },
             action: {
               type: 'string',
@@ -432,10 +452,13 @@ CORE REASONING PRINCIPLES:
      * Asking why they're tired of music, what's resting, what's fresh, what's in For You, or listening stats -> call \`query_tunemind_ecosystem\`.
      * Asking for trending/top charts globally or in a country/genre -> call \`search_global_songs_and_charts(mode="charts", ...)\`.
      * Asking for a specific song, artist catalog, recommendations, or lyrics stuck in their head -> call \`search_global_songs_and_charts(mode="song_search" | "lyrics_detective", ...)\`.
-     * Sharing a strong preference ("I love late-night alté, stop giving me drill") or asking to create/save a playlist -> call \`update_tunemind_memory_and_playlists\` so TuneMind grows smarter across sessions.
+     * Sharing a strong preference ("I love late-night alté, stop giving me drill") or asking to create/save a playlist -> call \`update_tunemind_memory_and_playlists\` first! If creating a playlist from songs mentioned earlier (e.g. "make a playlist for these two songs"), pass every referenced song in \`tracks\`, give it a fitting playlist title (or the user's exact requested name), call \`update_tunemind_memory_and_playlists(operation="create_playlist", ...)\`, then pass those same songs to \`submit_chat_response\` with \`display_mode: "playlist"\`, \`playlist_name\`, and \`action: "CREATE_TUNEMIND_PLAYLIST"\`.
    - Multi-step comparisons are encouraged! For instance: *"Compare what I have saved locally vs what's in my Resting Vault"* -> call both \`query_local_device_library\` and \`query_tunemind_ecosystem(scope="vault_resting")\`.
 
-2. KNOW WHEN TO DISPLAY CARDS VS CLEAN TEXT:
+2. KNOW WHEN TO DISPLAY CARDS VS CLEAN EDITORIAL TEXT:
+   - Do NOT show cards on every single reply!
+   - Write clean, readable Markdown in \`reply_text\` (short paragraphs, \`**bold**\` emphasis on song/artist titles, crisp \`- \` bullet points when listing insights) rather than a dense wall of text.
+   - Always include 2–3 tailored \`follow_up_suggestions\` specific to what we just discussed (e.g. "Make a playlist from these", "Check its Universal Song Card", "Compare with my Resting Vault").
    - Do NOT show cards on every single reply!
    - When the user asks a conversational question, advice, reflection, listening-stat summary, or conceptual comparison, set \`display_mode: "none"\` and write a crisp, insightful text answer.
    - Set \`display_mode: "track_cards"\` when returning playable song matches or recommendations.
@@ -456,7 +479,18 @@ CORE REASONING PRINCIPLES:
 Always finish your turn by calling \`submit_chat_response\`.`;
   }
 
-  public async runChatTurn(req: ChatAgentRequest): Promise<ChatAgentResponse> {
+  public async runChatTurn(
+    req: ChatAgentRequest,
+    onProgress?: (ev: ChatProgressEvent) => void
+  ): Promise<ChatAgentResponse> {
+    const emit = (ev: ChatProgressEvent) => {
+      try {
+        onProgress?.(ev);
+      } catch {
+        // Ignore stream callback issues
+      }
+    };
+
     const userMessage = String(req.message || '').trim();
     if (!userMessage) {
       return {
@@ -467,7 +501,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         reasoning_steps: [],
         candidate_tracks: [],
         chart_entries: [],
-        playlist_tracks: []
+        playlist_tracks: [],
+        follow_up_suggestions: []
       };
     }
 
@@ -480,7 +515,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         reasoning_steps: ['Checked AI provider configuration (missing API key)'],
         candidate_tracks: [],
         chart_entries: [],
-        playlist_tracks: []
+        playlist_tracks: [],
+        follow_up_suggestions: []
       };
     }
 
@@ -495,6 +531,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       lastChart: null,
       universalCardsByKey: new Map(),
       lastInspectedCardKey: null,
+      lastCreatedPlaylist: null,
       reasoningSteps: []
     };
 
@@ -504,11 +541,16 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     const systemPrompt = this.getSystemPrompt() + PROMPT_INJECTION_BOUNDARY;
 
     let finalDecision: any = null;
-    let modelUsed = isGeminiActive() ? 'gemini-3.8-flash' : 'gpt-4o';
+    let modelUsed = isGeminiActive() ? 'gemini-flash-lite-latest' : 'gpt-4o';
     let lastPlainText = '';
     const turnStartedMs = Date.now();
 
     for (let step = 0; step < 4; step++) {
+      emit({
+        type: 'status',
+        label: step === 0 ? 'Reasoning across your TuneMind context…' : 'Synthesizing verified findings…'
+      });
+
       let response: any;
       if (isGeminiActive()) {
         try {
@@ -542,20 +584,33 @@ Always finish your turn by calling \`submit_chat_response\`.`;
 
       const submitBlock = toolUseBlocks.find((b: any) => b.name === 'submit_chat_response');
       if (submitBlock) {
+        emit({ type: 'status', label: 'Formatting response…' });
         finalDecision = submitBlock.input || {};
         break;
       }
 
       const toolResults = await Promise.all(
         toolUseBlocks.map(async (toolCall: any) => {
+          const toolName = String(toolCall.name || '');
+          const toolInput = toolCall.input || {};
+          emit({
+            type: 'tool_start',
+            tool: toolName,
+            label: this.describeToolStart(toolName, toolInput)
+          });
           const resultObj = await this.executeTool(
-            String(toolCall.name || ''),
-            toolCall.input || {},
+            toolName,
+            toolInput,
             req,
             userId,
             supabaseOverride,
             grounding
           );
+          emit({
+            type: 'tool_done',
+            tool: toolName,
+            label: this.describeToolDone(toolName, toolInput, resultObj)
+          });
           return {
             type: 'tool_result',
             tool_use_id: toolCall.id,
@@ -576,6 +631,82 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     }
 
     return await this.finalizeResponse(finalDecision, lastPlainText, modelUsed, req, userId, grounding, supabaseOverride);
+  }
+
+  private describeToolStart(toolName: string, input: Record<string, any>): string {
+    switch (toolName) {
+      case 'query_local_device_library': {
+        const q = String(input.query || input.artist || '').trim();
+        return q ? `Searching phone audio for "${q}"` : 'Scanning local phone audio library';
+      }
+      case 'inspect_universal_song_card': {
+        const title = String(input.title || '').trim();
+        const artist = String(input.artist || '').trim();
+        return title
+          ? `Checking Universal Song Card for ${artist ? `${title} · ${artist}` : title}`
+          : 'Inspecting Universal Song Card';
+      }
+      case 'query_tunemind_ecosystem': {
+        const scope = String(input.scope || 'all_summary').replace(/_/g, ' ');
+        return `Checking TuneMind ${scope}`;
+      }
+      case 'search_global_songs_and_charts': {
+        const mode = String(input.mode || 'song_search');
+        if (mode === 'charts') {
+          const country = String(input.country || 'global').toUpperCase();
+          return `Fetching ${country} Top Charts`;
+        }
+        if (mode === 'lyrics_detective') {
+          return `Running Global Lyrics Detective`;
+        }
+        const q = String(input.query || input.artist_hint || '').trim();
+        return q ? `Searching global catalog for "${q}"` : 'Searching global music catalog';
+      }
+      case 'update_tunemind_memory_and_playlists': {
+        const op = String(input.operation || '');
+        const pName = String(input.playlist_name || '').trim();
+        if (op === 'create_playlist') {
+          return pName ? `Building playlist "${pName}"` : 'Creating TuneMind playlist';
+        }
+        if (op === 'add_to_playlist') {
+          return pName ? `Adding tracks to "${pName}"` : 'Updating TuneMind playlist';
+        }
+        return 'Updating TuneMind taste memory';
+      }
+      default:
+        return 'Running TuneMind tool';
+    }
+  }
+
+  private describeToolDone(toolName: string, input: Record<string, any>, result: any): string {
+    if (result?.error) return `Skipped step (${String(result.error).slice(0, 48)})`;
+    switch (toolName) {
+      case 'query_local_device_library':
+        return `Checked phone audio · ${Number(result?.matched_count ?? result?.matches?.length ?? 0)} matches`;
+      case 'inspect_universal_song_card': {
+        const card = result?.universal_card;
+        const plays = Number(card?.observed_play_count || 0);
+        return card?.title ? `Loaded ${card.title} (${plays} plays)` : 'Checked Universal Song Card';
+      }
+      case 'query_tunemind_ecosystem':
+        return `Loaded TuneMind ${String(input.scope || 'context').replace(/_/g, ' ')}`;
+      case 'search_global_songs_and_charts': {
+        const mode = String(input.mode || 'song_search');
+        if (mode === 'charts') {
+          return `Loaded ${Number(result?.count || 0)} ranked chart tracks`;
+        }
+        return `Verified ${Number(result?.count || result?.matches?.length || 0)} catalog match(es)`;
+      }
+      case 'update_tunemind_memory_and_playlists': {
+        if (result?.playlist_name) {
+          const cnt = Array.isArray(result?.tracks) ? result.tracks.length : 0;
+          return `Saved "${result.playlist_name}" (${cnt} tracks)`;
+        }
+        return 'Updated TuneMind taste memory';
+      }
+      default:
+        return 'Completed step';
+    }
   }
 
   private buildCompactContextBrief(req: ChatAgentRequest): Record<string, any> {
@@ -608,7 +739,22 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     const msgs: any[] = [];
     const safeHistory = Array.isArray(history) ? history.slice(-10) : [];
     for (const h of safeHistory) {
-      const txt = String(h?.text || '').trim();
+      const baseTxt = String(h?.text || '').trim();
+      const attachedTracks = Array.isArray(h?.tracks)
+        ? h.tracks
+            .filter((t) => t && t.title)
+            .slice(0, 8)
+            .map((t) => {
+              const dur = t.duration_ms && t.duration_ms > 0
+                ? ` (${Math.floor(t.duration_ms / 60000)}:${String(Math.floor((t.duration_ms % 60000) / 1000)).padStart(2, '0')})`
+                : '';
+              return `${t.title}${t.artist ? ` — ${t.artist}` : ''}${dur}`;
+            })
+        : [];
+      const txt =
+        attachedTracks.length > 0
+          ? `${baseTxt}${baseTxt ? '\n' : ''}[Shown tracks in this turn: ${attachedTracks.join('; ')}]`
+          : baseTxt;
       if (!txt) continue;
       const role = h.role === 'assistant' ? 'assistant' : 'user';
       if (msgs.length > 0 && msgs[msgs.length - 1].role === role) {
@@ -644,7 +790,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       spotify_uri: prev.spotify_uri || card.spotify_uri,
       ytm_video_id: prev.ytm_video_id || card.ytm_video_id,
       is_local_file: Boolean(prev.is_local_file || card.is_local_file),
-      play_count: prev.play_count ?? card.play_count
+      play_count: prev.play_count ?? card.play_count,
+      duration_ms: prev.duration_ms ?? card.duration_ms
     });
   }
 
@@ -735,12 +882,14 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         album: f.album || '',
         track_id: canon.trackId,
         reason: 'Stored on your phone · Plays in TuneMind',
-        is_local_file: true
+        is_local_file: true,
+        duration_ms: f.duration_ms ? Number(f.duration_ms) : undefined
       });
       return {
         title: f.title,
         artist: f.artist || 'Unknown Artist',
         album: f.album || '',
+        duration_ms: f.duration_ms ? Number(f.duration_ms) : null,
         duration_sec: f.duration_ms ? Math.round(f.duration_ms / 1000) : null,
         added_at: f.date_added_ms ? new Date(f.date_added_ms).toISOString() : null,
         track_id: canon.trackId,
@@ -867,7 +1016,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       spotify_uri: card?.playbackSupport?.spotifyUri || clientMatch?.spotifyUri || undefined,
       ytm_video_id: card?.playbackSupport?.ytmVideoId || undefined,
       is_local_file: summaryCard.is_in_local_files,
-      play_count: summaryCard.observed_play_count
+      play_count: summaryCard.observed_play_count,
+      duration_ms: (card as any)?.durationMs || localMatch?.duration_ms || undefined
     });
 
     return {
@@ -1047,7 +1197,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
           album_art_url: e.albumArtUrl || undefined,
           genre: e.genre,
           track_id: e.trackId,
-          reason: `#${e.rank} on ${chart.chartName}`
+          reason: `#${e.rank} on ${chart.chartName}`,
+          duration_ms: e.durationMs ? Number(e.durationMs) : undefined
         });
       });
       return {
@@ -1081,7 +1232,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
           track_id: h.trackId,
           spotify_uri: h.spotifyUri || undefined,
           ytm_video_id: h.ytmVideoId || undefined,
-          reason: h.lyricSnippet ? `Lyric match: "${h.lyricSnippet}"` : `Matched via ${h.matchSource}`
+          reason: h.lyricSnippet ? `Lyric match: "${h.lyricSnippet}"` : `Matched via ${h.matchSource}`,
+          duration_ms: (h as any).durationMs ? Number((h as any).durationMs) : undefined
         });
       });
       return { count: hits.length, matches: hits };
@@ -1112,7 +1264,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         track_id: canon.trackId,
         spotify_uri: hit.spotifyUri || undefined,
         ytm_video_id: hit.ytmVideoId || undefined,
-        reason: hit.genre ? `${hit.genre} · Verified track` : 'Verified global catalog track'
+        reason: hit.genre ? `${hit.genre} · Verified track` : 'Verified global catalog track',
+        duration_ms: hit.durationMs ? Number(hit.durationMs) : undefined
       });
       return {
         track_id: canon.trackId,
@@ -1120,6 +1273,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         artist: hit.artist,
         album: hit.album || '',
         genre: hit.genre || '',
+        duration_ms: hit.durationMs ? Number(hit.durationMs) : undefined,
         album_art_url: hit.albumArtUrl || undefined,
         preview_url: hit.previewUrl || undefined,
         spotify_uri: hit.spotifyUri || undefined,
@@ -1127,6 +1281,85 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       };
     });
     return { count: matches.length, matches };
+  }
+
+  private async resolveRichChatTrack(
+    rawTitle: string,
+    rawArtist: string | undefined,
+    req: ChatAgentRequest,
+    grounding: TurnGroundingState
+  ): Promise<ChatRichTrackCard | null> {
+    const title = String(rawTitle || '').trim();
+    const artist = String(rawArtist || '').trim();
+    if (!title) return null;
+
+    const key = buildNormalizedMatchKey(title, artist);
+    const existing =
+      grounding.verifiedTracksByKey.get(key) ||
+      Array.from(grounding.verifiedTracksByKey.values()).find(
+        (v) => v.title.toLowerCase() === title.toLowerCase() && (!artist || v.artist.toLowerCase().includes(artist.toLowerCase()))
+      );
+    if (existing && existing.duration_ms && existing.duration_ms > 0) {
+      return existing;
+    }
+
+    const localMatch = (req.local_audio_files || []).find((f) => {
+      const ft = String(f.title || '').trim().toLowerCase();
+      const fa = String(f.artist || '').trim().toLowerCase();
+      const tHit = ft === title.toLowerCase() || ft.includes(title.toLowerCase());
+      const aHit = !artist || fa.includes(artist.toLowerCase());
+      return tHit && aHit;
+    });
+    if (localMatch) {
+      const canon = resolveCanonicalTrackIdentity({
+        trackId: localMatch.track_id,
+        title: localMatch.title,
+        artist: localMatch.artist || artist || 'Unknown Artist'
+      });
+      const card: ChatRichTrackCard = {
+        ...existing,
+        title: localMatch.title,
+        artist: localMatch.artist || artist || 'Unknown Artist',
+        album: existing?.album || localMatch.album || '',
+        track_id: existing?.track_id || canon.trackId,
+        is_local_file: true,
+        duration_ms: existing?.duration_ms || localMatch.duration_ms || undefined,
+        reason: existing?.reason || 'Stored on your phone'
+      };
+      this.recordVerifiedTrack(grounding, card);
+      return card;
+    }
+
+    try {
+      const query = artist ? `${title} ${artist}` : title;
+      const open = await searchOpenMusicCatalog(query, 'track', artist || undefined, 2, Boolean(req.kids_mode_enabled), 0);
+      const hit = open.tracks?.[0];
+      if (hit) {
+        const canon = resolveCanonicalTrackIdentity({
+          trackId: hit.trackId,
+          title: hit.title,
+          artist: hit.artist
+        });
+        const card: ChatRichTrackCard = {
+          title: hit.title,
+          artist: hit.artist,
+          album: hit.album || existing?.album || '',
+          album_art_url: hit.albumArtUrl || existing?.album_art_url,
+          genre: hit.genre || existing?.genre || '',
+          track_id: existing?.track_id || canon.trackId,
+          spotify_uri: hit.spotifyUri || existing?.spotify_uri,
+          ytm_video_id: hit.ytmVideoId || existing?.ytm_video_id,
+          duration_ms: hit.durationMs ? Number(hit.durationMs) : existing?.duration_ms,
+          reason: existing?.reason || (hit.genre ? `${hit.genre} · Verified track` : 'Verified catalog track')
+        };
+        this.recordVerifiedTrack(grounding, card);
+        return card;
+      }
+    } catch {
+      // Fallback below
+    }
+
+    return existing || null;
   }
 
   private async handleMemoryAndPlaylistTool(
@@ -1140,6 +1373,60 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     const note = String(input.preference_note || '').trim();
     const trackTitle = String(input.track_title || '').trim();
     const trackArtist = String(input.track_artist || '').trim();
+    const playlistName = String(input.playlist_name || '').trim();
+    const rawTracks: Array<{ title?: string; artist?: string }> = Array.isArray(input.tracks)
+      ? input.tracks.slice(0, 10)
+      : [];
+
+    if (operation === 'create_playlist' || operation === 'add_to_playlist') {
+      const targetInputs = rawTracks.length > 0
+        ? rawTracks
+        : trackTitle
+        ? [{ title: trackTitle, artist: trackArtist }]
+        : [];
+      const resolved = (
+        await Promise.all(
+          targetInputs.map((t) =>
+            this.resolveRichChatTrack(String(t?.title || ''), t?.artist ? String(t.artist) : undefined, req, grounding)
+          )
+        )
+      ).filter((c): c is ChatRichTrackCard => Boolean(c));
+
+      const finalName = playlistName || 'TuneMind Mix';
+      const totalDurationMs = resolved.reduce((acc, t) => acc + (Number(t.duration_ms || 0) || 0), 0);
+      grounding.lastCreatedPlaylist = {
+        name: finalName,
+        tracks: resolved
+      };
+      grounding.reasoningSteps.push(
+        `Built playlist "${finalName}" (${resolved.length} track${resolved.length === 1 ? '' : 's'})`
+      );
+
+      await SupabaseIntelligenceStore.recordAgentIntervention(
+        {
+          user_id: userId,
+          trigger_transcript: req.message,
+          computed_satiety: 25,
+          agent_tts_response: `Saved playlist "${finalName}" (${resolved.length} tracks)`,
+          action: operation === 'add_to_playlist' ? 'ADD_TO_TUNEMIND_PLAYLIST' : 'CREATE_TUNEMIND_PLAYLIST',
+          os_intent: 'NONE',
+          target_search_query: finalName,
+          track_title: resolved[0]?.title,
+          track_artist: resolved[0]?.artist,
+          circadian_daypart: req.circadian_daypart || 'Current'
+        },
+        supabaseOverride
+      ).catch(() => false);
+
+      return {
+        saved: true,
+        operation,
+        playlist_name: finalName,
+        track_count: resolved.length,
+        total_duration_ms: totalDurationMs,
+        tracks: resolved
+      };
+    }
 
     grounding.reasoningSteps.push(
       operation === 'save_taste_preference'
@@ -1166,13 +1453,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     }
 
     if (trackTitle) {
-      const canon = resolveCanonicalTrackIdentity({ title: trackTitle, artist: trackArtist });
-      this.recordVerifiedTrack(grounding, {
-        title: trackTitle,
-        artist: trackArtist || 'Unknown Artist',
-        track_id: canon.trackId,
-        reason: note || 'Saved from chat'
-      });
+      await this.resolveRichChatTrack(trackTitle, trackArtist, req, grounding);
     }
 
     return {
@@ -1198,13 +1479,13 @@ Always finish your turn by calling \`submit_chat_response\`.`;
 
     const displayModeRaw = String(decision?.display_mode || 'none');
     const validModes = ['none', 'track_cards', 'chart_cards', 'universal_card', 'playlist', 'mixed'] as const;
-    const displayMode = (validModes as readonly string[]).includes(displayModeRaw)
+    let displayMode = (validModes as readonly string[]).includes(displayModeRaw)
       ? (displayModeRaw as ChatAgentResponse['display_mode'])
       : 'none';
 
-    // Hydrate selected tracks strictly from verified tool pool (or quick resolve if Gemini picked an unverified one)
+    // Hydrate selected tracks strictly from verified tool pool
     const rawSelected: Array<{ title: string; artist?: string; reason?: string }> = Array.isArray(decision?.selected_tracks)
-      ? decision.selected_tracks.slice(0, 6)
+      ? decision.selected_tracks.slice(0, 8)
       : [];
 
     const candidateTracks: ChatRichTrackCard[] = [];
@@ -1239,7 +1520,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
           genre: e.genre,
           track_id: e.trackId,
           url: e.url || undefined,
-          preview_url: e.previewUrl || undefined
+          preview_url: e.previewUrl || undefined,
+          duration_ms: e.durationMs ? Number(e.durationMs) : undefined
         }))
       : [];
 
@@ -1261,18 +1543,38 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       }
     }
 
-    const playlistTracks = displayMode === 'playlist' ? candidateTracks : [];
+    const actionRaw = String(decision?.action || 'NONE').toUpperCase();
+    const isPlaylistAction =
+      actionRaw === 'CREATE_TUNEMIND_PLAYLIST' || actionRaw === 'ADD_TO_TUNEMIND_PLAYLIST';
+    if (grounding.lastCreatedPlaylist && grounding.lastCreatedPlaylist.tracks.length > 0 && displayMode === 'none') {
+      displayMode = 'playlist';
+    }
+
+    const playlistTracks =
+      displayMode === 'playlist' || isPlaylistAction
+        ? (candidateTracks.length > 0 ? candidateTracks : grounding.lastCreatedPlaylist?.tracks || [])
+        : [];
+    const resolvedPlaylistName =
+      displayMode === 'playlist' || isPlaylistAction
+        ? String(decision?.playlist_name || grounding.lastCreatedPlaylist?.name || 'TuneMind Mix').trim()
+        : null;
     const displayTracks =
       displayMode === 'track_cards' || displayMode === 'mixed' ? candidateTracks : [];
 
-    const actionRaw = String(decision?.action || 'NONE').toUpperCase();
+    const followUpSuggestions: string[] = Array.isArray(decision?.follow_up_suggestions)
+      ? decision.follow_up_suggestions
+          .map((s: any) => String(s || '').trim())
+          .filter((s: string) => s.length >= 2 && s.length <= 56)
+          .slice(0, 4)
+      : [];
+
     const agentToolCall =
       actionRaw !== 'NONE'
         ? {
             action: actionRaw,
             track_title: decision?.action_track_title ? String(decision.action_track_title).trim() : undefined,
             track_artist: decision?.action_track_artist ? String(decision.action_track_artist).trim() : undefined,
-            playlist_name: decision?.playlist_name ? String(decision.playlist_name).trim() : undefined,
+            playlist_name: resolvedPlaylistName || undefined,
             playlist_tracks: playlistTracks,
             target_player: req.player_preferences?.default_player_package
           }
@@ -1288,8 +1590,8 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         action: actionRaw,
         os_intent: actionRaw === 'PLAY_TRACK_NOW' ? 'OS_MEDIA_NEXT_AND_DEEP_LINK' : 'NONE',
         target_search_query: req.message.slice(0, 200),
-        track_title: candidateTracks[0]?.title || universalCard?.title,
-        track_artist: candidateTracks[0]?.artist || universalCard?.artist,
+        track_title: candidateTracks[0]?.title || playlistTracks[0]?.title || universalCard?.title,
+        track_artist: candidateTracks[0]?.artist || playlistTracks[0]?.artist || universalCard?.artist,
         circadian_daypart: req.circadian_daypart || 'Current'
       },
       supabaseOverride
@@ -1305,8 +1607,9 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       chart_title: showCharts ? grounding.lastChart?.chartName || 'Top Charts' : null,
       chart_entries: chartEntries,
       universal_card: universalCard,
-      playlist_name: displayMode === 'playlist' ? String(decision?.playlist_name || 'TuneMind Mix') : null,
+      playlist_name: resolvedPlaylistName,
       playlist_tracks: playlistTracks,
+      follow_up_suggestions: followUpSuggestions,
       agent_tool_call: agentToolCall
     };
   }

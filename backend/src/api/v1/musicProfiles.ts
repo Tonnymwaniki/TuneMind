@@ -1276,6 +1276,7 @@ export interface OpenMusicChartEntry {
   artist: string;
   album: string;
   genre: string;
+  durationMs: number;
   albumArtUrl: string | null;
   previewUrl: string | null;
   url: string | null;
@@ -1344,6 +1345,7 @@ export async function fetchOpenMusicCharts(params?: {
             artist,
             album: String(item?.album?.title || '').trim(),
             genre: '',
+            durationMs: Number(item?.duration || 0) * 1000,
             albumArtUrl:
               typeof item?.album?.cover_big === 'string'
                 ? item.album.cover_big
@@ -1389,6 +1391,7 @@ export async function fetchOpenMusicCharts(params?: {
             artist,
             album: '',
             genre: genres[0] || '',
+            durationMs: 0,
             albumArtUrl: typeof item?.artworkUrl100 === 'string' ? item.artworkUrl100.replace('100x100bb', '400x400bb') : null,
             previewUrl: null,
             url: typeof item?.url === 'string' ? item.url : null,
@@ -1424,6 +1427,7 @@ export async function fetchOpenMusicCharts(params?: {
             artist,
             album: String(item?.['im:collection']?.['im:name']?.label || '').trim(),
             genre,
+            durationMs: 0,
             albumArtUrl: art || null,
             previewUrl: null,
             url: String(item?.id?.label || '').trim() || null,

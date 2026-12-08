@@ -33,7 +33,8 @@ data class PlaylistTrackInput(
     val spotify_uri: String? = null,
     val track_id: String? = null,
     val ytm_video_id: String? = null,
-    val source_player: String? = null
+    val source_player: String? = null,
+    val duration_ms: Long? = null
 )
 
 data class AgentToolCallPayload(

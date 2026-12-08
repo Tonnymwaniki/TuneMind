@@ -77,12 +77,16 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -428,20 +432,48 @@ fun AgentChatTabContent(
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            // Subtle ChatGPT/Claude-grade assistant identity crest
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(primaryAccent.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = primaryAccent,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "TuneMind",
+                                    color = colors.textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.3.sp
+                                )
+                            }
+
                             // Collapsible completed reasoning trace
                             if (msg.reasoningSteps.isNotEmpty()) {
                                 CompletedReasoningTracePill(steps = msg.reasoningSteps)
                             }
 
-                            // Clean editorial assistant message
+                            // Clean formatted Markdown editorial assistant message
                             if (msg.text.isNotBlank()) {
-                                Text(
-                                    text = msg.text,
-                                    color = textPrimary,
-                                    fontSize = 15.sp,
-                                    lineHeight = 23.sp
+                                MarkdownChatText(
+                                    markdown = msg.text,
+                                    primaryTextColor = textPrimary,
+                                    secondaryTextColor = textSecondary,
+                                    accentColor = primaryAccent
                                 )
                             }
 
@@ -513,42 +545,50 @@ fun AgentChatTabContent(
                                 }
                             }
 
-                            // Draft Playlist Card when AI creates/proposes a mix
+                            // Upgraded Playlist Card when AI creates/proposes a mix
                             if (msg.playlistTracks.isNotEmpty()) {
                                 StitchPlaylistDraftCard(
                                     playlistName = msg.playlistName?.takeIf { it.isNotBlank() } ?: "TuneMind Mix",
                                     tracks = msg.playlistTracks,
                                     onPlayFirst = { onPlayTrack(msg.playlistTracks.first()) },
+                                    onPlayTrack = onPlayTrack,
                                     onOpenPlaylists = onOpenPlaylists
                                 )
                             }
 
-                            // Quick Refinement Pills
-                            if (msg.tracks.isNotEmpty() || msg.playlistTracks.isNotEmpty()) {
+                            // Context-Aware Dynamic Follow-Up Chips (driven by Gemini's response)
+                            val followUps = msg.followUpSuggestions.ifEmpty {
                                 val leadTitle = msg.tracks.firstOrNull()?.title
+                                if (msg.tracks.isNotEmpty() && msg.playlistTracks.isEmpty()) {
+                                    listOfNotNull(
+                                        "Make a playlist from these",
+                                        leadTitle?.let { "Check $it history" }
+                                    )
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                            if (followUps.isNotEmpty()) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val refinements = listOfNotNull(
-                                        leadTitle?.let { "More like #$it" to "Find 3 fresh tracks with a similar groove to \"$it\"." },
-                                        "Save as Playlist" to "Save these tracks into a new TuneMind playlist for me.",
-                                        "Make it slower" to "Give me 3 slower, warmer nocturnal alternatives instead."
-                                    )
-                                    refinements.forEach { (chipText, queryText) ->
+                                    followUps.forEach { suggestion ->
                                         Box(
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(glassFill)
                                                 .border(1.dp, glassBorder, CircleShape)
-                                                .clickable(enabled = !isThinking) { onSendMessage(queryText) }
-                                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                                .clickable(enabled = !isThinking) { onSendMessage(suggestion) }
+                                                .padding(horizontal = 13.dp, vertical = 7.dp)
                                         ) {
                                             Text(
-                                                text = chipText,
+                                                text = suggestion,
                                                 color = textPrimary,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Medium
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -558,16 +598,10 @@ fun AgentChatTabContent(
                     }
                 }
 
-                // Live Reasoning & Retrieval Stepper Card (Active while AI searches & thinks)
+                // Sleek Real-Time Streamed Reasoning & Tool-Calling Timeline
                 if (isThinking) {
-                    item(key = "live_retrieval_card") {
-                        LiveRetrievalStepperCard(
-                            steps = if (thinkingSteps.isNotEmpty()) thinkingSteps else listOf(
-                                AgentReasoningStep("Understanding request & musical cues", isCompleted = true),
-                                AgentReasoningStep("Checking Dopamine Vault & listening memory", isCompleted = true),
-                                AgentReasoningStep("Searching global music & lyrics catalog…", isCompleted = false)
-                            )
-                        )
+                    item(key = "live_retrieval_stream") {
+                        LiveReasoningStream(steps = thinkingSteps)
                     }
                 }
             }
@@ -728,90 +762,91 @@ fun AgentChatTabContent(
 }
 
 @Composable
-private fun LiveRetrievalStepperCard(steps: List<AgentReasoningStep>) {
+private fun LiveReasoningStream(steps: List<AgentReasoningStep>) {
     val colors = LocalAdaptiveTheme.current
     val primaryAccent = colors.primaryAccent
-    val accentLight = colors.accentLight
-    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
-    val glassBorder = colors.border.copy(alpha = 0.50f)
+    val secondaryAccent = colors.secondaryAccent
 
-    val infiniteTransition = rememberInfiniteTransition(label = "live_step_pulse")
+    val infiniteTransition = rememberInfiniteTransition(label = "live_reason_shimmer")
     val pulseAlpha by infiniteTransition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(750, easing = LinearEasing),
+            animation = tween(720, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "dot_alpha"
+        label = "reason_pulse"
     )
+
+    val safeSteps = if (steps.isNotEmpty()) {
+        steps
+    } else {
+        listOf(AgentReasoningStep("Reasoning across TuneMind…", isCompleted = false))
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(glassFill)
-            .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(vertical = 4.dp)
+            .animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(primaryAccent.copy(alpha = 0.14f + 0.12f * pulseAlpha)),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
                     contentDescription = null,
                     tint = primaryAccent,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Live Retrieval",
-                    color = colors.primaryText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
+                    modifier = Modifier.size(12.dp)
                 )
             }
             Text(
-                text = "${steps.size} steps · Reasoning",
-                color = accentLight,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                text = "TuneMind",
+                color = colors.textMuted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.3.sp
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            steps.forEach { step ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            safeSteps.forEach { step ->
                 Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     if (step.isCompleted) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = primaryAccent,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(15.dp)
+                            tint = primaryAccent.copy(alpha = 0.72f),
+                            modifier = Modifier.size(13.dp)
                         )
                     } else {
                         Box(
                             modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(15.dp)
+                                .size(13.dp)
                                 .clip(CircleShape)
-                                .background(primaryAccent.copy(alpha = 0.24f * pulseAlpha)),
+                                .background(secondaryAccent.copy(alpha = 0.18f * pulseAlpha)),
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(primaryAccent.copy(alpha = pulseAlpha))
                             )
@@ -819,11 +854,201 @@ private fun LiveRetrievalStepperCard(steps: List<AgentReasoningStep>) {
                     }
                     Text(
                         text = step.label,
-                        color = if (step.isCompleted) colors.primaryText else colors.secondaryText,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
+                        color = if (step.isCompleted) {
+                            colors.textMuted
+                        } else {
+                            colors.primaryText.copy(alpha = 0.65f + 0.35f * pulseAlpha)
+                        },
+                        fontSize = 12.5.sp,
+                        fontWeight = if (step.isCompleted) FontWeight.Normal else FontWeight.Medium,
+                        lineHeight = 18.sp
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownChatText(
+    markdown: String,
+    primaryTextColor: Color,
+    secondaryTextColor: Color,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val lines = remember(markdown) {
+        markdown.replace("\r\n", "\n").lines()
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        var idx = 0
+        while (idx < lines.size) {
+            val raw = lines[idx].trimEnd()
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) {
+                idx++
+                continue
+            }
+            when {
+                trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
+                    val levelPrefixLen = when {
+                        trimmed.startsWith("### ") -> 4
+                        trimmed.startsWith("## ") -> 3
+                        else -> 2
+                    }
+                    val headingText = trimmed.drop(levelPrefixLen).trim()
+                    Text(
+                        text = parseInlineMarkdown(headingText, primaryTextColor, accentColor),
+                        color = primaryTextColor,
+                        fontSize = if (levelPrefixLen == 2) 17.sp else 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 23.sp,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 1.dp)
+                    )
+                    idx++
+                }
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ") -> {
+                    val bulletBody = trimmed.drop(2).trim()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "•",
+                            color = accentColor,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 23.sp
+                        )
+                        Text(
+                            text = parseInlineMarkdown(bulletBody, primaryTextColor, accentColor),
+                            color = primaryTextColor,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    idx++
+                }
+                Regex("^\\d+\\.\\s+.+$").matches(trimmed) -> {
+                    val dotPos = trimmed.indexOf('.')
+                    val numPrefix = trimmed.substring(0, dotPos + 1)
+                    val itemBody = trimmed.substring(dotPos + 1).trim()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Text(
+                            text = numPrefix,
+                            color = secondaryTextColor,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 23.sp
+                        )
+                        Text(
+                            text = parseInlineMarkdown(itemBody, primaryTextColor, accentColor),
+                            color = primaryTextColor,
+                            fontSize = 15.sp,
+                            lineHeight = 23.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    idx++
+                }
+                else -> {
+                    val paragraphLines = mutableListOf(trimmed)
+                    var nextIdx = idx + 1
+                    while (nextIdx < lines.size) {
+                        val nextTrim = lines[nextIdx].trim()
+                        if (
+                            nextTrim.isBlank() ||
+                            nextTrim.startsWith("#") ||
+                            nextTrim.startsWith("- ") ||
+                            nextTrim.startsWith("* ") ||
+                            nextTrim.startsWith("• ") ||
+                            Regex("^\\d+\\.\\s+.+$").matches(nextTrim)
+                        ) {
+                            break
+                        }
+                        paragraphLines.add(nextTrim)
+                        nextIdx++
+                    }
+                    Text(
+                        text = parseInlineMarkdown(paragraphLines.joinToString(" "), primaryTextColor, accentColor),
+                        color = primaryTextColor,
+                        fontSize = 15.sp,
+                        lineHeight = 23.sp
+                    )
+                    idx = nextIdx
+                }
+            }
+        }
+    }
+}
+
+private fun parseInlineMarkdown(
+    text: String,
+    primaryTextColor: Color,
+    accentColor: Color
+) = buildAnnotatedString {
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = primaryTextColor)) {
+                        append(text.substring(i + 2, end))
+                    }
+                    i = end + 2
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text[i] == '*' -> {
+                val end = text.indexOf('*', i + 1)
+                if (end > i + 1) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append(text.substring(i + 1, end))
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            background = accentColor.copy(alpha = 0.14f),
+                            color = primaryTextColor
+                        )
+                    ) {
+                        append(" ${text.substring(i + 1, end)} ")
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            else -> {
+                append(text[i])
+                i++
             }
         }
     }
@@ -1041,16 +1266,50 @@ private fun StitchCompactSongCard(
     }
 }
 
+private fun formatTrackDurationLabel(durationMs: Long?): String? {
+    val ms = durationMs ?: return null
+    if (ms <= 0L) return null
+    val totalSec = ms / 1000L
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "%d:%02d".format(mins, secs)
+}
+
+private fun formatPlaylistTotalDuration(totalMs: Long): String? {
+    if (totalMs <= 0L) return null
+    val totalSec = totalMs / 1000L
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return if (mins >= 60L) {
+        val hrs = mins / 60L
+        val remMins = mins % 60L
+        "${hrs}h ${remMins}m"
+    } else if (mins > 0L) {
+        "${mins}m ${secs}s"
+    } else {
+        "${secs}s"
+    }
+}
+
 @Composable
 private fun StitchPlaylistDraftCard(
     playlistName: String,
     tracks: List<PlaylistTrackInput>,
     onPlayFirst: () -> Unit,
+    onPlayTrack: (PlaylistTrackInput) -> Unit,
     onOpenPlaylists: () -> Unit
 ) {
+    val context = LocalContext.current
     val colors = LocalAdaptiveTheme.current
     val primaryAccent = colors.primaryAccent
     val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.45f)
+    val totalDurationMs = remember(tracks) {
+        tracks.sumOf { (it.duration_ms ?: 0L).coerceAtLeast(0L) }
+    }
+    val totalDurationText = formatPlaylistTotalDuration(totalDurationMs)
+    val subtitleCount = "${tracks.size} song${if (tracks.size == 1) "" else "s"}" +
+        if (totalDurationText != null) " · $totalDurationText" else ""
 
     Column(
         modifier = Modifier
@@ -1059,7 +1318,7 @@ private fun StitchPlaylistDraftCard(
             .background(glassFill)
             .border(1.dp, primaryAccent.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1068,73 +1327,201 @@ private fun StitchPlaylistDraftCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = null,
-                    tint = primaryAccent,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "$playlistName · ${tracks.size} tracks",
-                    color = colors.primaryText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(primaryAccent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = null,
+                        tint = primaryAccent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = playlistName,
+                        color = colors.primaryText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitleCount,
+                        color = colors.secondaryText,
+                        fontSize = 11.5.sp,
+                        maxLines = 1
+                    )
+                }
             }
-            Text(
-                text = "Open Playlists",
-                color = colors.accentLight,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onOpenPlaylists() }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
-
-        tracks.take(6).forEachIndexed { idx, tr ->
-            Text(
-                text = "${idx + 1}. ${tr.title}${if (tr.artist.isNotBlank()) " — ${tr.artist}" else ""}",
-                color = colors.secondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Surface(
-            shape = CircleShape,
-            color = primaryAccent.copy(alpha = 0.16f),
-            border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.34f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(CircleShape)
-                .clickable { onPlayFirst() }
-        ) {
-            Row(
-                modifier = Modifier.padding(vertical = 9.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(CircleShape)
+                    .background(colors.success.copy(alpha = 0.14f))
+                    .border(1.dp, colors.success.copy(alpha = 0.32f), CircleShape)
+                    .padding(horizontal = 9.dp, vertical = 4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = primaryAccent,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "Start Playlist",
-                    color = colors.primaryText,
-                    fontSize = 12.5.sp,
+                    text = "Saved",
+                    color = colors.success,
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            tracks.take(8).forEachIndexed { idx, tr ->
+                val resolvedMedia = rememberResolvedTrackMedia(
+                    title = tr.title,
+                    artist = tr.artist,
+                    spotifyUri = tr.spotify_uri,
+                    fallbackAlbumArtUrl = tr.album_art_url
+                )
+                val artUrl = tr.album_art_url?.takeIf { it.isNotBlank() } ?: resolvedMedia.albumArtUrl
+                val durLabel = formatTrackDurationLabel(tr.duration_ms)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.elevatedSurface.copy(alpha = 0.42f))
+                        .border(0.75.dp, glassBorder, RoundedCornerShape(12.dp))
+                        .clickable { onPlayTrack(tr) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${idx + 1}",
+                        color = colors.textMuted,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.width(16.dp),
+                        textAlign = TextAlign.Center
+                    )
+                    if (!artUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context).data(artUrl).size(96).build(),
+                            contentDescription = tr.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = primaryAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr.title,
+                            color = colors.primaryText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (tr.artist.isNotBlank()) {
+                            Text(
+                                text = tr.artist,
+                                color = colors.secondaryText,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (durLabel != null) {
+                        Text(
+                            text = durLabel,
+                            color = colors.textMuted,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play ${tr.title}",
+                        tint = primaryAccent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = primaryAccent.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.36f)),
+                modifier = Modifier
+                    .weight(1.3f)
+                    .clip(CircleShape)
+                    .clickable { onPlayFirst() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = primaryAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Play Mix",
+                        color = colors.primaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = colors.elevatedSurface.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, glassBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .clickable { onOpenPlaylists() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Open Library",
+                        color = colors.secondaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }

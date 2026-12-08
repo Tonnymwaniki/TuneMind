@@ -1,5 +1,6 @@
 package com.tunemind.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -20,15 +21,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MusicNote
@@ -43,12 +47,17 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -592,10 +601,14 @@ fun AgentCompanionOverlay(
     onSelectModeTab: (AgentModeTab) -> Unit = {},
     chatMessages: List<com.tunemind.app.domain.voice.AgentChatMessage> = emptyList(),
     thinkingSteps: List<com.tunemind.app.domain.voice.AgentReasoningStep> = emptyList(),
+    savedThreads: List<com.tunemind.app.data.local.ChatThreadRecord> = emptyList(),
+    activeThreadId: String = "",
     currentTrackPlayerLabel: String? = null,
     defaultPlayerName: String = "Your Music App",
     onSendChatMessage: (String) -> Unit = {},
     onClearChat: () -> Unit = {},
+    onSelectThread: (String) -> Unit = {},
+    onDeleteThread: (String) -> Unit = {},
     onPlayChatTrack: (com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit = {},
     onInspectUniversalCard: (com.tunemind.app.domain.voice.ChatUniversalSongCard) -> Unit = {},
     onDismiss: () -> Unit = {}
@@ -613,50 +626,105 @@ fun AgentCompanionOverlay(
     val secondaryAccent = colors.secondaryAccent
     val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
 
-    StudioAmbientBackground(
-        accentOverride = activeAccent,
-        isActivePulse = selectedModeTab == AgentModeTab.VOICE || agentState != AgentState.IDLE
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(top = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Ultra-Clean 1-Row Top Header (NO bells, palette, stats, or avatar clutter)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(glassFill)
-                        .border(1.dp, glassBorder, CircleShape)
-                        .clickable {
-                            if (selectedModeTab == AgentModeTab.VOICE) {
-                                if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
-                                    onOrbTapped()
-                                }
-                                onSelectModeTab(AgentModeTab.CHAT)
-                            } else {
-                                onDismiss()
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = "Back",
-                        tint = colors.primaryText,
-                        modifier = Modifier.size(22.dp)
-                    )
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+
+    BackHandler(enabled = drawerState.isOpen) {
+        drawerScope.launch { drawerState.close() }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = selectedModeTab == AgentModeTab.CHAT,
+        drawerContent = {
+            ChatHistoryDrawerSheet(
+                savedThreads = savedThreads,
+                activeThreadId = activeThreadId,
+                onStartNewChat = {
+                    onClearChat()
+                    drawerScope.launch { drawerState.close() }
+                },
+                onSelectThread = { id ->
+                    onSelectThread(id)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onDeleteThread = onDeleteThread,
+                onClose = {
+                    drawerScope.launch { drawerState.close() }
                 }
+            )
+        }
+    ) {
+        StudioAmbientBackground(
+            accentOverride = activeAccent,
+            isActivePulse = selectedModeTab == AgentModeTab.VOICE || agentState != AgentState.IDLE
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(top = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Ultra-Clean 1-Row Top Header with Slide-Over History Drawer trigger
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(glassFill)
+                                .border(1.dp, glassBorder, CircleShape)
+                                .clickable {
+                                    if (selectedModeTab == AgentModeTab.VOICE) {
+                                        if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
+                                            onOrbTapped()
+                                        }
+                                        onSelectModeTab(AgentModeTab.CHAT)
+                                    } else {
+                                        onDismiss()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = "Back",
+                                tint = colors.primaryText,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        if (selectedModeTab == AgentModeTab.CHAT) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(glassFill)
+                                    .border(1.dp, glassBorder, CircleShape)
+                                    .clickable {
+                                        drawerScope.launch { drawerState.open() }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Menu,
+                                    contentDescription = "Chat history",
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
 
                 if (selectedModeTab == AgentModeTab.CHAT) {
                     Row(
@@ -1069,6 +1137,193 @@ fun AgentCompanionOverlay(
                                     tint = colors.error,
                                     modifier = Modifier.size(21.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun ChatHistoryDrawerSheet(
+    savedThreads: List<com.tunemind.app.data.local.ChatThreadRecord>,
+    activeThreadId: String,
+    onStartNewChat: () -> Unit,
+    onSelectThread: (String) -> Unit,
+    onDeleteThread: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val glassBorder = colors.border.copy(alpha = 0.45f)
+
+    ModalDrawerSheet(
+        drawerContainerColor = colors.recessedBackground,
+        drawerContentColor = colors.primaryText,
+        modifier = Modifier
+            .widthIn(max = 304.dp)
+            .fillMaxHeight()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = primaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Conversations",
+                        color = colors.primaryText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close drawer",
+                        tint = colors.secondaryText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(primaryAccent.copy(alpha = 0.16f))
+                    .border(1.dp, primaryAccent.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
+                    .clickable { onStartNewChat() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = primaryAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "New chat",
+                    color = colors.primaryText,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (savedThreads.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Your TuneMind conversations auto-save here so you can pick up anytime.",
+                        color = colors.textMuted,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            } else {
+                val now = System.currentTimeMillis()
+                val dayMs = 24L * 60L * 60L * 1000L
+                val startOfToday = now - (now % dayMs)
+                val today = savedThreads.filter { it.updatedAtMs >= startOfToday }
+                val yesterday = savedThreads.filter { it.updatedAtMs in (startOfToday - dayMs) until startOfToday }
+                val earlier = savedThreads.filter { it.updatedAtMs < startOfToday - dayMs }
+                val sections = listOf(
+                    "Today" to today,
+                    "Yesterday" to yesterday,
+                    "Earlier" to earlier
+                ).filter { it.second.isNotEmpty() }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    sections.forEach { (sectionLabel, items) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = sectionLabel,
+                                color = colors.textMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.4.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                            items.forEach { thread ->
+                                val isActive = thread.id == activeThreadId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (isActive) primaryAccent.copy(alpha = 0.14f)
+                                            else colors.cardSurface.copy(alpha = 0.45f)
+                                        )
+                                        .border(
+                                            width = if (isActive) 1.dp else 0.75.dp,
+                                            color = if (isActive) primaryAccent.copy(alpha = 0.42f) else glassBorder,
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable { onSelectThread(thread.id) }
+                                        .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = thread.title,
+                                            color = colors.primaryText,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${thread.messages.size} message${if (thread.messages.size == 1) "" else "s"}",
+                                            color = colors.textMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteThread(thread.id) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete conversation",
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -79,6 +79,7 @@ describe('GeminiChatAgentService', () => {
           albumArtUrl: 'https://example.com/art1.jpg',
           previewUrl: null,
           url: 'https://www.deezer.com/track/1',
+          durationMs: 170000,
           country: 'global',
           chartName: 'Global Top Songs · Deezer Charts'
         }
@@ -125,5 +126,110 @@ describe('GeminiChatAgentService', () => {
     expect(res.chart_entries).toHaveLength(1);
     expect(res.chart_entries[0].rank).toBe(1);
     expect(res.chart_entries[0].title).toBe('Apt.');
+    expect(res.chart_entries[0].duration_ms).toBe(170000);
+  });
+
+  it('streams tool progress events and resolves playlist tracks with duration_ms and follow_up_suggestions', async () => {
+    jest.spyOn(musicProfiles, 'searchOpenMusicCatalog').mockResolvedValueOnce({
+      search_type: 'track',
+      tracks: [
+        {
+          trackId: 'tm_track_mms',
+          title: 'Make Me Sing',
+          artist: 'Diamond Platnumz & AKA',
+          album: 'A Boy From Tandale',
+          genre: 'Bongo Flava',
+          popularity: 80,
+          explicit: false,
+          durationMs: 252000,
+          previewUrl: null,
+          audiusStreamUrl: null,
+          ytmVideoId: null,
+          deezerUrl: null,
+          spotifyUri: 'spotify:track:mms',
+          albumArtUrl: 'https://example.com/mms.jpg',
+          artistImageUrl: null,
+          source: 'deezer'
+        }
+      ]
+    });
+
+    jest.spyOn(GeminiAdapter, 'callGeminiMessagesWithTools')
+      .mockResolvedValueOnce({
+        model: 'gemini-flash-lite-latest',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'c1',
+            name: 'update_tunemind_memory_and_playlists',
+            input: {
+              operation: 'create_playlist',
+              playlist_name: 'Afro Fusion Gems',
+              tracks: [
+                { title: 'Last Last', artist: 'Burna Boy' },
+                { title: 'Make Me Sing', artist: 'Diamond Platnumz' }
+              ]
+            }
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        model: 'gemini-flash-lite-latest',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'c2',
+            name: 'submit_chat_response',
+            input: {
+              reply_text: 'Created **Afro Fusion Gems** with your two tracks.',
+              display_mode: 'playlist',
+              playlist_name: 'Afro Fusion Gems',
+              selected_tracks: [
+                { title: 'Last Last', artist: 'Burna Boy' },
+                { title: 'Make Me Sing', artist: 'Diamond Platnumz & AKA' }
+              ],
+              action: 'CREATE_TUNEMIND_PLAYLIST',
+              follow_up_suggestions: ['Add more Bongo Flava', 'Check play history for Last Last']
+            }
+          }
+        ]
+      });
+
+    const events: Array<{ type: string; tool?: string; label: string }> = [];
+    const svc = new GeminiChatAgentService();
+    const res = await svc.runChatTurn(
+      {
+        user_id: 'test-user',
+        message: 'make a playlist for these two songs',
+        chat_history: [
+          {
+            role: 'assistant',
+            text: 'Here are the two songs.',
+            tracks: [
+              { title: 'Last Last', artist: 'Burna Boy', duration_ms: 172000 },
+              { title: 'Make Me Sing', artist: 'Diamond Platnumz', duration_ms: 252000 }
+            ]
+          }
+        ],
+        local_audio_files: [
+          { title: 'Last Last', artist: 'Burna Boy', album: 'Love, Damini', duration_ms: 172000 }
+        ]
+      },
+      (ev) => events.push(ev)
+    );
+
+    expect(res.status).toBe('ok');
+    expect(res.display_mode).toBe('playlist');
+    expect(res.playlist_name).toBe('Afro Fusion Gems');
+    expect(res.playlist_tracks).toHaveLength(2);
+    expect(res.playlist_tracks[0].duration_ms).toBe(172000);
+    expect(res.playlist_tracks[1].duration_ms).toBe(252000);
+    expect(res.agent_tool_call?.action).toBe('CREATE_TUNEMIND_PLAYLIST');
+    expect(res.follow_up_suggestions).toEqual([
+      'Add more Bongo Flava',
+      'Check play history for Last Last'
+    ]);
+    expect(events.some((e) => e.type === 'tool_start' && e.tool === 'update_tunemind_memory_and_playlists')).toBe(true);
+    expect(events.some((e) => e.type === 'tool_done' && e.label.includes('Afro Fusion Gems'))).toBe(true);
   });
 });

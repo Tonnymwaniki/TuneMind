@@ -67,7 +67,8 @@ data class ChatChartEntry(
     val genre: String? = null,
     val trackId: String? = null,
     val url: String? = null,
-    val previewUrl: String? = null
+    val previewUrl: String? = null,
+    val durationMs: Long? = null
 )
 
 data class ChatUniversalPlatformCount(
@@ -111,6 +112,7 @@ data class AgentChatMessage(
     val universalCard: ChatUniversalSongCard? = null,
     val playlistName: String? = null,
     val playlistTracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
+    val followUpSuggestions: List<String> = emptyList(),
     val actionTag: String? = null,
     val isFromVoice: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
@@ -159,6 +161,50 @@ class AgentVoiceManager(
     private val _thinkingStepsFlow = MutableStateFlow<List<AgentReasoningStep>>(emptyList())
     val thinkingStepsFlow: StateFlow<List<AgentReasoningStep>> = _thinkingStepsFlow
 
+    private val _savedChatThreadsFlow = MutableStateFlow(
+        com.tunemind.app.data.local.ChatHistoryStore.loadThreads(context)
+    )
+    val savedChatThreadsFlow: StateFlow<List<com.tunemind.app.data.local.ChatThreadRecord>> = _savedChatThreadsFlow
+
+    private val _activeChatThreadIdFlow = MutableStateFlow(java.util.UUID.randomUUID().toString())
+    val activeChatThreadIdFlow: StateFlow<String> = _activeChatThreadIdFlow
+
+    private fun persistCurrentChatThread() {
+        val msgs = _chatMessagesFlow.value
+        if (msgs.isEmpty()) return
+        _savedChatThreadsFlow.value = com.tunemind.app.data.local.ChatHistoryStore.upsertThread(
+            context = context,
+            threadId = _activeChatThreadIdFlow.value,
+            messages = msgs
+        )
+    }
+
+    fun startNewChat() {
+        persistCurrentChatThread()
+        _activeChatThreadIdFlow.value = java.util.UUID.randomUUID().toString()
+        _chatMessagesFlow.value = emptyList()
+        _thinkingStepsFlow.value = emptyList()
+    }
+
+    fun switchToChatThread(threadId: String) {
+        val target = _savedChatThreadsFlow.value.firstOrNull { it.id == threadId }
+            ?: com.tunemind.app.data.local.ChatHistoryStore.loadThreads(context).firstOrNull { it.id == threadId }
+            ?: return
+        persistCurrentChatThread()
+        _activeChatThreadIdFlow.value = target.id
+        _chatMessagesFlow.value = target.messages
+        _thinkingStepsFlow.value = emptyList()
+    }
+
+    fun deleteChatThread(threadId: String) {
+        _savedChatThreadsFlow.value = com.tunemind.app.data.local.ChatHistoryStore.deleteThread(context, threadId)
+        if (_activeChatThreadIdFlow.value == threadId) {
+            _activeChatThreadIdFlow.value = java.util.UUID.randomUUID().toString()
+            _chatMessagesFlow.value = emptyList()
+            _thinkingStepsFlow.value = emptyList()
+        }
+    }
+
     @Volatile
     private var lastTurnOriginatedFromChatText: Boolean = false
 
@@ -178,6 +224,7 @@ class AgentVoiceManager(
             text = clean,
             isFromVoice = false
         )
+        persistCurrentChatThread()
         sendChatTurnToGeminiBackend(clean)
     }
 
@@ -194,11 +241,11 @@ class AgentVoiceManager(
             flowNote = flowNote,
             isFromVoice = true
         )
+        persistCurrentChatThread()
     }
 
     fun clearChatMessages() {
-        _chatMessagesFlow.value = emptyList()
-        _thinkingStepsFlow.value = emptyList()
+        startNewChat()
     }
 
     @Volatile
@@ -3334,6 +3381,7 @@ class AgentVoiceManager(
                 actionTag = effectiveAction,
                 isFromVoice = !isChatTurn
             )
+            persistCurrentChatThread()
         }
 
         mainHandler.post {
@@ -3710,11 +3758,38 @@ class AgentVoiceManager(
         }
     }
 
+    private fun applyStreamProgressEvent(evType: String, label: String) {
+        val clean = label.trim()
+        if (clean.isBlank()) return
+        val current = _thinkingStepsFlow.value.toMutableList()
+        when (evType) {
+            "tool_done" -> {
+                val activeIdx = current.indexOfLast { !it.isCompleted }
+                if (activeIdx >= 0) {
+                    current[activeIdx] = AgentReasoningStep(clean, isCompleted = true)
+                } else {
+                    current.add(AgentReasoningStep(clean, isCompleted = true))
+                }
+            }
+            else -> {
+                for (i in current.indices) {
+                    if (!current[i].isCompleted) {
+                        current[i] = current[i].copy(isCompleted = true)
+                    }
+                }
+                if (current.none { it.label == clean && !it.isCompleted }) {
+                    current.add(AgentReasoningStep(clean, isCompleted = false))
+                }
+            }
+        }
+        _thinkingStepsFlow.value = current.takeLast(8)
+    }
+
     /**
-     * Dedicated Chat Companion pipeline powered by Gemini 2.5 Flash function calling (`/api/v1/reasoning/chat`).
+     * Dedicated Chat Companion pipeline powered by Gemini function calling (`/api/v1/reasoning/chat-stream`).
      * Never hijacks explicit song queries with local regexes or invents fallback tracks:
-     * sends multi-turn chat history, cached local MediaStore audio files, Vault/Fresh/For You snapshots,
-     * and parses real reasoning trace steps + selective rich cards (tracks, charts, Universal Song Card).
+     * streams real tool-calling progress events + multi-turn history (with prior shown tracks),
+     * local MediaStore audio files, Vault/Fresh/For You snapshots, and selective rich cards.
      */
     private fun sendChatTurnToGeminiBackend(userText: String) {
         val cleaned = userText.trim()
@@ -3723,11 +3798,8 @@ class AgentVoiceManager(
         lastTurnOriginatedFromChatText = false
         setThinkingState()
 
-        val shortPreview = cleaned.take(44).let { if (cleaned.length > 44) "$it…" else it }
         _thinkingStepsFlow.value = listOf(
-            AgentReasoningStep("Understanding \"$shortPreview\"", isCompleted = true),
-            AgentReasoningStep("Gathering local phone audio & TuneMind library…", isCompleted = false),
-            AgentReasoningStep("Reasoning with TuneMind AI tools…", isCompleted = false)
+            AgentReasoningStep("Connecting to TuneMind AI…", isCompleted = false)
         )
 
         scope.launch {
@@ -3742,16 +3814,6 @@ class AgentVoiceManager(
                 val localFiles = if (hasLocalPerm) {
                     com.tunemind.app.provider.LocalFilesAudioProvider.scanCompactAudioLibrary(context)
                 } else emptyList()
-
-                _thinkingStepsFlow.value = listOf(
-                    AgentReasoningStep("Understanding \"$shortPreview\"", isCompleted = true),
-                    AgentReasoningStep(
-                        if (hasLocalPerm) "Indexed ${localFiles.size} local files & ${vaultList.size} Vault tracks"
-                        else "Checked TuneMind library & ${vaultList.size} Vault tracks",
-                        isCompleted = true
-                    ),
-                    AgentReasoningStep("Reasoning with TuneMind AI tools…", isCompleted = false)
-                )
 
                 val authMgr = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(context)
                 val authSession = authMgr.sessionFlow.value
@@ -3776,10 +3838,32 @@ class AgentVoiceManager(
 
                     put("chat_history", org.json.JSONArray().apply {
                         historyWindow.forEach { msg ->
-                            if (msg.text.isNotBlank()) {
+                            val shownTracks = msg.tracks
+                                .ifEmpty { msg.playlistTracks }
+                                .ifEmpty {
+                                    msg.chartEntries.take(6).map { ce ->
+                                        com.tunemind.app.domain.execution.PlaylistTrackInput(
+                                            title = ce.title,
+                                            artist = ce.artist,
+                                            duration_ms = ce.durationMs
+                                        )
+                                    }
+                                }
+                            if (msg.text.isNotBlank() || shownTracks.isNotEmpty()) {
                                 put(JSONObject().apply {
                                     put("role", if (msg.isUser) "user" else "assistant")
                                     put("text", msg.text.take(600))
+                                    if (shownTracks.isNotEmpty()) {
+                                        put("tracks", org.json.JSONArray().apply {
+                                            shownTracks.take(8).forEach { st ->
+                                                put(JSONObject().apply {
+                                                    put("title", st.title)
+                                                    if (st.artist.isNotBlank()) put("artist", st.artist)
+                                                    st.duration_ms?.let { put("duration_ms", it) }
+                                                })
+                                            }
+                                        })
+                                    }
                                 })
                             }
                         }
@@ -3868,18 +3952,82 @@ class AgentVoiceManager(
 
                 val baseUrl = com.tunemind.app.domain.network.BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
                 val mediaType = "application/json; charset=utf-8".toMediaType()
-                val reqBuilder = Request.Builder()
-                    .url("$baseUrl/api/v1/reasoning/chat")
-                    .post(bodyJson.toString().toRequestBody(mediaType))
                 val accessToken = runCatching { authMgr.getAccessToken() }.getOrDefault("")
-                if (accessToken.isNotBlank()) {
-                    reqBuilder.header("Authorization", "Bearer $accessToken")
+                val bodyString = bodyJson.toString()
+
+                fun executeEndpoint(url: String): okhttp3.Response {
+                    val b = Request.Builder()
+                        .url(url)
+                        .post(bodyString.toRequestBody(mediaType))
+                    if (accessToken.isNotBlank()) {
+                        b.header("Authorization", "Bearer $accessToken")
+                    }
+                    return reasoningHttpClient.newCall(b.build()).execute()
                 }
 
-                val resp = reasoningHttpClient.newCall(reqBuilder.build()).execute()
-                val respStr = resp.body?.string()
+                var resp = executeEndpoint("$baseUrl/api/v1/reasoning/chat-stream")
+                if (resp.code == 404) {
+                    resp.close()
+                    resp = executeEndpoint("$baseUrl/api/v1/reasoning/chat")
+                }
+
                 val respCode = resp.code
                 val respOk = resp.isSuccessful
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+
+                if (respOk && contentType.contains("ndjson")) {
+                    var handledResult = false
+                    resp.use { r ->
+                        val reader = r.body?.charStream()?.buffered()
+                        if (reader != null) {
+                            var line: String?
+                            while (reader.readLine().also { line = it } != null) {
+                                val trimmed = line?.trim().orEmpty()
+                                if (trimmed.isBlank()) continue
+                                val ev = runCatching { JSONObject(trimmed) }.getOrNull() ?: continue
+                                when (ev.optString("type")) {
+                                    "status", "tool_start", "tool_done" -> {
+                                        applyStreamProgressEvent(
+                                            ev.optString("type"),
+                                            ev.optString("label", "")
+                                        )
+                                    }
+                                    "result" -> {
+                                        val payloadJson = ev.optJSONObject("payload") ?: continue
+                                        handledResult = true
+                                        handleChatBackendResponseJson(payloadJson)
+                                    }
+                                    "error" -> {
+                                        val errCode = ev.optInt("statusCode", 500)
+                                        if (errCode == 402 || errCode == 429) {
+                                            ev.optJSONObject("entitlement")?.let { entJson ->
+                                                com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
+                                            }
+                                            val errMsg = ev.optString("message", "Start your TuneMind Pro trial to continue AI chat.")
+                                            _thinkingStepsFlow.value = emptyList()
+                                            _agentState.value = AgentState.IDLE
+                                            _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+                                                isUser = false,
+                                                text = errMsg,
+                                                isFromVoice = false
+                                            )
+                                            persistCurrentChatThread()
+                                            if (errCode == 402) {
+                                                mainHandler.post { onProTrialRequired?.invoke(errMsg) }
+                                            }
+                                            return@launch
+                                        }
+                                        throw IllegalStateException(ev.optString("message", "Stream error"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (handledResult) return@launch
+                    throw IllegalStateException("Reasoning stream ended before a result arrived.")
+                }
+
+                val respStr = resp.body?.string()
                 resp.close()
 
                 if (respOk && !respStr.isNullOrBlank()) {
@@ -3901,6 +4049,7 @@ class AgentVoiceManager(
                         text = errMsg,
                         isFromVoice = false
                     )
+                    persistCurrentChatThread()
                     if (respCode == 402) {
                         mainHandler.post { onProTrialRequired?.invoke(errMsg) }
                     }
@@ -3919,6 +4068,7 @@ class AgentVoiceManager(
                     text = "I couldn't reach the TuneMind reasoning server right now (${e.message ?: "network issue"}). Please check your connection or backend server and try again.",
                     isFromVoice = false
                 )
+                persistCurrentChatThread()
             }
         }
     }
@@ -3941,7 +4091,8 @@ class AgentVoiceManager(
                     spotify_uri = obj.optString("spotify_uri", "").takeIf { it.isNotBlank() && it != "null" },
                     track_id = obj.optString("track_id", "").takeIf { it.isNotBlank() && it != "null" },
                     ytm_video_id = obj.optString("ytm_video_id", "").takeIf { it.isNotBlank() && it != "null" },
-                    source_player = if (obj.optBoolean("is_local_file", false)) "local_files" else null
+                    source_player = if (obj.optBoolean("is_local_file", false)) "local_files" else null,
+                    duration_ms = if (obj.has("duration_ms") && !obj.isNull("duration_ms")) obj.optLong("duration_ms") else null
                 )
             )
         }
@@ -3981,7 +4132,8 @@ class AgentVoiceManager(
                             genre = row.optString("genre", "").takeIf { it.isNotBlank() },
                             trackId = row.optString("track_id", "").takeIf { it.isNotBlank() && it != "null" },
                             url = row.optString("url", "").takeIf { it.isNotBlank() && it != "null" },
-                            previewUrl = row.optString("preview_url", "").takeIf { it.isNotBlank() && it != "null" }
+                            previewUrl = row.optString("preview_url", "").takeIf { it.isNotBlank() && it != "null" },
+                            durationMs = if (row.has("duration_ms") && !row.isNull("duration_ms")) row.optLong("duration_ms") else null
                         )
                     )
                 }
@@ -4031,6 +4183,16 @@ class AgentVoiceManager(
             )
         }
 
+        val followUpArr = json.optJSONArray("follow_up_suggestions")
+        val followUps = buildList {
+            if (followUpArr != null) {
+                for (i in 0 until followUpArr.length()) {
+                    val s = followUpArr.optString(i, "").trim()
+                    if (s.isNotBlank() && s != "null") add(s)
+                }
+            }
+        }.take(4)
+
         _thinkingStepsFlow.value = emptyList()
         _agentState.value = AgentState.IDLE
         _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
@@ -4043,12 +4205,15 @@ class AgentVoiceManager(
             universalCard = universalCard,
             playlistName = playlistName,
             playlistTracks = playlistTracks,
+            followUpSuggestions = followUps,
             isFromVoice = false
         )
+        persistCurrentChatThread()
 
         val toolObj = json.optJSONObject("agent_tool_call")
         val action = toolObj?.optString("action", "NONE")?.uppercase().orEmpty()
         if (action.isNotBlank() && action != "NONE") {
+            val isPlaylistOp = action == "CREATE_TUNEMIND_PLAYLIST" || action == "ADD_TO_TUNEMIND_PLAYLIST"
             val payload = com.tunemind.app.domain.execution.AgentToolCallPayload(
                 action = action,
                 track_title = toolObj?.optString("track_title", "")?.takeIf { it.isNotBlank() && it != "null" },
@@ -4056,6 +4221,7 @@ class AgentVoiceManager(
                 playlist_name = playlistName ?: toolObj?.optString("playlist_name", "")?.takeIf { it.isNotBlank() },
                 playlist_tracks = playlistTracks.ifEmpty { tracks },
                 target_player = toolObj?.optString("target_player", "")?.takeIf { it.isNotBlank() && it != "null" },
+                open_playlist_screen = if (isPlaylistOp) false else null,
                 expect_follow_up = false
             )
             mainHandler.post { onToolActionExecuted?.invoke(payload) }

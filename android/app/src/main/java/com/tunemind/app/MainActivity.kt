@@ -1211,6 +1211,8 @@ open class MainActivity : ComponentActivity() {
         val pendingProposedTrack by agentVoiceManager.pendingProposedTrackFlow.collectAsState()
         val chatMessages by agentVoiceManager.chatMessagesFlow.collectAsState()
         val thinkingSteps by agentVoiceManager.thinkingStepsFlow.collectAsState()
+        val savedChatThreads by agentVoiceManager.savedChatThreadsFlow.collectAsState()
+        val activeChatThreadId by agentVoiceManager.activeChatThreadIdFlow.collectAsState()
         val liveTranscript by agentVoiceManager.transcriptionFlow.collectAsState(initial = "Say \"Hi TuneMind\" or tap the orb")
 
         var selectedAgentModeTab by remember {
@@ -2240,6 +2242,8 @@ open class MainActivity : ComponentActivity() {
                         onSelectModeTab = updateAgentModeTab,
                         chatMessages = chatMessages,
                         thinkingSteps = thinkingSteps,
+                        savedThreads = savedChatThreads,
+                        activeThreadId = activeChatThreadId,
                         currentTrackPlayerLabel = homeState.nowPlaying?.sourcePackage?.let { pkg ->
                             when {
                                 pkg.contains("spotify", true) -> "Spotify"
@@ -2260,6 +2264,12 @@ open class MainActivity : ComponentActivity() {
                         },
                         onClearChat = {
                             agentVoiceManager.clearChatMessages()
+                        },
+                        onSelectThread = { threadId ->
+                            agentVoiceManager.switchToChatThread(threadId)
+                        },
+                        onDeleteThread = { threadId ->
+                            agentVoiceManager.deleteChatThread(threadId)
                         },
                         onPlayChatTrack = { trackItem ->
                             val playedLocally = com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context) &&
