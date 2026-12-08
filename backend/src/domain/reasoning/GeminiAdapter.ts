@@ -3,7 +3,12 @@ import { retryWithBackoff } from '../../utils/retryWithBackoff';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export function getGeminiApiKey(): string {
-  const key = (process.env.GEMINI_API_KEY || '').trim();
+  const key = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_AI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    ''
+  ).trim();
   if (!key || key.startsWith('your_')) return '';
   return key;
 }
@@ -23,9 +28,11 @@ export function getCandidateGeminiModels(): string[] {
   return [
     ...(cachedWorkingGeminiModel ? [cachedWorkingGeminiModel] : []),
     ...(envModel ? [envModel] : []),
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.0-flash'
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-3-flash-preview',
+    'gemini-flash-latest'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 }
 

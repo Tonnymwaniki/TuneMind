@@ -3727,7 +3727,7 @@ class AgentVoiceManager(
         _thinkingStepsFlow.value = listOf(
             AgentReasoningStep("Understanding \"$shortPreview\"", isCompleted = true),
             AgentReasoningStep("Gathering local phone audio & TuneMind library…", isCompleted = false),
-            AgentReasoningStep("Reasoning with Gemini 2.5 Flash tools…", isCompleted = false)
+            AgentReasoningStep("Reasoning with TuneMind AI tools…", isCompleted = false)
         )
 
         scope.launch {
@@ -3750,7 +3750,7 @@ class AgentVoiceManager(
                         else "Checked TuneMind library & ${vaultList.size} Vault tracks",
                         isCompleted = true
                     ),
-                    AgentReasoningStep("Reasoning with Gemini 2.5 Flash tools…", isCompleted = false)
+                    AgentReasoningStep("Reasoning with TuneMind AI tools…", isCompleted = false)
                 )
 
                 val authMgr = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(context)
@@ -3907,7 +3907,9 @@ class AgentVoiceManager(
                     return@launch
                 }
 
-                throw IllegalStateException("Backend returned HTTP $respCode")
+                val serverMsg = runCatching { JSONObject(respStr ?: "").optString("message", "") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                throw IllegalStateException(serverMsg ?: "Backend returned HTTP $respCode")
             } catch (e: Exception) {
                 Log.w(TAG, "Chat backend request failed: ${e.message}")
                 _thinkingStepsFlow.value = emptyList()

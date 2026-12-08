@@ -16,6 +16,7 @@ import { TrackCardStore } from '../storage/TrackCardStore';
 import { DopamineVaultEngine } from '../vault/DopamineVaultEngine';
 import { DopamineVaultStore } from '../vault/DopamineVaultStore';
 import { callGeminiMessagesWithTools, isGeminiActive } from './GeminiAdapter';
+import { callOpenAIMessagesWithTools, isOpenAIActive } from './OpenAIAdapter';
 
 export interface LocalAudioFileSnapshot {
   title: string;
@@ -470,13 +471,13 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       };
     }
 
-    if (!isGeminiActive()) {
+    if (!isGeminiActive() && !isOpenAIActive()) {
       return {
         status: 'error',
         model_used: 'unconfigured',
-        reply_text: 'Gemini API key is not configured on the backend yet (`GEMINI_API_KEY`).',
+        reply_text: 'No AI reasoning API key is configured on the backend yet (`GEMINI_API_KEY`).',
         display_mode: 'none',
-        reasoning_steps: ['Checked Gemini configuration (missing API key)'],
+        reasoning_steps: ['Checked AI provider configuration (missing API key)'],
         candidate_tracks: [],
         chart_entries: [],
         playlist_tracks: []
@@ -503,11 +504,25 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     const systemPrompt = this.getSystemPrompt() + PROMPT_INJECTION_BOUNDARY;
 
     let finalDecision: any = null;
-    let modelUsed = 'gemini-2.5-flash';
+    let modelUsed = isGeminiActive() ? 'gemini-3.5-flash' : 'gpt-4o';
     let lastPlainText = '';
 
     for (let step = 0; step < 5; step++) {
-      const response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600);
+      let response: any;
+      if (isGeminiActive()) {
+        try {
+          response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600);
+        } catch (gemErr: any) {
+          if (isOpenAIActive()) {
+            console.warn('[GeminiChatAgent] Gemini turn fallback to OpenAI:', gemErr?.message || gemErr);
+            response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600);
+          } else {
+            throw gemErr;
+          }
+        }
+      } else {
+        response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600);
+      }
       modelUsed = response?.model || modelUsed;
       const contentBlocks = Array.isArray(response?.content) ? response.content : [];
       const textPart = contentBlocks
