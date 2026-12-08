@@ -278,7 +278,7 @@ class AgentVoiceManager(
     private val reasoningHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15000, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .readTimeout(60000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(90000, java.util.concurrent.TimeUnit.MILLISECONDS)
             .writeTimeout(20000, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
     }
@@ -3986,6 +3986,9 @@ class AgentVoiceManager(
                                 if (trimmed.isBlank()) continue
                                 val ev = runCatching { JSONObject(trimmed) }.getOrNull() ?: continue
                                 when (ev.optString("type")) {
+                                    "ping" -> {
+                                        // Keepalive frame from Render streaming endpoint
+                                    }
                                     "status", "tool_start", "tool_done" -> {
                                         applyStreamProgressEvent(
                                             ev.optString("type"),

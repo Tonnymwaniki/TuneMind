@@ -242,12 +242,17 @@ router.post('/chat-stream', requireAuthInProduction, async (req: Request, res: R
     }
   };
 
+  let heartbeat: NodeJS.Timeout | null = null;
   try {
     const payload = { ...(req.body || {}) };
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+    sendLine({ type: 'status', label: 'Connected to TuneMind AI…' });
+    heartbeat = setInterval(() => {
+      sendLine({ type: 'ping' });
+    }, 8_000);
 
     if (detectCrisisRisk(String(payload.message || payload.user_command || ''))) {
       const crisis = buildCrisisAgentChatResponse(payload.user_name || payload.userName);
@@ -327,6 +332,8 @@ router.post('/chat-stream', requireAuthInProduction, async (req: Request, res: R
       message: (error as Error).message
     });
     res.end();
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
   }
 });
 

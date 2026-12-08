@@ -347,7 +347,7 @@ You MUST invoke all three tools in your response:
     });
 
     const apiKey = (process.env.ANTHROPIC_API_KEY || '').trim();
-    const useGemini = isGeminiActive() && (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
+    const useGemini = isGeminiActive();
     if (useGemini || isOpenAIActive() || (apiKey && apiKey !== 'your_key_here')) {
       try {
         let response: Anthropic.Message | null = null;

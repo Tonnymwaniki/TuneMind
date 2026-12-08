@@ -552,8 +552,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       });
 
       let response: any;
-      const forceOpenAI = (process.env.AI_PROVIDER || '').trim().toLowerCase() === 'openai';
-      if (isGeminiActive() && !forceOpenAI) {
+      if (isGeminiActive()) {
         response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600);
       } else {
         response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600);

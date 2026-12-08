@@ -234,9 +234,11 @@ describe('GeminiChatAgentService', () => {
     expect(events.some((e) => e.type === 'tool_done' && e.label.includes('Afro Fusion Gems'))).toBe(true);
   });
 
-  it('never falls back to OpenAI when GEMINI_API_KEY is active, even if OPENAI_API_KEY is set', async () => {
+  it('never falls back to OpenAI when GEMINI_API_KEY is active, even if OPENAI_API_KEY and AI_PROVIDER=openai are set', async () => {
     const origOpenAI = process.env.OPENAI_API_KEY;
+    const origAiProvider = process.env.AI_PROVIDER;
     process.env.OPENAI_API_KEY = 'sk-empty-credits-test';
+    process.env.AI_PROVIDER = 'openai';
     try {
       const openAiSpy = jest.spyOn(OpenAIAdapter, 'callOpenAIMessagesWithTools');
       jest.spyOn(GeminiAdapter, 'callGeminiMessagesWithTools').mockRejectedValueOnce(
@@ -256,6 +258,11 @@ describe('GeminiChatAgentService', () => {
         delete process.env.OPENAI_API_KEY;
       } else {
         process.env.OPENAI_API_KEY = origOpenAI;
+      }
+      if (origAiProvider === undefined) {
+        delete process.env.AI_PROVIDER;
+      } else {
+        process.env.AI_PROVIDER = origAiProvider;
       }
     }
   });

@@ -29,12 +29,9 @@ export function getCandidateGeminiModels(): string[] {
     ...(cachedWorkingGeminiModel ? [cachedWorkingGeminiModel] : []),
     ...(envModel ? [envModel] : []),
     'gemini-flash-lite-latest',
-    'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-2.5-flash',
     'gemini-3-flash-preview',
-    'gemini-3.8-flash',
-    'gemini-4-hydrogen'
+    'gemini-3.5-flash',
+    'gemini-3.8-flash'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 }
 
@@ -240,7 +237,7 @@ export async function callGeminiMessagesWithTools(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(13_500)
+            signal: AbortSignal.timeout(10_000)
           });
           if (!resp.ok) {
             const errText = await resp.text().catch(() => '');

@@ -557,7 +557,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
   }
 
   getLastDiagnostics() {
-    const geminiActive = isGeminiActive() && (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
+    const geminiActive = isGeminiActive();
     const openAiActive = !geminiActive && isOpenAIActive();
     const openAiKey = getOpenAIApiKey();
     const rawAnthropicKey = process.env.ANTHROPIC_API_KEY;
@@ -718,9 +718,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     maxTokens: number = 1400
   ): Promise<any> {
     const guardedSystem = systemPrompt + ClaudeMusicReasoningProvider.PROMPT_INJECTION_GUARD;
-    const preferGemini =
-      isGeminiActive() &&
-      (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
+    const preferGemini = isGeminiActive();
     if (preferGemini) {
       try {
         const res = await callGeminiSingleShot(guardedSystem, userContent, maxTokens);
@@ -793,9 +791,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     maxTokens: number = 1400
   ): Promise<any> {
     const guardedSystem = systemPrompt + ClaudeMusicReasoningProvider.PROMPT_INJECTION_GUARD;
-    const preferGemini =
-      isGeminiActive() &&
-      (process.env.AI_PROVIDER || '').trim().toLowerCase() !== 'openai';
+    const preferGemini = isGeminiActive();
     if (preferGemini) {
       try {
         const res = await callGeminiMessagesWithTools(guardedSystem, messages, tools, maxTokens);
