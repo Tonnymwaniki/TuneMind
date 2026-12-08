@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,16 +20,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -54,6 +66,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,10 +95,33 @@ enum class AgentModeTab {
     VOICE
 }
 
+@Composable
+private fun rememberAdaptiveAgentAccent(
+    agentState: AgentState,
+    hasPendingApproval: Boolean
+): Color {
+    val colors = LocalAdaptiveTheme.current
+    return animateColorAsState(
+        targetValue = when {
+            hasPendingApproval -> colors.success
+            agentState == AgentState.LISTENING -> colors.primaryAccent
+            agentState == AgentState.THINKING -> colors.secondaryAccent
+            agentState == AgentState.SPEAKING -> colors.accentLight
+            agentState == AgentState.ERROR -> colors.error
+            else -> colors.primaryAccent
+        },
+        animationSpec = TuneMindSprings.snappy(),
+        label = "agent_active_accent"
+    ).value
+}
+
 /**
- * Center Screen: Unified Music Intelligence Companion with seamless switching between:
- * - [AgentModeTab.CHAT]: Deep Music Chatbot, Global Song Detective, interactive cards & playlist builder
- * - [AgentModeTab.VOICE]: Living fluid orb voice companion for hands-free in-app & default-player DJ
+ * Center Pager Tab (Page 1): TuneMind Companion Hub.
+ *
+ * Lives cleanly alongside Tabs 0 & 2 with [FloatingGlassDock] always visible at the bottom,
+ * driven dynamically by [LocalAdaptiveTheme] via [StudioAmbientBackground].
+ * Tapping the Living Orb or Voice trigger opens [AgentCompanionOverlay] in Voice mode;
+ * tapping the Chat launch bar or prompt chips opens [AgentCompanionOverlay] in Full-Screen Chat mode.
  */
 @Composable
 fun PulseAgentScreen(
@@ -123,307 +159,187 @@ fun PulseAgentScreen(
     onOpenPlaylists: () -> Unit = {},
     realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
     activeToolStatus: String = "",
-    selectedModeTab: AgentModeTab = AgentModeTab.CHAT,
-    onSelectModeTab: (AgentModeTab) -> Unit = {},
     chatMessages: List<com.tunemind.app.domain.voice.AgentChatMessage> = emptyList(),
-    defaultPlayerName: String = "Your Music App",
-    onSendChatMessage: (String) -> Unit = {},
-    onClearChat: () -> Unit = {},
-    onPlayChatTrack: (com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit = {}
+    onOpenChatCompanion: () -> Unit = {}
 ) {
     val colors = LocalAdaptiveTheme.current
     val haptics = LocalHapticFeedback.current
     val scrollState = rememberScrollState()
     val hasPendingApproval = pendingProposedTrack != null
 
-    val activeAccent by animateColorAsState(
-        targetValue = when {
-            hasPendingApproval -> Color(0xFF10B981)
-            agentState == AgentState.LISTENING -> Color(0xFF00F0FF)
-            agentState == AgentState.THINKING -> Color(0xFF8A2BE2)
-            agentState == AgentState.SPEAKING -> Color(0xFFFFB000)
-            agentState == AgentState.ERROR -> Color(0xFFF59E0B)
-            else -> colors.primaryAccent
-        },
-        animationSpec = TuneMindSprings.snappy(),
-        label = "agent_active_accent"
+    val activeAccent = rememberAdaptiveAgentAccent(
+        agentState = agentState,
+        hasPendingApproval = hasPendingApproval
     )
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.50f)
+
+    val hubStatusText = when {
+        hasPendingApproval && agentState == AgentState.LISTENING -> "Say \"Yes\" to play or tap Skip"
+        hasPendingApproval -> "Track queued for your approval"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> "Listening…"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
+            activeToolStatus.ifBlank { "Searching catalog…" }
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING -> "TuneMind speaking"
+        agentState == AgentState.LISTENING -> "Listening…"
+        agentState == AgentState.THINKING -> "Reasoning on your request…"
+        agentState == AgentState.SPEAKING -> "TuneMind speaking"
+        isMusicPlaying && !currentTrackName.isNullOrBlank() -> "Listening · $currentTrackName"
+        else -> "Music Companion Ready"
+    }
 
     StudioAmbientBackground(
         accentOverride = activeAccent,
-        isActivePulse = isMusicPlaying || agentState != AgentState.IDLE
+        isActivePulse = agentState != AgentState.IDLE || isMusicPlaying
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(top = 12.dp, bottom = if (hasExternalMiniVideoDock) 204.dp else 118.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .navigationBarsPadding()
+                .padding(bottom = if (hasExternalMiniVideoDock) 190.dp else 102.dp)
         ) {
-            // 1. Clean Top Header with Interactive Theme Cycle + Stats & Profile
+            // Consistent App Shell Top Bar matching Vault & Rhythm tabs
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "TuneMind",
-                        color = Color(0xFFFAFAFA),
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onOpenProfile() }
+                        .padding(end = 6.dp)
+                ) {
+                    if (profileAvatarUrl.isNotBlank()) {
+                        SpotifyAvatarCircle(
+                            imageUrl = profileAvatarUrl,
+                            fallbackInitial = profileInitial.ifBlank { "T" },
+                            size = 38.dp,
+                            accentColor = colors.primaryAccent
+                        )
+                    } else {
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(activeAccent)
+                                .background(glassFill)
+                                .border(1.dp, glassBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (profileInitial.isNotBlank()) {
+                                Text(
+                                    text = profileInitial.take(1).uppercase(),
+                                    color = colors.primaryAccent,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = "Profile",
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Column {
+                        Text(
+                            text = "TuneMind",
+                            color = colors.primaryText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp
                         )
                         Text(
                             text = colors.activePalette.name,
-                            color = Color.White.copy(alpha = 0.68f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                            color = colors.textMuted,
+                            fontSize = 11.5.sp
                         )
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IconButton(onClick = onOpenNotifications) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = Icons.Rounded.Notifications,
-                                contentDescription = "Notifications & Share Cards",
-                                tint = Color.White.copy(alpha = 0.88f),
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (hasUnreadNotifications) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(activeAccent)
-                                )
-                            }
-                        }
-                    }
-                    IconButton(onClick = onCycleAtmospherePalette) {
-                        Icon(
-                            imageVector = Icons.Rounded.Palette,
-                            contentDescription = "Cycle Theme Atmosphere",
-                            tint = activeAccent,
-                            modifier = Modifier.size(21.dp)
+                    HubActionCircleButton(
+                        icon = Icons.Rounded.BarChart,
+                        contentDescription = "Listening Stats",
+                        glassFill = glassFill,
+                        glassBorder = glassBorder,
+                        tint = colors.primaryText,
+                        onClick = onOpenStats
+                    )
+                    Box {
+                        HubActionCircleButton(
+                            icon = Icons.Rounded.Notifications,
+                            contentDescription = "Notifications",
+                            glassFill = glassFill,
+                            glassBorder = glassBorder,
+                            tint = colors.primaryText,
+                            onClick = onOpenNotifications
                         )
-                    }
-                    IconButton(onClick = onOpenStats) {
-                        Icon(
-                            imageVector = Icons.Rounded.BarChart,
-                            contentDescription = "Listening Stats",
-                            tint = Color.White.copy(alpha = 0.82f),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    IconButton(onClick = onOpenProfile) {
-                        val cleanInitial = profileInitial.trim().take(1).uppercase()
-                        if (profileAvatarUrl.isNotBlank() || cleanInitial.isNotEmpty()) {
-                            SpotifyAvatarCircle(
-                                imageUrl = profileAvatarUrl,
-                                fallbackInitial = cleanInitial.ifBlank { "T" },
-                                size = 32.dp,
-                                accentColor = activeAccent,
-                                borderWidth = 1.2.dp,
-                                borderColor = activeAccent.copy(alpha = 0.65f)
-                            )
-                        } else {
+                        if (hasUnreadNotifications) {
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.08f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = "Profile",
-                                    tint = Color(0xFFF8FAFC),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                                    .background(colors.primaryAccent)
+                            )
                         }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 1b. Seamless Chat | Voice Companion Tab Switcher
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                AgentModeSwitcherPill(
-                    label = if (chatMessages.isNotEmpty()) "Chat (${chatMessages.size})" else "Chat",
-                    icon = Icons.Rounded.ChatBubbleOutline,
-                    selected = selectedModeTab == AgentModeTab.CHAT,
-                    accentColor = activeAccent,
-                    onClick = { onSelectModeTab(AgentModeTab.CHAT) },
-                    modifier = Modifier.weight(1f)
-                )
-                AgentModeSwitcherPill(
-                    label = when {
-                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING ||
-                            agentState == AgentState.LISTENING -> "Voice · Listening"
-                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING ||
-                            agentState == AgentState.SPEAKING -> "Voice · Speaking"
-                        else -> "Voice"
-                    },
-                    icon = Icons.Rounded.GraphicEq,
-                    selected = selectedModeTab == AgentModeTab.VOICE,
-                    accentColor = activeAccent,
-                    onClick = { onSelectModeTab(AgentModeTab.VOICE) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (selectedModeTab == AgentModeTab.CHAT) {
-                AgentChatTabContent(
-                    messages = chatMessages,
-                    agentState = agentState,
-                    activeAccent = activeAccent,
-                    currentTrackName = currentTrackName,
-                    artistName = artistName,
-                    isMusicPlaying = isMusicPlaying,
-                    defaultPlayerName = defaultPlayerName,
-                    onSendMessage = onSendChatMessage,
-                    onClearChat = onClearChat,
-                    onSwitchToVoice = {
-                        onSelectModeTab(AgentModeTab.VOICE)
-                        onOrbTapped()
-                    },
-                    onPlayTrack = onPlayChatTrack,
-                    onOpenPlaylists = onOpenPlaylists,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-            // 2. Unboxed Suggested Mix Strip (Voice Tab)
-            if (dopamineCapsule != null && dopamineCapsule.tracks.isNotEmpty()) {
-                SuggestedMixCard(
-                    capsule = dopamineCapsule,
-                    accentColor = activeAccent,
-                    onClick = onLaunchDopamineCapsule
-                )
-            }
-
-            // 3. Hero Center Stage: Living Orb + Voice Prompt
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                val orbInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(268.dp)
-                        .tactilePressScale(orbInteraction, pressedScale = 0.96f)
-                        .clickable(
-                            interactionSource = orbInteraction,
-                            indication = null,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onOrbTapped()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    TuneMindLivingOrb(
-                        agentState = agentState,
-                        isMusicPlaying = isMusicPlaying,
-                        hasPendingApproval = hasPendingApproval,
-                        energy = energy,
-                        primaryAccent = activeAccent,
-                        secondaryAccent = colors.secondaryAccent,
-                        isActive = isOrbActive,
-                        modifier = Modifier.size(258.dp)
+                    HubActionCircleButton(
+                        icon = Icons.Rounded.Palette,
+                        contentDescription = "Cycle atmosphere palette",
+                        glassFill = glassFill,
+                        glassBorder = glassBorder,
+                        tint = colors.primaryAccent,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCycleAtmospherePalette()
+                        }
                     )
                 }
+            }
 
-                // 4. Up Next Approval Card
-                AnimatedVisibility(
-                    visible = pendingProposedTrack != null,
-                    enter = fadeIn(tween(240)),
-                    exit = fadeOut(tween(180))
-                ) {
-                    pendingProposedTrack?.let { proposed ->
-                        Column {
-                            ProposedTrackApprovalCard(
-                                proposedTrack = proposed,
-                                isListeningForVoiceApproval = agentState == AgentState.LISTENING,
-                                onApprove = onApproveProposedTrack,
-                                onReject = onRejectProposedTrack
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                    }
-                }
-
-                // 5. Voice Prompt & Live Response
-                val stateLabel = when {
-                    hasPendingApproval && agentState == AgentState.LISTENING -> "Say \"Yes\" or \"Skip\""
-                    hasPendingApproval -> "Waiting for approval"
-                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING -> "Connecting…"
-                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> "Listening…"
-                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
-                        if (activeToolStatus.isNotBlank()) "Thinking · $activeToolStatus" else "Thinking / Calling Tools…"
-                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING -> "Speaking"
-                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.ERROR -> "Tap to retry"
-                    agentState == AgentState.IDLE -> "Ready"
-                    agentState == AgentState.LISTENING -> "Listening…"
-                    agentState == AgentState.THINKING -> "Thinking…"
-                    agentState == AgentState.SPEAKING -> "Speaking"
-                    agentState == AgentState.ERROR -> "Tap to retry"
-                    else -> "Ready"
-                }
-
+            // Center Editorial Hub Stage (Ask Chat centered cleanly using TuneMind SoftGlassCard)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(TuneMindSprings.snappy())
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onOrbTapped()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .heightIn(min = maxHeight)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                // Centered Hero + Premium SoftGlass "Ask Chat" Portal
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    // Subtle live status label
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(activeAccent.copy(alpha = 0.12f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -432,174 +348,732 @@ fun PulseAgentScreen(
                                 .background(activeAccent)
                         )
                         Text(
-                            text = stateLabel,
-                            color = activeAccent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = hubStatusText,
+                            color = colors.secondaryText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    val cleanPromptLine = when {
-                        hasPendingApproval && agentState == AgentState.LISTENING -> "Say \"Yes\" to play or \"Skip\""
-                        hasPendingApproval -> "Waiting for your approval"
-                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING -> "Connecting to TuneMind…"
-                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> "I'm listening…"
-                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
-                            if (activeToolStatus.isNotBlank()) activeToolStatus else "Checking your music…"
-                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING -> "TuneMind is speaking"
-                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.ERROR -> "Tap the orb to try again"
-                        agentState == AgentState.LISTENING -> "I'm listening…"
-                        agentState == AgentState.THINKING -> "Checking your music…"
-                        agentState == AgentState.SPEAKING -> "TuneMind is speaking"
-                        agentState == AgentState.ERROR -> "Tap the orb to try again"
-                        else -> "Tap orb or say \"Hi TuneMind\""
+                    // Editorial Headline
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (isMusicPlaying && !currentTrackName.isNullOrBlank()) {
+                                "Tuned into your vibe."
+                            } else {
+                                "Your music companion."
+                            },
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 36.sp,
+                            letterSpacing = (-0.4).sp,
+                            color = colors.primaryText,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Explore your listening memory, catch half-remembered songs, or speak live.",
+                            color = colors.secondaryText,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 288.dp)
+                        )
                     }
 
-                    Text(
-                        text = cleanPromptLine,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFFAFAFA),
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 23.sp
-                    )
+                    Spacer(modifier = Modifier.height(2.dp))
 
-                    Text(
-                        text = "Ask for a song, shift the mood, or start your mix",
-                        fontSize = 13.sp,
-                        color = Color(0xFFB8B2CC),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Centered SoftGlass "Ask Chat" Card matching TuneMind's tonal glass language
+                    val askChatInteraction = remember { MutableInteractionSource() }
+                    val lastChatPreview = remember(chatMessages) {
+                        chatMessages.lastOrNull()?.text?.trim().orEmpty()
+                    }
+                    SoftGlassCard(
+                        accentTint = colors.primaryAccent,
+                        cornerRadius = 24.dp,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 15.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tactilePressScale(askChatInteraction, pressedScale = 0.98f)
+                            .border(
+                                width = 0.8.dp,
+                                color = colors.border.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(24.dp)
+                            )
+                            .clickable(
+                                interactionSource = askChatInteraction,
+                                indication = null
+                            ) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenChatCompanion()
+                            }
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onOpenAgentGuide() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                                contentDescription = null,
-                                tint = activeAccent.copy(alpha = 0.90f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "App & Voice guide",
-                                color = Color(0xFFD6D1E6),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (tuneMindPlaylistCount > 0) activeAccent.copy(alpha = 0.16f) else Color(0xFF120A24),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onOpenPlaylists() }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primaryAccent.copy(alpha = 0.13f))
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = colors.primaryAccent.copy(alpha = 0.30f),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.QueueMusic,
-                                    contentDescription = "TuneMind Playlists",
-                                    tint = if (tuneMindPlaylistCount > 0) activeAccent else Color(0xFFD6D1E6),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (tuneMindPlaylistCount > 0) "Playlists ($tuneMindPlaylistCount)" else "Playlists",
-                                    color = if (tuneMindPlaylistCount > 0) Color(0xFFF5F3FF) else Color(0xFFD6D1E6),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = colors.primaryAccent,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                        }
 
-                        if (kidsModeEnabled) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = Color(0xFF10B981).copy(alpha = 0.16f)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (chatMessages.isNotEmpty()) "Continue Chat" else "Ask Chat",
+                                        color = colors.primaryText,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = (-0.1).sp
+                                    )
+                                    if (chatMessages.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.primaryAccent.copy(alpha = 0.16f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "${chatMessages.size}",
+                                                color = colors.primaryAccent,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = "Kids Safe",
-                                    color = Color(0xFFE2FCEB),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    text = if (lastChatPreview.isNotBlank()) {
+                                        lastChatPreview
+                                    } else {
+                                        "Lyrics in your head, mixes, or vibe shifts"
+                                    },
+                                    color = colors.secondaryText,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceHighlight)
+                                    .border(0.6.dp, colors.border.copy(alpha = 0.45f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "Open Chat",
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            // 6. Anchored Now-Playing Strip (Open-Canvas Hairline Bar — hidden when Mini Video Dock is shown)
-            if (!hasExternalMiniVideoDock) {
-                NowPlayingCard(
-                    trackTitle = currentTrackName,
-                    artistName = artistName,
-                    spotifyUri = currentTrackSpotifyUri,
-                    isMusicPlaying = isMusicPlaying,
-                    playCount = currentTrackPlayCount,
-                    accentColor = activeAccent,
-                    onClick = onOpenNowPlaying
-                )
-            }
+                // Bottom Editorial Context Strip (Suggested Mix + Now Playing above FloatingGlassDock)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (pendingProposedTrack != null) {
+                        ProposedTrackApprovalCard(
+                            proposedTrack = pendingProposedTrack,
+                            isListeningForVoiceApproval = agentState == AgentState.LISTENING,
+                            onApprove = onApproveProposedTrack,
+                            onReject = onRejectProposedTrack
+                        )
+                    }
+
+                    if (dopamineCapsule != null && dopamineCapsule.tracks.isNotEmpty()) {
+                        SuggestedMixCard(
+                            capsule = dopamineCapsule,
+                            accentColor = colors.primaryAccent,
+                            onClick = onLaunchDopamineCapsule
+                        )
+                    }
+
+                    NowPlayingCard(
+                        trackTitle = currentTrackName,
+                        artistName = artistName,
+                        spotifyUri = currentTrackSpotifyUri,
+                        isMusicPlaying = isMusicPlaying,
+                        playCount = currentTrackPlayCount,
+                        accentColor = colors.primaryAccent,
+                        onClick = onOpenNowPlaying
+                    )
+                }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun AgentModeSwitcherPill(
-    label: String,
+private fun HubActionCircleButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    accentColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    contentDescription: String,
+    glassFill: Color,
+    glassBorder: Color,
+    tint: Color,
+    onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) accentColor.copy(alpha = 0.22f) else Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)) else null,
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(glassFill)
+            .border(1.dp, glassBorder, CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+/**
+ * Full-Screen Modal Overlay: Unified Chat & Voice Companion.
+ *
+ * Covers the bottom dock cleanly when opened from [PulseAgentScreen] or "Ask TuneMind" triggers,
+ * featuring a crisp 1-row header, dynamic [StudioAmbientBackground] &
+ * [LocalAdaptiveTheme], and seamless morphing between [AgentModeTab.CHAT] and [AgentModeTab.VOICE].
+ */
+@Composable
+fun AgentCompanionOverlay(
+    agentState: AgentState,
+    currentTrackName: String?,
+    artistName: String?,
+    isMusicPlaying: Boolean = false,
+    energy: Float,
+    liveTranscript: String,
+    pendingProposedTrack: PendingProposedTrack? = null,
+    onApproveProposedTrack: () -> Unit = {},
+    onOrbTapped: () -> Unit,
+    isOrbActive: Boolean = true,
+    onOpenPlaylists: () -> Unit = {},
+    realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
+    activeToolStatus: String = "",
+    selectedModeTab: AgentModeTab = AgentModeTab.CHAT,
+    onSelectModeTab: (AgentModeTab) -> Unit = {},
+    chatMessages: List<com.tunemind.app.domain.voice.AgentChatMessage> = emptyList(),
+    thinkingSteps: List<com.tunemind.app.domain.voice.AgentReasoningStep> = emptyList(),
+    currentTrackPlayerLabel: String? = null,
+    defaultPlayerName: String = "Your Music App",
+    onSendChatMessage: (String) -> Unit = {},
+    onClearChat: () -> Unit = {},
+    onPlayChatTrack: (com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit = {},
+    onInspectUniversalCard: (com.tunemind.app.domain.voice.ChatUniversalSongCard) -> Unit = {},
+    onDismiss: () -> Unit = {}
+) {
+    val colors = LocalAdaptiveTheme.current
+    val haptics = LocalHapticFeedback.current
+    val hasPendingApproval = pendingProposedTrack != null
+    val activeAccent = rememberAdaptiveAgentAccent(
+        agentState = agentState,
+        hasPendingApproval = hasPendingApproval
+    )
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.50f)
+    val primaryAccent = colors.primaryAccent
+    val secondaryAccent = colors.secondaryAccent
+    val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
+
+    StudioAmbientBackground(
+        accentOverride = activeAccent,
+        isActivePulse = selectedModeTab == AgentModeTab.VOICE || agentState != AgentState.IDLE
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(top = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) accentColor else Color.White.copy(alpha = 0.64f),
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = if (selected) Color(0xFFF8FAFC) else Color.White.copy(alpha = 0.66f),
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            // Ultra-Clean 1-Row Top Header (NO bells, palette, stats, or avatar clutter)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(glassFill)
+                        .border(1.dp, glassBorder, CircleShape)
+                        .clickable {
+                            if (selectedModeTab == AgentModeTab.VOICE) {
+                                if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
+                                    onOrbTapped()
+                                }
+                                onSelectModeTab(AgentModeTab.CHAT)
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "Back",
+                        tint = colors.primaryText,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                if (selectedModeTab == AgentModeTab.CHAT) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "TuneMind",
+                            color = colors.primaryText,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(primaryAccent)
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(activeAccent)
+                        )
+                        Text(
+                            text = "Voice Mode",
+                            color = colors.primaryText,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (selectedModeTab == AgentModeTab.CHAT) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(glassFill)
+                            .border(1.dp, glassBorder, CircleShape)
+                            .clickable { onClearChat() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "New chat",
+                            tint = colors.primaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(glassFill)
+                            .border(1.dp, glassBorder, CircleShape)
+                            .clickable { onSelectModeTab(AgentModeTab.CHAT) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = null,
+                            tint = primaryAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Chat",
+                            color = colors.primaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            if (selectedModeTab == AgentModeTab.CHAT) {
+                AgentChatTabContent(
+                    messages = chatMessages,
+                    thinkingSteps = thinkingSteps,
+                    agentState = agentState,
+                    currentTrackName = currentTrackName,
+                    artistName = artistName,
+                    currentTrackPlayerLabel = currentTrackPlayerLabel,
+                    defaultPlayerName = defaultPlayerName,
+                    onSendMessage = onSendChatMessage,
+                    onSwitchToVoice = {
+                        onSelectModeTab(AgentModeTab.VOICE)
+                        onOrbTapped()
+                    },
+                    onPlayTrack = onPlayChatTrack,
+                    onOpenPlaylists = onOpenPlaylists,
+                    onInspectUniversalCard = onInspectUniversalCard,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                // ── IMMERSIVE LIVE VOICE COMPANION (ADAPTIVE THEME) ──
+                val context = LocalContext.current
+                val stateLabel = when {
+                    hasPendingApproval && agentState == AgentState.LISTENING -> "Say \"Yes\" or \"Skip\""
+                    hasPendingApproval -> "Waiting for approval"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING -> "Connecting…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> "Listening…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
+                        if (activeToolStatus.isNotBlank()) activeToolStatus else "Searching catalog…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING -> "TuneMind speaking"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.ERROR -> "Tap orb to retry"
+                    agentState == AgentState.LISTENING -> "Listening…"
+                    agentState == AgentState.THINKING -> "Searching catalog…"
+                    agentState == AgentState.SPEAKING -> "TuneMind speaking"
+                    agentState == AgentState.ERROR -> "Tap orb to retry"
+                    else -> "Tap orb to talk"
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        val orbInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(236.dp)
+                                .tactilePressScale(orbInteraction, pressedScale = 0.96f)
+                                .clickable(
+                                    interactionSource = orbInteraction,
+                                    indication = null,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onOrbTapped()
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .border(1.dp, primaryAccent.copy(alpha = 0.22f), CircleShape)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(196.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, secondaryAccent.copy(alpha = 0.30f), CircleShape)
+                            )
+                            TuneMindLivingOrb(
+                                agentState = agentState,
+                                isMusicPlaying = isMusicPlaying,
+                                hasPendingApproval = hasPendingApproval,
+                                energy = energy,
+                                primaryAccent = activeAccent,
+                                secondaryAccent = secondaryAccent,
+                                isActive = isOrbActive,
+                                modifier = Modifier.size(176.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(glassFill)
+                                .border(1.dp, glassBorder, CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(activeAccent)
+                            )
+                            Text(
+                                text = stateLabel,
+                                color = colors.accentLight,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        val lastUserSpoken = remember(chatMessages) {
+                            chatMessages.lastOrNull { it.isUser }?.text.orEmpty()
+                        }
+                        if (lastUserSpoken.isNotBlank()) {
+                            Text(
+                                text = "“$lastUserSpoken”",
+                                color = colors.secondaryText,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 310.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+
+                        Text(
+                            text = liveTranscript.ifBlank { "Tap the orb and ask for any song, lyric, or mood." },
+                            color = colors.primaryText,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 25.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 320.dp)
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        val foundCardTrack = pendingProposedTrack?.let {
+                            com.tunemind.app.domain.execution.PlaylistTrackInput(
+                                title = it.title,
+                                artist = it.artist,
+                                spotify_uri = it.spotifyUri,
+                                track_id = it.trackId
+                            )
+                        } ?: chatMessages.lastOrNull { !it.isUser && it.tracks.isNotEmpty() }?.tracks?.firstOrNull()
+
+                        if (foundCardTrack != null) {
+                            val foundMedia = rememberResolvedTrackMedia(
+                                title = foundCardTrack.title,
+                                artist = foundCardTrack.artist,
+                                spotifyUri = foundCardTrack.spotify_uri,
+                                fallbackAlbumArtUrl = foundCardTrack.album_art_url
+                            )
+                            val artUrl = foundCardTrack.album_art_url?.takeIf { it.isNotBlank() }
+                                ?: foundMedia.albumArtUrl
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(glassFill)
+                                    .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                if (!artUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(artUrl)
+                                            .size(120)
+                                            .build(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.elevatedSurface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = null,
+                                            tint = primaryAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (pendingProposedTrack != null) "Ready to Play" else "Found Track",
+                                        color = colors.accentLight,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = listOfNotNull(
+                                            foundCardTrack.title,
+                                            foundCardTrack.artist.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · "),
+                                        color = colors.primaryText,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(primaryAccent)
+                                        .clickable {
+                                            if (pendingProposedTrack != null) {
+                                                onApproveProposedTrack()
+                                            } else {
+                                                onPlayChatTrack(foundCardTrack)
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = if (pendingProposedTrack != null) "Play" else "Open in App",
+                                        color = onPrimaryAccent,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        // Minimalist 3-Button Voice Control Dock
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(glassFill)
+                                    .border(1.dp, glassBorder, CircleShape)
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOrbTapped()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (agentState == AgentState.LISTENING) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                    contentDescription = "Toggle microphone",
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(glassFill)
+                                    .border(1.dp, glassBorder, CircleShape)
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onOrbTapped()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
+                                        Icons.Rounded.Pause
+                                    } else {
+                                        Icons.Rounded.GraphicEq
+                                    },
+                                    contentDescription = "Pause or resume voice companion",
+                                    tint = colors.primaryText,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.error.copy(alpha = 0.14f))
+                                    .border(1.dp, colors.error.copy(alpha = 0.30f), CircleShape)
+                                    .clickable {
+                                        if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
+                                            onOrbTapped()
+                                        }
+                                        onSelectModeTab(AgentModeTab.CHAT)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "End voice and return to chat",
+                                    tint = colors.error,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -610,6 +1084,7 @@ private fun SuggestedMixCard(
     accentColor: Color,
     onClick: () -> Unit
 ) {
+    val colors = LocalAdaptiveTheme.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -639,7 +1114,7 @@ private fun SuggestedMixCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = capsule.tracks.take(3).joinToString(" · ") { it.title },
-                    color = Color(0xFFFAFAFA).copy(alpha = 0.84f),
+                    color = colors.primaryText.copy(alpha = 0.90f),
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -663,7 +1138,7 @@ private fun SuggestedMixCard(
                 )
                 Text(
                     text = "Play",
-                    color = Color(0xFFFAFAFA),
+                    color = colors.primaryText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -673,7 +1148,7 @@ private fun SuggestedMixCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.5.dp)
-                .background(Color.White.copy(alpha = 0.08f))
+                .background(colors.border.copy(alpha = 0.35f))
         )
     }
 }
@@ -809,9 +1284,10 @@ private fun TuneMindLivingOrb(
             Color.Transparent
         )
     }
-    val coreColors = remember(primaryAccent, secondaryAccent) {
+    val recessedBg = LocalAdaptiveTheme.current.recessedBackground
+    val coreColors = remember(primaryAccent, secondaryAccent, recessedBg) {
         val coreTop = lerp(luminousWhite, primaryAccent, 0.42f)
-        val coreDeep = lerp(secondaryAccent, Color(0xFF0A0D18), 0.55f)
+        val coreDeep = lerp(secondaryAccent, recessedBg, 0.55f)
         listOf(
             coreTop.copy(alpha = 0.96f),
             primaryAccent.copy(alpha = 0.88f),
@@ -1100,7 +1576,8 @@ private fun ProposedTrackApprovalCard(
     onApprove: () -> Unit,
     onReject: () -> Unit
 ) {
-    val approvalAccent = Color(0xFF10B981)
+    val colors = LocalAdaptiveTheme.current
+    val approvalAccent = colors.success
 
     SoftGlassCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1122,7 +1599,7 @@ private fun ProposedTrackApprovalCard(
                     text = proposedTrack.title,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFF8FAFC),
+                    color = colors.primaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1132,7 +1609,7 @@ private fun ProposedTrackApprovalCard(
                 Text(
                     text = cleanArtist,
                     fontSize = 13.sp,
-                    color = Color.White.copy(alpha = 0.62f),
+                    color = colors.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1159,7 +1636,7 @@ private fun ProposedTrackApprovalCard(
                 ) {
                     Text(
                         text = "Skip",
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = colors.primaryText.copy(alpha = 0.85f),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -1172,8 +1649,8 @@ private fun ProposedTrackApprovalCard(
                     },
                     interactionSource = playInteraction,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFF8FAFC),
-                        contentColor = Color(0xFF0D0D0D)
+                        containerColor = colors.primaryAccent,
+                        contentColor = adaptiveOnAccentColor(colors.primaryAccent)
                     ),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
@@ -1202,7 +1679,8 @@ private fun NowPlayingCard(
     accentColor: Color,
     onClick: () -> Unit = {}
 ) {
-    val activeAccent = if (isMusicPlaying) Color(0xFF10B981) else accentColor
+    val colors = LocalAdaptiveTheme.current
+    val activeAccent = if (isMusicPlaying) colors.success else accentColor
     val media = if (!trackTitle.isNullOrBlank()) {
         rememberResolvedTrackMedia(
             title = trackTitle,
@@ -1216,7 +1694,7 @@ private fun NowPlayingCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.5.dp)
-                .background(Color.White.copy(alpha = 0.08f))
+                .background(colors.border.copy(alpha = 0.35f))
         )
         Row(
             modifier = Modifier
@@ -1232,7 +1710,7 @@ private fun NowPlayingCard(
                     .size(42.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isMusicPlaying) Color(0xFF10B981).copy(alpha = 0.18f)
+                        if (isMusicPlaying) colors.success.copy(alpha = 0.18f)
                         else accentColor.copy(alpha = 0.14f)
                     ),
                 contentAlignment = Alignment.Center
@@ -1248,7 +1726,7 @@ private fun NowPlayingCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = trackTitle ?: "Nothing playing",
-                    color = Color(0xFFF8FAFC),
+                    color = colors.primaryText,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1263,7 +1741,7 @@ private fun NowPlayingCard(
                 }
                 Text(
                     text = meta,
-                    color = Color.White.copy(alpha = 0.62f),
+                    color = colors.secondaryText,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1273,7 +1751,7 @@ private fun NowPlayingCard(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = "Open Now Playing",
-                tint = Color.White.copy(alpha = 0.45f),
+                tint = colors.textMuted,
                 modifier = Modifier.size(18.dp)
             )
 

@@ -1156,6 +1156,207 @@ router.get('/detect', async (req: Request, res: Response) => {
   }
 });
 
+export interface OpenMusicChartEntry {
+  rank: number;
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  albumArtUrl: string | null;
+  previewUrl: string | null;
+  url: string | null;
+  country: string;
+  chartName: string;
+}
+
+const CHART_COUNTRY_NAMES: Record<string, string> = {
+  global: 'Global',
+  us: 'United States',
+  gb: 'United Kingdom',
+  uk: 'United Kingdom',
+  ke: 'Kenya',
+  ng: 'Nigeria',
+  za: 'South Africa',
+  gh: 'Ghana',
+  tz: 'Tanzania',
+  ug: 'Uganda',
+  ca: 'Canada',
+  de: 'Germany',
+  fr: 'France',
+  br: 'Brazil',
+  jp: 'Japan',
+  kr: 'South Korea'
+};
+
+/**
+ * Fetches live real-world music chart rankings from open chart feeds
+ * (Deezer Global Chart + Apple Music RSS Top Songs by country) with zero static fakes.
+ */
+export async function fetchOpenMusicCharts(params?: {
+  country?: string;
+  genre?: string;
+  limit?: number;
+}): Promise<{ chartName: string; country: string; entries: OpenMusicChartEntry[] }> {
+  const rawCountry = String(params?.country || 'global').trim().toLowerCase();
+  const normalizedCountry = rawCountry === 'uk' ? 'gb' : rawCountry.replace(/[^a-z]/g, '').slice(0, 6) || 'global';
+  const appleCountry = normalizedCountry === 'global' || normalizedCountry === 'world' ? 'us' : normalizedCountry.slice(0, 2);
+  const genreFilter = String(params?.genre || '').trim().toLowerCase();
+  const limit = Math.min(20, Math.max(1, Number(params?.limit || 10)));
+  const fetchLimit = genreFilter ? 25 : limit;
+
+  const entries: OpenMusicChartEntry[] = [];
+  let resolvedChartName =
+    normalizedCountry === 'global' || normalizedCountry === 'world'
+      ? 'Global Top Songs'
+      : `${CHART_COUNTRY_NAMES[normalizedCountry] || appleCountry.toUpperCase()} Top Songs`;
+
+  if (normalizedCountry === 'global' || normalizedCountry === 'world') {
+    try {
+      const resp = await fetch(`https://api.deezer.com/chart/0/tracks?limit=${fetchLimit}`, {
+        signal: AbortSignal.timeout(7000)
+      });
+      if (resp.ok) {
+        const json: any = await resp.json();
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        rows.forEach((item: any, idx: number) => {
+          const title = String(item?.title_short || item?.title || '').trim();
+          const artist = String(item?.artist?.name || '').trim();
+          if (!title || !artist) return;
+          const canon = resolveCanonicalTrackIdentity({ title, artist });
+          entries.push({
+            rank: Number(item?.position || idx + 1),
+            trackId: canon.trackId,
+            title,
+            artist,
+            album: String(item?.album?.title || '').trim(),
+            genre: '',
+            albumArtUrl:
+              typeof item?.album?.cover_big === 'string'
+                ? item.album.cover_big
+                : typeof item?.album?.cover_medium === 'string'
+                ? item.album.cover_medium
+                : null,
+            previewUrl: typeof item?.preview === 'string' ? item.preview : null,
+            url: typeof item?.link === 'string' ? item.link : null,
+            country: 'global',
+            chartName: 'Global Top Songs · Deezer Charts'
+          });
+        });
+        if (entries.length > 0) {
+          resolvedChartName = 'Global Top Songs · Deezer Charts';
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (entries.length === 0) {
+    try {
+      const rssUrl = `https://rss.marketingtools.apple.com/api/v2/${encodeURIComponent(appleCountry)}/music/most-played/${Math.min(25, fetchLimit)}/songs.json`;
+      const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(7000) });
+      if (resp.ok) {
+        const json: any = await resp.json();
+        const rows = Array.isArray(json?.feed?.results) ? json.feed.results : [];
+        const feedTitle = String(json?.feed?.title || resolvedChartName).trim();
+        resolvedChartName = `${feedTitle} · ${CHART_COUNTRY_NAMES[appleCountry] || appleCountry.toUpperCase()}`;
+        rows.forEach((item: any, idx: number) => {
+          const title = String(item?.name || '').trim();
+          const artist = String(item?.artistName || '').trim();
+          if (!title || !artist) return;
+          const genres = Array.isArray(item?.genres)
+            ? item.genres.map((g: any) => String(g?.name || '').trim()).filter((g: string) => g && g.toLowerCase() !== 'music')
+            : [];
+          const canon = resolveCanonicalTrackIdentity({ title, artist });
+          entries.push({
+            rank: idx + 1,
+            trackId: canon.trackId,
+            title,
+            artist,
+            album: '',
+            genre: genres[0] || '',
+            albumArtUrl: typeof item?.artworkUrl100 === 'string' ? item.artworkUrl100.replace('100x100bb', '400x400bb') : null,
+            previewUrl: null,
+            url: typeof item?.url === 'string' ? item.url : null,
+            country: appleCountry,
+            chartName: resolvedChartName
+          });
+        });
+      }
+    } catch {
+      // Try legacy iTunes RSS JSON feed
+    }
+  }
+
+  if (entries.length === 0) {
+    try {
+      const itunesRss = `https://itunes.apple.com/${encodeURIComponent(appleCountry)}/rss/topsongs/limit=${Math.min(25, fetchLimit)}/json`;
+      const resp = await fetch(itunesRss, { signal: AbortSignal.timeout(7000) });
+      if (resp.ok) {
+        const json: any = await resp.json();
+        const rawEntries = Array.isArray(json?.feed?.entry) ? json.feed.entry : [];
+        rawEntries.forEach((item: any, idx: number) => {
+          const title = String(item?.['im:name']?.label || '').trim();
+          const artist = String(item?.['im:artist']?.label || '').trim();
+          if (!title || !artist) return;
+          const imgs = Array.isArray(item?.['im:image']) ? item['im:image'] : [];
+          const art = imgs.length > 0 ? String(imgs[imgs.length - 1]?.label || '').trim() : null;
+          const genre = String(item?.category?.attributes?.label || '').trim();
+          const canon = resolveCanonicalTrackIdentity({ title, artist });
+          entries.push({
+            rank: idx + 1,
+            trackId: canon.trackId,
+            title,
+            artist,
+            album: String(item?.['im:collection']?.['im:name']?.label || '').trim(),
+            genre,
+            albumArtUrl: art || null,
+            previewUrl: null,
+            url: String(item?.id?.label || '').trim() || null,
+            country: appleCountry,
+            chartName: `${CHART_COUNTRY_NAMES[appleCountry] || appleCountry.toUpperCase()} Top Songs`
+          });
+        });
+      }
+    } catch {
+      // Handled by empty return
+    }
+  }
+
+  const filtered = genreFilter
+    ? entries.filter((e) => `${e.genre} ${e.title} ${e.artist}`.toLowerCase().includes(genreFilter))
+    : entries;
+
+  const finalList = (filtered.length > 0 ? filtered : entries).slice(0, limit).map((e, idx) => ({
+    ...e,
+    rank: genreFilter ? idx + 1 : e.rank
+  }));
+
+  return {
+    chartName: genreFilter ? `${resolvedChartName} · ${params?.genre}` : resolvedChartName,
+    country: normalizedCountry,
+    entries: finalList
+  };
+}
+
+/**
+ * GET /api/v1/music/charts?country=global|ke|ng|us|gb&genre=...&limit=10
+ */
+router.get('/charts', async (req: Request, res: Response) => {
+  try {
+    const country = typeof req.query.country === 'string' ? req.query.country : 'global';
+    const genre = typeof req.query.genre === 'string' ? req.query.genre : undefined;
+    const limit = Math.min(20, Math.max(1, parseInt(String(req.query.limit || '10'), 10) || 10));
+    const chart = await fetchOpenMusicCharts({ country, genre, limit });
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.json({ status: 'ok', ...chart });
+  } catch (err: any) {
+    console.error('[MusicProfiles] /charts error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to load charts' });
+  }
+});
+
 /**
  * GET /api/v1/music/resolve-playable?title=...&artist=...
  * Resolves exact playable endpoints for Hybrid Mode:

@@ -21,6 +21,11 @@ import {
   isOpenAIActive
 } from './OpenAIAdapter';
 import {
+  callGeminiMessagesWithTools,
+  callGeminiSingleShot,
+  isGeminiActive
+} from './GeminiAdapter';
+import {
   coerceNonNegativePlayCount,
   normalizeSpotifyUri,
   resolveCanonicalTrackIdentity
@@ -710,6 +715,23 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     maxTokens: number = 1400
   ): Promise<any> {
     const guardedSystem = systemPrompt + ClaudeMusicReasoningProvider.PROMPT_INJECTION_GUARD;
+    const preferGemini =
+      isGeminiActive() &&
+      (!isOpenAIActive() || (process.env.AI_PROVIDER || '').trim().toLowerCase() === 'gemini');
+    if (preferGemini) {
+      try {
+        const res = await callGeminiSingleShot(guardedSystem, userContent, maxTokens);
+        this.activeModelUsed = res.model || 'gemini-2.5-flash';
+        ClaudeMusicReasoningProvider.lastActiveModelUsed = this.activeModelUsed;
+        this.lastErrorDetails = null;
+        ClaudeMusicReasoningProvider.lastStaticErrorDetails = null;
+        return res;
+      } catch (err: any) {
+        this.lastErrorDetails = { status: err?.status, message: String(err?.message || err) };
+        ClaudeMusicReasoningProvider.lastStaticErrorDetails = { ...this.lastErrorDetails, provider: 'gemini' };
+        throw err;
+      }
+    }
     if (isOpenAIActive()) {
       try {
         const res = await callOpenAISingleShot(guardedSystem, userContent, maxTokens);
@@ -768,6 +790,23 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     maxTokens: number = 1400
   ): Promise<any> {
     const guardedSystem = systemPrompt + ClaudeMusicReasoningProvider.PROMPT_INJECTION_GUARD;
+    const preferGemini =
+      isGeminiActive() &&
+      (!isOpenAIActive() || (process.env.AI_PROVIDER || '').trim().toLowerCase() === 'gemini');
+    if (preferGemini) {
+      try {
+        const res = await callGeminiMessagesWithTools(guardedSystem, messages, tools, maxTokens);
+        this.activeModelUsed = res.model || 'gemini-2.5-flash';
+        ClaudeMusicReasoningProvider.lastActiveModelUsed = this.activeModelUsed;
+        this.lastErrorDetails = null;
+        ClaudeMusicReasoningProvider.lastStaticErrorDetails = null;
+        return res;
+      } catch (err: any) {
+        this.lastErrorDetails = { status: err?.status, message: String(err?.message || err) };
+        ClaudeMusicReasoningProvider.lastStaticErrorDetails = { ...this.lastErrorDetails, provider: 'gemini' };
+        throw err;
+      }
+    }
     if (isOpenAIActive()) {
       try {
         const res = await callOpenAIMessagesWithTools(guardedSystem, messages, tools, maxTokens);
@@ -848,6 +887,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
   }
 
   public async isAvailable(): Promise<boolean> {
+    if (isGeminiActive()) return true;
     if (isOpenAIActive()) return true;
     const rawKey = process.env.ANTHROPIC_API_KEY;
     return Boolean(this.cleanKey(rawKey) && !this.hasInvalidKey);

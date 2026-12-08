@@ -23,12 +23,9 @@ export function getCandidateGeminiModels(): string[] {
   return [
     ...(cachedWorkingGeminiModel ? [cachedWorkingGeminiModel] : []),
     ...(envModel ? [envModel] : []),
-    'gemini-3.5-flash-lite',
-    'gemini-flash-lite-latest',
-    'gemini-3-flash-preview',
-    'gemini-flash-latest',
-    'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite-preview'
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 }
 
@@ -209,7 +206,7 @@ export async function callGeminiMessagesWithTools(
         contents,
         generationConfig: {
           maxOutputTokens: maxTokens,
-          temperature: 0.4,
+          temperature: 0.3,
           ...(options?.jsonMode ? { responseMimeType: 'application/json' } : {})
         }
       };
@@ -234,7 +231,7 @@ export async function callGeminiMessagesWithTools(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(12_000)
+            signal: AbortSignal.timeout(18_000)
           });
           if (!resp.ok) {
             const errText = await resp.text().catch(() => '');

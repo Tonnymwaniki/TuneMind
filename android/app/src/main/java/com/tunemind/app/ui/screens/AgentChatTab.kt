@@ -1,6 +1,15 @@
 package com.tunemind.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,22 +37,26 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,54 +68,85 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.tunemind.app.domain.execution.PlaylistTrackInput
 import com.tunemind.app.domain.voice.AgentChatMessage
+import com.tunemind.app.domain.voice.AgentReasoningStep
 import com.tunemind.app.domain.voice.AgentState
+import com.tunemind.app.domain.voice.ChatChartEntry
+import com.tunemind.app.domain.voice.ChatUniversalSongCard
+import com.tunemind.app.provider.LocalFilesAudioProvider
 import com.tunemind.app.provider.MusicPlayerAutoLauncher
 import com.tunemind.app.provider.MusicProviderRegistry
-import com.tunemind.app.ui.components.LayeredSongArtistBadge
+import com.tunemind.app.provider.TuneMindInAppPlayer
 import com.tunemind.app.ui.components.MusicPlayerChooserSheet
 import com.tunemind.app.ui.components.MusicPlayerUiHelper
+import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.SpotifyAttributionBadge
 import com.tunemind.app.ui.components.rememberResolvedTrackMedia
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
+
+internal fun adaptiveOnAccentColor(accent: Color): Color {
+    val luminance = 0.299f * accent.red + 0.587f * accent.green + 0.114f * accent.blue
+    return if (luminance > 0.58f) Color(0xFF0A0E17) else Color(0xFFFDFEFF)
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgentChatTabContent(
     messages: List<AgentChatMessage>,
+    thinkingSteps: List<AgentReasoningStep>,
     agentState: AgentState,
-    activeAccent: Color,
     currentTrackName: String?,
     artistName: String?,
-    isMusicPlaying: Boolean,
+    currentTrackPlayerLabel: String?,
     defaultPlayerName: String,
     onSendMessage: (String) -> Unit,
-    onClearChat: () -> Unit,
     onSwitchToVoice: () -> Unit,
     onPlayTrack: (PlaylistTrackInput) -> Unit,
     onOpenPlaylists: () -> Unit,
+    onInspectUniversalCard: (ChatUniversalSongCard) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val theme = LocalAdaptiveTheme.current
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val secondaryAccent = colors.secondaryAccent
+    val accentLight = colors.accentLight
+    val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.50f)
+    val textPrimary = colors.primaryText
+    val textSecondary = colors.secondaryText
+    val outlineMuted = colors.textMuted
+
     val listState = rememberLazyListState()
     var composerText by remember { mutableStateOf("") }
     var chooserTrack by remember { mutableStateOf<PlaylistTrackInput?>(null) }
 
     val registry = remember(context) { MusicProviderRegistry.getInstance(context) }
     val installedProviders = remember(context) { registry.getInstalledProviders() }
-
     val isThinking = agentState == AgentState.THINKING
 
-    LaunchedEffect(messages.size, isThinking) {
+    LaunchedEffect(messages.size, isThinking, thinkingSteps.size) {
         val total = messages.size + (if (isThinking) 1 else 0)
         if (total > 0) {
             listState.animateScrollToItem((total - 1).coerceAtLeast(0))
@@ -119,199 +164,215 @@ fun AgentChatTabContent(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .imePadding()
     ) {
-        // Optional Live Now-Playing Context Banner so user can ask about current song in 1 tap
-        if (!currentTrackName.isNullOrBlank()) {
-            val cleanArtist = artistName?.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
-            Row(
+        if (messages.isEmpty() && !isThinking) {
+            // ── SCREEN 1: AI COMPANION LANDING (EMPTY STATE) ──
+            Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White.copy(alpha = 0.05f))
-                    .border(1.dp, activeAccent.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Luminous Audio Crest
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(glassFill)
+                        .border(1.dp, glassBorder, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isMusicPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = if (isMusicPlaying) Color(0xFF10B981) else activeAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = if (cleanArtist != null) "$currentTrackName · $cleanArtist" else currentTrackName,
-                        color = Color(0xFFF8FAFC),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = activeAccent.copy(alpha = 0.16f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = !isThinking) {
-                                val about = if (cleanArtist != null) "$currentTrackName by $cleanArtist" else currentTrackName
-                                onSendMessage("Break down \"$about\" for me and suggest 3 similar fresh tracks.")
-                            }
-                    ) {
-                        Text(
-                            text = "Ask about this",
-                            color = activeAccent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    Canvas(modifier = Modifier.size(28.dp)) {
+                        val barW = 2.5.dp.toPx()
+                        val radius = CornerRadius(barW / 2f, barW / 2f)
+                        val heights = listOf(0.24f, 0.56f, 0.78f, 0.48f, 0.18f)
+                        val barColors = listOf(
+                            primaryAccent,
+                            secondaryAccent,
+                            primaryAccent,
+                            accentLight,
+                            primaryAccent
                         )
-                    }
-                    if (messages.isNotEmpty()) {
-                        IconButton(
-                            onClick = onClearChat,
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Clear Chat",
-                                tint = Color.White.copy(alpha = 0.50f),
-                                modifier = Modifier.size(16.dp)
+                        val step = size.width / 5f
+                        heights.forEachIndexed { idx, frac ->
+                            val bh = size.height * frac
+                            val x = idx * step + (step - barW) / 2f
+                            val y = (size.height - bh) / 2f
+                            drawRoundRect(
+                                color = barColors[idx],
+                                topLeft = Offset(x, y),
+                                size = Size(barW, bh),
+                                cornerRadius = radius
                             )
                         }
                     }
                 }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-        } else if (messages.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Text(
-                    text = "Clear chat",
-                    color = Color.White.copy(alpha = 0.48f),
-                    fontSize = 11.5.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onClearChat() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
 
-        // Scrollable Message History OR Empty Music Companion Hero
-        if (messages.isEmpty() && !isThinking) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Text(
+                    text = "What are you hearing in your head?",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 34.sp,
+                    letterSpacing = (-0.4).sp,
+                    color = textPrimary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 310.dp)
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "Ask from a few lyrics, explore your listening memory, cure playlist fatigue, or talk live.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 300.dp)
+                )
+
+                // Live Subtle Now-Playing Awareness Pill
+                if (!currentTrackName.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    val npMedia = rememberResolvedTrackMedia(
+                        title = currentTrackName,
+                        artist = artistName
+                    )
+                    val cleanArtist = artistName?.takeIf {
+                        it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true)
+                    }
+                    val sourcePrefix = currentTrackPlayerLabel?.takeIf { it.isNotBlank() }?.let {
+                        "Listening on $it: "
+                    } ?: "Listening: "
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(glassFill)
+                            .border(1.dp, glassBorder, CircleShape)
+                            .clickable(enabled = !isThinking) {
+                                val about = if (cleanArtist != null) "$currentTrackName by $cleanArtist" else currentTrackName
+                                onSendMessage("Tell me about \"$about\" and suggest 3 fresh tracks with a similar groove.")
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        if (!npMedia.albumArtUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(npMedia.albumArtUrl)
+                                    .size(72)
+                                    .build(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = primaryAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = "$sourcePrefix$currentTrackName · Tap to ask about this",
+                            color = textPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(26.dp))
+
+                // 4 Frosted Starter Prompt Cards (Adaptive Glass Styling)
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(activeAccent.copy(alpha = 0.16f))
-                            .border(1.dp, activeAccent.copy(alpha = 0.42f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = activeAccent,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    Text(
-                        text = "Music Companion & Song Detective",
-                        color = Color(0xFFF8FAFC),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Text(
-                        text = "Find any song from a few words or lyrics, explore your Dopamine Vault fatigue, or craft BPM playlists.",
-                        color = Color.White.copy(alpha = 0.66f),
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val starterPrompts = listOf(
-                            "Find song from words..." to {
+                    val starterItems: List<Triple<ImageVector, Color, Pair<String, () -> Unit>>> = listOf(
+                        Triple(
+                            Icons.Rounded.MusicNote,
+                            primaryAccent,
+                            "Find a song from a few remembered words…" to {
                                 composerText = "Find the song that goes: "
-                            },
-                            "Why am I bored of my rotation?" to {
-                                onSendMessage("Why am I feeling bored of my current rotation, and what fresh tracks should I play instead?")
-                            },
-                            "Build 30-min focus BPM arc" to {
-                                onSendMessage("Build a 5-song late-night focus playlist ramp and list the tracks.")
-                            },
-                            "What did I play recently?" to {
-                                onSendMessage("What songs have I been listening to most recently across my apps?")
-                            },
-                            "Check Resting Vault recovery" to {
-                                onSendMessage("Which songs are in my Resting Vault right now and are any ready to come back fresh?")
-                            },
-                            "Calm low-fatigue queue" to {
-                                onSendMessage("My ears are tired — suggest 3 gentle, low-fatigue songs with great groove.")
+                            }
+                        ),
+                        Triple(
+                            Icons.Rounded.Psychology,
+                            secondaryAccent,
+                            "Why am I getting bored of my rotation?" to {
+                                onSendMessage("Why am I getting bored of my rotation, and what fresh tracks should I switch to?")
+                            }
+                        ),
+                        Triple(
+                            Icons.Rounded.Bedtime,
+                            primaryAccent,
+                            "Build a late-night focus arc from fresh songs" to {
+                                onSendMessage("Build a 5-song late-night focus arc from fresh songs I haven't burned out.")
+                            }
+                        ),
+                        Triple(
+                            Icons.Rounded.History,
+                            accentLight,
+                            "What did I repeat past midnight last week?" to {
+                                onSendMessage("What songs have I repeated most lately across my listening history?")
                             }
                         )
-                        starterPrompts.forEach { (label, onTap) ->
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.White.copy(alpha = 0.06f),
-                                border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.28f)),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onTap() }
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = Color(0xFFE2E8F0),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
+                    )
+                    starterItems.forEach { (icon, tint, labelAndAction) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(glassFill)
+                                .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+                                .clickable { labelAndAction.second() }
+                                .padding(horizontal = 16.dp, vertical = 13.dp)
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = labelAndAction.first,
+                                color = textPrimary,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
-
-                    Text(
-                        text = "Phone Audio plays inside TuneMind · Other apps open cleanly in $defaultPlayerName",
-                        color = Color.White.copy(alpha = 0.44f),
-                        fontSize = 11.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
                 }
+
+                Spacer(modifier = Modifier.height(14.dp))
             }
         } else {
+            // ── SCREEN 2: ACTIVE MUSIC CHAT WITH LIVE RETRIEVAL & COMPACT SONG CARDS ──
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
                     if (msg.isUser) {
@@ -319,35 +380,47 @@ fun AgentChatTabContent(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(
-                                    topStart = 18.dp,
-                                    topEnd = 18.dp,
-                                    bottomStart = 18.dp,
-                                    bottomEnd = 4.dp
-                                ),
-                                color = activeAccent.copy(alpha = 0.20f),
-                                border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.40f)),
-                                modifier = Modifier.widthIn(max = 290.dp)
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 310.dp)
+                                    .clip(
+                                        RoundedCornerShape(
+                                            topStart = 22.dp,
+                                            topEnd = 22.dp,
+                                            bottomStart = 22.dp,
+                                            bottomEnd = 6.dp
+                                        )
+                                    )
+                                    .background(primaryAccent.copy(alpha = 0.14f))
+                                    .border(
+                                        1.dp,
+                                        primaryAccent.copy(alpha = 0.30f),
+                                        RoundedCornerShape(
+                                            topStart = 22.dp,
+                                            topEnd = 22.dp,
+                                            bottomStart = 22.dp,
+                                            bottomEnd = 6.dp
+                                        )
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (msg.isFromVoice) {
                                         Icon(
                                             imageVector = Icons.Rounded.Mic,
-                                            contentDescription = "Voice",
-                                            tint = activeAccent,
-                                            modifier = Modifier.size(13.dp)
+                                            contentDescription = "Spoken",
+                                            tint = primaryAccent,
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
                                     Text(
                                         text = msg.text,
-                                        color = Color(0xFFF8FAFC),
-                                        fontSize = 14.sp,
-                                        lineHeight = 19.sp
+                                        color = textPrimary,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 20.sp
                                     )
                                 }
                             }
@@ -355,212 +428,269 @@ fun AgentChatTabContent(
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(
-                                    topStart = 18.dp,
-                                    topEnd = 18.dp,
-                                    bottomStart = 4.dp,
-                                    bottomEnd = 18.dp
-                                ),
-                                color = theme.cardSurface.copy(alpha = 0.88f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                                modifier = Modifier.widthIn(max = 336.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (!msg.flowNote.isNullOrBlank()) {
-                                        Text(
-                                            text = msg.flowNote,
-                                            color = activeAccent,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (msg.text.isNotBlank()) {
-                                        Text(
-                                            text = msg.text,
-                                            color = Color(0xFFF1F5F9),
-                                            fontSize = 14.sp,
-                                            lineHeight = 20.sp
-                                        )
-                                    }
-                                }
+                            // Collapsible completed reasoning trace
+                            if (msg.reasoningSteps.isNotEmpty()) {
+                                CompletedReasoningTracePill(steps = msg.reasoningSteps)
                             }
 
-                            // Interactive Playable Universal Track Cards returned by Song Detective / Discovery
+                            // Clean editorial assistant message
+                            if (msg.text.isNotBlank()) {
+                                Text(
+                                    text = msg.text,
+                                    color = textPrimary,
+                                    fontSize = 15.sp,
+                                    lineHeight = 23.sp
+                                )
+                            }
+
+                            // Inline Universal Song Card (rendered selectively when inspecting a track's memory/life)
+                            msg.universalCard?.let { uCard ->
+                                ChatUniversalSongCardView(
+                                    card = uCard,
+                                    onPlay = {
+                                        onPlayTrack(
+                                            PlaylistTrackInput(
+                                                title = uCard.title,
+                                                artist = uCard.artist,
+                                                album = uCard.album,
+                                                album_art_url = uCard.albumArtUrl,
+                                                track_id = uCard.recordingId,
+                                                source_player = if (uCard.isInLocalFiles) "local_files" else null
+                                            )
+                                        )
+                                    },
+                                    onInspect = { onInspectUniversalCard(uCard) }
+                                )
+                            }
+
+                            // Ranked Top Charts Card (rendered selectively for chart queries)
+                            if (msg.chartEntries.isNotEmpty()) {
+                                ChatChartListCard(
+                                    chartTitle = msg.chartTitle ?: "Top Charts",
+                                    entries = msg.chartEntries,
+                                    onPlayEntry = { entry ->
+                                        onPlayTrack(
+                                            PlaylistTrackInput(
+                                                title = entry.title,
+                                                artist = entry.artist,
+                                                album = entry.album,
+                                                album_art_url = entry.albumArtUrl,
+                                                genre = entry.genre,
+                                                track_id = entry.trackId
+                                            )
+                                        )
+                                    },
+                                    onChoosePlayer = { entry ->
+                                        chooserTrack = PlaylistTrackInput(
+                                            title = entry.title,
+                                            artist = entry.artist,
+                                            album = entry.album,
+                                            album_art_url = entry.albumArtUrl,
+                                            genre = entry.genre,
+                                            track_id = entry.trackId
+                                        )
+                                    }
+                                )
+                            }
+
+                            // Compact Interactive Song Cards (Stitch Screen 2)
                             if (msg.tracks.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     msg.tracks.forEach { track ->
-                                        ChatTrackCardRow(
+                                        StitchCompactSongCard(
                                             track = track,
-                                            accentColor = activeAccent,
                                             defaultPlayerName = defaultPlayerName,
                                             onPlay = { onPlayTrack(track) },
                                             onChoosePlayer = { chooserTrack = track },
-                                            onAskDeeper = {
+                                            onCardTap = {
                                                 val by = if (track.artist.isNotBlank()) " by ${track.artist}" else ""
-                                                onSendMessage("Tell me more about \"${track.title}\"$by — sonic mood, similar tracks, and why it fits.")
+                                                onSendMessage("Tell me why \"${track.title}\"$by fits and show 2 more like it.")
                                             }
                                         )
                                     }
                                 }
                             }
 
-                            // Interactive Draft Playlist Card if created/proposed
+                            // Draft Playlist Card when AI creates/proposes a mix
                             if (msg.playlistTracks.isNotEmpty()) {
-                                ChatPlaylistDraftCard(
+                                StitchPlaylistDraftCard(
                                     playlistName = msg.playlistName?.takeIf { it.isNotBlank() } ?: "TuneMind Mix",
                                     tracks = msg.playlistTracks,
-                                    accentColor = activeAccent,
                                     onPlayFirst = { onPlayTrack(msg.playlistTracks.first()) },
                                     onOpenPlaylists = onOpenPlaylists
                                 )
                             }
-                        }
-                    }
-                }
 
-                if (isThinking) {
-                    item(key = "thinking_row") {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = theme.cardSurface.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.25f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = activeAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Searching global catalog, lyrics & your Vault…",
-                                    color = Color(0xFFD6D1E6),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            // Quick Refinement Pills
+                            if (msg.tracks.isNotEmpty() || msg.playlistTracks.isNotEmpty()) {
+                                val leadTitle = msg.tracks.firstOrNull()?.title
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val refinements = listOfNotNull(
+                                        leadTitle?.let { "More like #$it" to "Find 3 fresh tracks with a similar groove to \"$it\"." },
+                                        "Save as Playlist" to "Save these tracks into a new TuneMind playlist for me.",
+                                        "Make it slower" to "Give me 3 slower, warmer nocturnal alternatives instead."
+                                    )
+                                    refinements.forEach { (chipText, queryText) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(glassFill)
+                                                .border(1.dp, glassBorder, CircleShape)
+                                                .clickable(enabled = !isThinking) { onSendMessage(queryText) }
+                                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                text = chipText,
+                                                color = textPrimary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // Quick horizontal chips right above the composer when a conversation is active
-        if (messages.isNotEmpty() && !isThinking) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(
-                    "Find a song from words" to { composerText = "Find the song that goes: " },
-                    "Swap for darker vibe" to { onSendMessage("Give me 3 darker or deeper alternatives instead.") },
-                    "Save as playlist" to { onSendMessage("Save those picks into a new TuneMind playlist for me.") }
-                ).forEach { (chipLabel, action) ->
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.White.copy(alpha = 0.06f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { action() }
-                    ) {
-                        Text(
-                            text = chipLabel,
-                            color = Color(0xFFD6D1E6),
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                // Live Reasoning & Retrieval Stepper Card (Active while AI searches & thinks)
+                if (isThinking) {
+                    item(key = "live_retrieval_card") {
+                        LiveRetrievalStepperCard(
+                            steps = if (thinkingSteps.isNotEmpty()) thinkingSteps else listOf(
+                                AgentReasoningStep("Understanding request & musical cues", isCompleted = true),
+                                AgentReasoningStep("Checking Dopamine Vault & listening memory", isCompleted = true),
+                                AgentReasoningStep("Searching global music & lyrics catalog…", isCompleted = false)
+                            )
                         )
                     }
                 }
             }
         }
 
-        // Keyboard-aware Music Composer Bar
-        Row(
+        // Bottom Anchored Floating Glass Composer Pill (`28.dp` radius)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 20.dp)
+                .padding(top = 6.dp, bottom = 14.dp)
         ) {
-            OutlinedTextField(
-                value = composerText,
-                onValueChange = { composerText = it },
-                placeholder = {
-                    Text(
-                        text = "Lyrics, blurry song clue, vibe, or ask…",
-                        color = Color.White.copy(alpha = 0.42f),
-                        fontSize = 13.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                maxLines = 4,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { sendCurrentDraft() }),
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(22.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color(0xFFF8FAFC),
-                    unfocusedTextColor = Color(0xFFF8FAFC),
-                    focusedBorderColor = activeAccent.copy(alpha = 0.72f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
-                    focusedContainerColor = Color.White.copy(alpha = 0.05f),
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
-                    cursorColor = activeAccent
-                )
-            )
-
-            Surface(
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+            val hasText = composerText.isNotBlank()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .clickable { onSwitchToVoice() }
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(glassFill)
+                    .border(1.dp, glassBorder, RoundedCornerShape(28.dp))
+                    .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            composerText = if (composerText.isBlank()) "Find the song that goes: " else composerText
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = "Switch to Voice Mode",
-                        tint = activeAccent,
-                        modifier = Modifier.size(21.dp)
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Song Detective prompt",
+                        tint = primaryAccent,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-            }
 
-            val canSend = composerText.isNotBlank() && !isThinking
-            Surface(
-                shape = CircleShape,
-                color = if (canSend) activeAccent else Color.White.copy(alpha = 0.10f),
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = canSend) { sendCurrentDraft() }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send",
-                        tint = if (canSend) Color(0xFF061018) else Color.White.copy(alpha = 0.36f),
-                        modifier = Modifier.size(20.dp)
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (composerText.isEmpty()) {
+                        Text(
+                            text = if (messages.isEmpty()) "Describe a song, drop lyrics, or ask TuneMind…"
+                            else "Ask a follow-up or refine the vibe…",
+                            color = outlineMuted,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = composerText,
+                        onValueChange = { composerText = it },
+                        textStyle = TextStyle(
+                            color = textPrimary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp
+                        ),
+                        cursorBrush = SolidColor(primaryAccent),
+                        maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendCurrentDraft() }),
+                        modifier = Modifier.fillMaxWidth()
                     )
+                }
+
+                if (hasText) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable { onSwitchToVoice() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Switch to Voice Mode",
+                            tint = textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (!isThinking) primaryAccent else primaryAccent.copy(alpha = 0.4f))
+                            .clickable(enabled = !isThinking) { sendCurrentDraft() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = "Send",
+                            tint = onPrimaryAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = CircleShape,
+                                ambientColor = primaryAccent,
+                                spotColor = primaryAccent
+                            )
+                            .clip(CircleShape)
+                            .background(primaryAccent)
+                            .clickable { onSwitchToVoice() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "Start Voice Mode",
+                            tint = onPrimaryAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -576,8 +706,8 @@ fun AgentChatTabContent(
                     registry.setPreferredProviderId(providerId)
                 }
                 val provider = registry.getProvider(providerId)
-                if (providerId == com.tunemind.app.provider.LocalFilesAudioProvider.PROVIDER_ID) {
-                    if (!com.tunemind.app.provider.TuneMindInAppPlayer.playLocalMatch(context, target.title, target.artist)) {
+                if (providerId == LocalFilesAudioProvider.PROVIDER_ID) {
+                    if (!TuneMindInAppPlayer.playLocalMatch(context, target.title, target.artist)) {
                         onPlayTrack(target)
                     }
                 } else {
@@ -598,144 +728,174 @@ fun AgentChatTabContent(
 }
 
 @Composable
-private fun ChatTrackCardRow(
-    track: PlaylistTrackInput,
-    accentColor: Color,
-    defaultPlayerName: String,
-    onPlay: () -> Unit,
-    onChoosePlayer: () -> Unit,
-    onAskDeeper: () -> Unit
-) {
-    val resolvedMedia = rememberResolvedTrackMedia(
-        title = track.title,
-        artist = track.artist,
-        spotifyUri = track.spotify_uri,
-        fallbackAlbumArtUrl = track.album_art_url
-    )
-    val effectiveArt = track.album_art_url?.takeIf { it.isNotBlank() } ?: resolvedMedia.albumArtUrl
+private fun LiveRetrievalStepperCard(steps: List<AgentReasoningStep>) {
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val accentLight = colors.accentLight
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.50f)
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF0D1424).copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+    val infiniteTransition = rememberInfiniteTransition(label = "live_step_pulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot_alpha"
+    )
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onAskDeeper() }
+            .clip(RoundedCornerShape(20.dp))
+            .background(glassFill)
+            .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                LayeredSongArtistBadge(
-                    albumArtUrl = effectiveArt,
-                    artistImageUrl = resolvedMedia.artistImageUrl,
-                    title = track.title,
-                    artist = track.artist,
-                    accentColor = accentColor,
-                    size = 44.dp
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = primaryAccent,
+                    modifier = Modifier.size(16.dp)
                 )
+                Text(
+                    text = "Live Retrieval",
+                    color = colors.primaryText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = "${steps.size} steps · Reasoning",
+                color = accentLight,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
 
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = track.title,
-                            color = Color(0xFFF8FAFC),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            steps.forEach { step ->
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (step.isCompleted) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = primaryAccent,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(15.dp)
                         )
-                        if (!track.spotify_uri.isNullOrBlank() || defaultPlayerName.contains("Spotify", ignoreCase = true)) {
-                            SpotifyAttributionBadge()
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(15.dp)
+                                .clip(CircleShape)
+                                .background(primaryAccent.copy(alpha = 0.24f * pulseAlpha)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(primaryAccent.copy(alpha = pulseAlpha))
+                            )
                         }
                     }
                     Text(
-                        text = listOfNotNull(
-                            track.artist.takeIf { it.isNotBlank() },
-                            track.genre?.takeIf { it.isNotBlank() }
-                        ).joinToString(" · ").ifBlank { "Verified Track" },
-                        color = Color.White.copy(alpha = 0.62f),
+                        text = step.label,
+                        color = if (step.isCompleted) colors.primaryText else colors.secondaryText,
                         fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        lineHeight = 17.sp
                     )
-                    track.reason?.takeIf { it.isNotBlank() }?.let { snippet ->
-                        Text(
-                            text = snippet,
-                            color = accentColor.copy(alpha = 0.88f),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
+        }
+    }
+}
 
+@Composable
+private fun CompletedReasoningTracePill(steps: List<String>) {
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.50f)
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .clip(RoundedCornerShape(16.dp))
+            .background(glassFill)
+            .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = accentColor,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onPlay() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = Color(0xFF061018),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Play · $defaultPlayerName",
-                            color = Color(0xFF061018),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = primaryAccent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Searched & reasoned · ${steps.size} steps",
+                    color = colors.accentLight,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+                tint = colors.textMuted,
+                modifier = Modifier.size(16.dp)
+            )
+        }
 
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onChoosePlayer() }
-                ) {
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                steps.forEach { label ->
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Choose Player",
-                            tint = Color(0xFFE2E8F0),
-                            modifier = Modifier.size(14.dp)
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = primaryAccent.copy(alpha = 0.85f),
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "Switch App",
-                            color = Color(0xFFE2E8F0),
+                            text = label,
+                            color = colors.secondaryText,
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
+                            lineHeight = 16.sp
                         )
                     }
                 }
@@ -745,93 +905,614 @@ private fun ChatTrackCardRow(
 }
 
 @Composable
-private fun ChatPlaylistDraftCard(
+private fun StitchCompactSongCard(
+    track: PlaylistTrackInput,
+    defaultPlayerName: String,
+    onPlay: () -> Unit,
+    onChoosePlayer: () -> Unit,
+    onCardTap: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.50f)
+
+    val resolvedMedia = rememberResolvedTrackMedia(
+        title = track.title,
+        artist = track.artist,
+        spotifyUri = track.spotify_uri,
+        fallbackAlbumArtUrl = track.album_art_url
+    )
+    val effectiveArt = track.album_art_url?.takeIf { it.isNotBlank() } ?: resolvedMedia.albumArtUrl
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(glassFill)
+            .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
+            .clickable { onCardTap() }
+            .padding(12.dp)
+    ) {
+        if (!effectiveArt.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(effectiveArt)
+                    .size(144)
+                    .build(),
+                contentDescription = "${track.title} artwork",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.elevatedSurface)
+                    .border(1.dp, glassBorder, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = primaryAccent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = track.title,
+                    color = colors.primaryText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (!track.spotify_uri.isNullOrBlank() || defaultPlayerName.contains("Spotify", ignoreCase = true)) {
+                    SpotifyAttributionBadge()
+                }
+            }
+            val subline = listOfNotNull(
+                track.artist.takeIf { it.isNotBlank() },
+                track.reason?.takeIf { it.isNotBlank() } ?: track.genre?.takeIf { it.isNotBlank() }
+            ).joinToString(" · ").ifBlank { "Verified Track" }
+            Text(
+                text = subline,
+                color = colors.secondaryText,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(primaryAccent)
+                    .clickable { onPlay() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Play ${track.title}",
+                    tint = onPrimaryAccent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(glassFill)
+                    .border(1.dp, glassBorder, CircleShape)
+                    .clickable { onChoosePlayer() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = "Switch player for ${track.title}",
+                    tint = colors.secondaryText,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StitchPlaylistDraftCard(
     playlistName: String,
     tracks: List<PlaylistTrackInput>,
-    accentColor: Color,
     onPlayFirst: () -> Unit,
     onOpenPlaylists: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF111827).copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.34f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "$playlistName · ${tracks.size} tracks",
-                        color = Color(0xFFF8FAFC),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = "Open Playlists",
-                    color = accentColor,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenPlaylists() }
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                )
-            }
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
 
-            tracks.take(6).forEachIndexed { idx, tr ->
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(glassFill)
+            .border(1.dp, primaryAccent.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                    contentDescription = null,
+                    tint = primaryAccent,
+                    modifier = Modifier.size(18.dp)
+                )
                 Text(
-                    text = "${idx + 1}. ${tr.title}${if (tr.artist.isNotBlank()) " — ${tr.artist}" else ""}",
-                    color = Color(0xFFD6D1E6),
-                    fontSize = 12.sp,
+                    text = "$playlistName · ${tracks.size} tracks",
+                    color = colors.primaryText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = accentColor.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.36f)),
+            Text(
+                text = "Open Playlists",
+                color = colors.accentLight,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { onPlayFirst() }
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onOpenPlaylists() }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+
+        tracks.take(6).forEachIndexed { idx, tr ->
+            Text(
+                text = "${idx + 1}. ${tr.title}${if (tr.artist.isNotBlank()) " — ${tr.artist}" else ""}",
+                color = colors.secondaryText,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Surface(
+            shape = CircleShape,
+            color = primaryAccent.copy(alpha = 0.16f),
+            border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.34f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(CircleShape)
+                .clickable { onPlayFirst() }
+        ) {
+            Row(
+                modifier = Modifier.padding(vertical = 9.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = primaryAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Start Playlist",
+                    color = colors.primaryText,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+private fun formatCompactCardDate(iso: String?): String? {
+    val clean = iso?.trim()?.takeIf { it.isNotBlank() && it != "null" } ?: return null
+    return runCatching {
+        val instant = java.time.Instant.parse(clean)
+        val formatter = java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy")
+            .withZone(java.time.ZoneId.systemDefault())
+        formatter.format(instant)
+    }.getOrNull() ?: clean.take(10)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatUniversalSongCardView(
+    card: ChatUniversalSongCard,
+    onPlay: () -> Unit,
+    onInspect: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
+    val resolvedMedia = rememberResolvedTrackMedia(
+        title = card.title,
+        artist = card.artist,
+        fallbackAlbumArtUrl = card.albumArtUrl
+    )
+    val effectiveArt = card.albumArtUrl?.takeIf { it.isNotBlank() } ?: resolvedMedia.albumArtUrl
+
+    val stateLabel = when (card.listeningState.uppercase()) {
+        "RESTING" -> card.recoveryProgressPercent?.let { "Resting · $it% recovered" } ?: "Resting Vault"
+        "FRESH" -> card.freshnessScore?.let { "Fresh · $it%" } ?: "Fresh"
+        "ACTIVE_ROTATION" -> "Active Rotation"
+        else -> "Not Observed Yet"
+    }
+    val stateTint = when (card.listeningState.uppercase()) {
+        "RESTING" -> colors.warning
+        "FRESH" -> colors.success
+        "ACTIVE_ROTATION" -> primaryAccent
+        else -> colors.textMuted
+    }
+
+    SoftGlassCard(
+        accentTint = primaryAccent,
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.8.dp, colors.border.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+            .clickable { onInspect() }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!effectiveArt.isNullOrBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(effectiveArt)
+                            .size(160)
+                            .build(),
+                        contentDescription = "${card.title} artwork",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.elevatedSurface)
+                            .border(0.8.dp, colors.border.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = primaryAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = card.title,
+                        color = colors.primaryText,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = card.artist,
+                        color = colors.secondaryText,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(primaryAccent)
+                        .clickable { onPlay() },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play ${card.title}",
+                        tint = onPrimaryAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(primaryAccent.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (card.observedPlayCount > 0) "${card.observedPlayCount} plays" else "0 plays in TuneMind",
+                        color = primaryAccent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(stateTint.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stateLabel,
+                        color = stateTint,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                if (card.isInLocalFiles) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.success.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "On Phone Audio",
+                            color = colors.success,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            val firstStr = formatCompactCardDate(card.firstPlayedAt)
+            val lastStr = formatCompactCardDate(card.lastPlayedAt)
+            if (firstStr != null || lastStr != null || card.perPlatformCounts.isNotEmpty()) {
+                val metaParts = buildList {
+                    if (firstStr != null) add("First $firstStr")
+                    if (lastStr != null) add("Last $lastStr")
+                    if (card.perPlatformCounts.isNotEmpty()) {
+                        add(card.perPlatformCounts.joinToString(" · ") { "${it.platform}: ${it.playCount}" })
+                    }
+                }
+                Text(
+                    text = metaParts.joinToString("  •  "),
+                    color = colors.secondaryText,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+            }
+
+            card.insight?.takeIf { it.isNotBlank() }?.let { note ->
+                Text(
+                    text = note,
+                    color = colors.accentLight,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+            }
+
+            Text(
+                text = "Tap card to open full Universal Song Profile & timeline",
+                color = colors.textMuted,
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatChartListCard(
+    chartTitle: String,
+    entries: List<ChatChartEntry>,
+    onPlayEntry: (ChatChartEntry) -> Unit,
+    onChoosePlayer: (ChatChartEntry) -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalAdaptiveTheme.current
+    val primaryAccent = colors.primaryAccent
+    val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
+    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
+    val glassBorder = colors.border.copy(alpha = 0.50f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(glassFill)
+            .border(1.dp, glassBorder, RoundedCornerShape(22.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = primaryAccent,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = chartTitle,
+                    color = colors.primaryText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "Live Chart",
+                color = colors.accentLight,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+
+        entries.take(10).forEach { entry ->
+            val media = rememberResolvedTrackMedia(
+                title = entry.title,
+                artist = entry.artist,
+                fallbackAlbumArtUrl = entry.albumArtUrl
+            )
+            val art = entry.albumArtUrl?.takeIf { it.isNotBlank() } ?: media.albumArtUrl
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.elevatedSurface.copy(alpha = 0.52f))
+                    .clickable { onPlayEntry(entry) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "#${entry.rank}",
+                    color = if (entry.rank <= 3) primaryAccent else colors.textMuted,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.widthIn(min = 26.dp)
+                )
+
+                if (!art.isNullOrBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(art)
+                            .size(110)
+                            .build(),
                         contentDescription = null,
-                        tint = accentColor,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(colors.cardSurface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = primaryAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = entry.title,
+                        color = colors.primaryText,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            entry.artist.takeIf { it.isNotBlank() },
+                            entry.genre?.takeIf { it.isNotBlank() }
+                        ).joinToString(" · "),
+                        color = colors.secondaryText,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(primaryAccent)
+                        .clickable { onPlayEntry(entry) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play ${entry.title}",
+                        tint = onPrimaryAccent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "Start Playlist",
-                        color = Color(0xFFF8FAFC),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(colors.cardSurface)
+                        .border(0.6.dp, glassBorder, CircleShape)
+                        .clickable { onChoosePlayer(entry) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "Choose player",
+                        tint = colors.secondaryText,
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }

@@ -146,7 +146,106 @@ class LocalFilesAudioProvider : MusicProvider {
         }
     }
 
+    data class LocalAudioTrackSnapshot(
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationMs: Long,
+        val dateAddedMs: Long,
+        val trackId: String
+    )
+
     companion object {
         const val PROVIDER_ID = "local_files"
+        private const val CACHE_TTL_MS = 90_000L
+
+        @Volatile
+        private var cachedLibrary: List<LocalAudioTrackSnapshot> = emptyList()
+
+        @Volatile
+        private var cachedAtMs: Long = 0L
+
+        /**
+         * Scans on-device MediaStore audio files into a compact, cached index
+         * so Gemini Chat reasoning can search, filter, and compare phone files accurately.
+         */
+        fun scanCompactAudioLibrary(
+            context: Context,
+            maxItems: Int = 400
+        ): List<LocalAudioTrackSnapshot> {
+            if (!com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context)) {
+                return emptyList()
+            }
+            val now = System.currentTimeMillis()
+            if (cachedLibrary.isNotEmpty() && (now - cachedAtMs) < CACHE_TTL_MS) {
+                return cachedLibrary.take(maxItems)
+            }
+
+            val items = mutableListOf<LocalAudioTrackSnapshot>()
+            val projection = arrayOf(
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.DATE_ADDED
+            )
+            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} >= 25000"
+            val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+
+            try {
+                context.contentResolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    null,
+                    sortOrder
+                )?.use { cursor ->
+                    val titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                    val artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                    val albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                    val durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                    val addedIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                    val seen = HashSet<String>()
+
+                    while (cursor.moveToNext() && items.size < maxItems) {
+                        val rawTitle = if (titleIdx != -1) cursor.getString(titleIdx)?.trim().orEmpty() else ""
+                        if (rawTitle.isBlank()) continue
+                        val rawArtist = if (artistIdx != -1) cursor.getString(artistIdx)?.trim().orEmpty() else ""
+                        val artist = if (rawArtist.equals("<unknown>", ignoreCase = true) || rawArtist.isBlank()) {
+                            "Unknown Artist"
+                        } else {
+                            rawArtist
+                        }
+                        val album = if (albumIdx != -1) cursor.getString(albumIdx)?.trim().orEmpty() else ""
+                        val durationMs = if (durIdx != -1) cursor.getLong(durIdx).coerceAtLeast(0L) else 0L
+                        if (durationMs in 1L..24_999L) continue
+                        val addedSec = if (addedIdx != -1) cursor.getLong(addedIdx).coerceAtLeast(0L) else 0L
+                        val dedupKey = "${rawTitle.lowercase()}::${artist.lowercase()}"
+                        if (!seen.add(dedupKey)) continue
+
+                        val canon = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
+                            title = rawTitle,
+                            artist = artist
+                        )
+                        items.add(
+                            LocalAudioTrackSnapshot(
+                                title = rawTitle,
+                                artist = artist,
+                                album = album,
+                                durationMs = durationMs,
+                                dateAddedMs = if (addedSec > 0L) addedSec * 1000L else 0L,
+                                trackId = canon.trackId
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                return cachedLibrary.take(maxItems)
+            }
+
+            cachedLibrary = items
+            cachedAtMs = System.currentTimeMillis()
+            return items
+        }
     }
 }

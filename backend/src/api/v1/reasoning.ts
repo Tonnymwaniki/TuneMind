@@ -171,6 +171,66 @@ router.post('/evaluate-satiety', requireAuthInProduction, async (req: Request, r
 });
 
 /**
+ * POST /api/v1/reasoning/chat
+ * Dedicated Chat Companion endpoint powered by Gemini 2.5 Flash function calling.
+ * Dynamically inspects local device audio, Universal Song Cards, Vault/Fresh/For You,
+ * Global Song Detective, and Live Open Charts with zero hardcoded routing.
+ */
+router.post('/chat', requireAuthInProduction, async (req: Request, res: Response) => {
+  try {
+    const payload = { ...(req.body || {}) };
+    if (detectCrisisRisk(String(payload.message || payload.user_command || ''))) {
+      const crisis = buildCrisisAgentChatResponse(payload.user_name || payload.userName);
+      res.json({
+        status: 'ok',
+        model_used: 'safety-guardrail',
+        reply_text: (crisis as any).voice_agent_tts || 'You are not alone. Help is available.',
+        display_mode: 'none',
+        reasoning_steps: ['Checked safety guardrail'],
+        candidate_tracks: [],
+        chart_entries: [],
+        playlist_tracks: []
+      });
+      return;
+    }
+    const identity = resolveEffectiveUserIdentity(req, payload.user_id || payload.userId, payload.user_email || payload.userEmail);
+    const effectiveUserId = (req.authUser ? identity.userId : (payload.user_id || payload.userId)) || identity.userId;
+
+    const quota = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'agent');
+    if (!quota.allowed) {
+      const statusCode = quota.code === 'PRO_TRIAL_REQUIRED' ? 402 : 429;
+      res.status(statusCode).json({
+        status: 'upgrade_required',
+        code: quota.code,
+        message: quota.message,
+        entitlement: quota.entitlement
+      });
+      return;
+    }
+
+    const { GeminiChatAgentService } = await import('../../domain/reasoning/GeminiChatAgentService');
+    const chatAgent = new GeminiChatAgentService();
+    const result = await chatAgent.runChatTurn({
+      ...payload,
+      user_id: effectiveUserId,
+      user_email: req.authUser ? identity.userEmail : (payload.user_email || payload.userEmail),
+      message: String(payload.message || payload.user_command || '')
+    });
+
+    res.json({
+      entitlement: quota.entitlement,
+      ...result
+    });
+  } catch (error) {
+    console.error('[reasoning.ts] Error in /chat:', error);
+    res.status(500).json({
+      status: 'error',
+      message: (error as Error).message
+    });
+  }
+});
+
+/**
  * POST /api/v1/reasoning/tts
  * Lightweight OpenAI gpt-4o-mini-tts endpoint so wake greetings & local confirmations use the exact same voice.
  */
