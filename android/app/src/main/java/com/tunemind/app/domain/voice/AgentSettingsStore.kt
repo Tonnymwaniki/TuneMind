@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * Persistent preferences governing TuneMind's autonomous agent behaviors:
  * - [autonomousDjEnabled]: Defaults to `false` so TuneMind NEVER interrupts or queues end-of-song
  *   tracks on its own unless the user explicitly enables Autonomous End-of-Song DJ.
- * - [stayInTuneMindEnabled]: Defaults to `true` so Spotify playback is executed via Spotify App Remote /
- *   Web API / MediaSession (or bounces smoothly back into TuneMind) without leaving the app.
+ * - [stayInTuneMindEnabled]: Defaults to `true` so local device audio plays directly inside TuneMind
+ *   without leaving the app, while external Android players open cleanly when chosen.
  * - [requireApprovalBeforePlay]: Defaults to `true` so TuneMind only plays after user approval or direct play command.
  * - [backgroundAutoPlayEnabled]: Defaults to `false` so background 15-minute WorkManager/audio-focus syncs
  *   NEVER speak or auto-play Spotify while the user is doing other things.

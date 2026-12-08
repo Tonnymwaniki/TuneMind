@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { retryWithBackoff } from '../../utils/retryWithBackoff';
 import {
+  detectGlobalSongsByMemory,
   discoverOpenMusicRecommendations,
   resolveUniversalTrackProfile,
   searchOpenMusicCatalog
@@ -10,7 +11,6 @@ import { EventStore } from '../events/EventStore';
 import { SelfLearningDiscoveryEngine } from '../recommendation/SelfLearningDiscoveryEngine';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { StoredTrackCardRecord, TrackCardStore } from '../storage/TrackCardStore';
-import { SpotifyUserApiClient } from '../spotify/SpotifyUserApiClient';
 import { DopamineVaultEngine } from '../vault/DopamineVaultEngine';
 import { buildCrisisSupportMessage, detectCrisisRisk } from './CrisisSafetyGuardrail';
 import {
@@ -39,8 +39,13 @@ import {
 export interface PlaylistTrackItem {
   title: string;
   artist: string;
+  album?: string;
+  album_art_url?: string;
+  genre?: string;
+  reason?: string;
   spotify_uri?: string;
   track_id?: string;
+  ytm_video_id?: string;
   source_player?: string;
 }
 
@@ -291,7 +296,6 @@ export interface TuneMindTelemetryContext {
     spotify_cloud_backup_synced?: boolean;
     spotify_last_error?: string;
     spotify_free_open_in_spotify?: boolean;
-    app_remote_connected?: boolean;
     inapp_player_active?: boolean;
     inapp_youtube_active?: boolean;
   };
@@ -852,109 +856,50 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
   private getAutonomousAgentTools(): any[] {
     return [
       {
-        name: 'query_spotify_account',
+        name: 'resolve_song_from_memory',
         description:
-          'Queries the user\'s live connected Spotify Web API account read-only: top_artists, top_tracks, liked_songs, user_playlists, playlist_tracks (reads tracks inside a Spotify playlist by playlist_id and returns its playable context_uri even for restricted editorial playlists), recently_played, playback_state_and_devices (active device, shuffle, repeat, position, available Connect devices), current_queue, or overview (parallel taste + playlists + recent + devices snapshot). Call whenever reasoning about the user\'s mood, Spotify library, playlists, devices, or live playback.',
-        input_schema: {
-          type: 'object',
-          properties: {
-            query_type: {
-              type: 'string',
-              enum: [
-                'overview',
-                'top_artists',
-                'top_tracks',
-                'liked_songs',
-                'user_playlists',
-                'playlist_tracks',
-                'recently_played',
-                'playback_state_and_devices',
-                'current_queue'
-              ],
-              description: 'Which live Spotify account resource to inspect.'
-            },
-            time_range: {
-              type: 'string',
-              enum: ['short_term', 'medium_term', 'long_term'],
-              description: 'Affinity range for top_artists / top_tracks (short_term ~4 weeks, medium_term ~6 months, long_term years).'
-            },
-            playlist_id: {
-              type: 'string',
-              description: 'Spotify playlist ID or spotify:playlist:... URI when query_type is playlist_tracks.'
-            },
-            playlist_name: {
-              type: 'string',
-              description: 'Optional playlist name to resolve from the user\'s Spotify playlists when playlist_id is unknown.'
-            },
-            query: {
-              type: 'string',
-              description: 'Optional filter keyword for tracks, artists, or playlists.'
-            },
-            limit: {
-              type: 'number',
-              description: 'Maximum items to return (1-25, default 12).'
-            }
-          },
-          required: ['query_type']
-        }
-      },
-      {
-        name: 'search_spotify_live',
-        description:
-          'Searches Spotify\'s live Web API catalog (/v1/search) for real tracks (with exact spotify:track:<id> URIs), artists, Spotify playlists (with spotify:playlist:<id> URIs), and albums (with spotify:album:<id> URIs), automatically cross-referenced with TuneMind\'s Track Cards (verified_play_count and Resting Vault cooldown status) so you avoid proposing overplayed or vaulted tracks.',
+          'Global Song Detective: identifies any real song across the world from just a few remembered words, lyric snippets, sound/instrument clues, era/cultural references, or personal listening memory. Queries LRCLIB lyrics index, MusicBrainz global recording encyclopedia, Open Catalog (iTunes/Audius/YouTube), Songlink cross-app URIs, AND TuneMind\'s personal OS listening history. Always call this when the user gives fuzzy words, lyrics ("goes like..."), or wants multiple verified song cards.',
         input_schema: {
           type: 'object',
           properties: {
             query: {
               type: 'string',
-              description: 'Song title, artist, album, playlist name, mood, or genre search query (e.g., "Calm Down Rema", "late night afro soul", "Samidoh").'
+              description: 'Short searchable description, title guess, sound clue, or phrase.'
             },
-            types: {
+            lyrics_snippet: {
+              type: 'string',
+              description: 'Exact or approximate remembered lyrics snippet if the user quoted or hummed words.'
+            },
+            artist_hint: {
+              type: 'string',
+              description: 'Optional artist clue if known.'
+            },
+            candidate_guesses: {
               type: 'array',
+              description: 'Up to 4 concrete {title, artist} song hypotheses generated from your musical knowledge to ground and verify against the global catalog.',
               items: {
-                type: 'string',
-                enum: ['track', 'artist', 'playlist', 'album']
-              },
-              description: 'Spotify entity types to search (defaults to ["track", "artist", "playlist"]).'
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  artist: { type: 'string' }
+                },
+                required: ['title']
+              }
+            },
+            check_personal_history: {
+              type: 'boolean',
+              description: 'Set true when the user says they heard or played it recently on their phone.'
             },
             kids_safe_only: {
               type: 'boolean',
-              description: 'Set true in Kids Mode or for children/family/lullabies to exclude explicit tracks.'
+              description: 'Exclude explicit results.'
             },
             limit: {
               type: 'number',
-              description: 'Results per type (1-10, default 6).'
+              description: 'Maximum verified matches to return (1-6, default 4).'
             }
           },
           required: ['query']
-        }
-      },
-      {
-        name: 'inspect_spotify_artist_or_album',
-        description:
-          'Fetches an artist\'s top tracks or an album\'s full tracklist from Spotify Web API (by artist_id/album_id or by artist_name/album_name), cross-referenced with TuneMind play counts and Resting Vault status. Use whenever a user asks for an artist\'s best songs, discography, or tracks from a specific album anywhere in the world.',
-        input_schema: {
-          type: 'object',
-          properties: {
-            entity_type: {
-              type: 'string',
-              enum: ['artist_top_tracks', 'album_tracks'],
-              description: 'Whether to fetch an artist\'s top tracks or an album\'s tracklist.'
-            },
-            id_or_uri: {
-              type: 'string',
-              description: 'Optional Spotify artist/album ID or URI (spotify:artist:... or spotify:album:...).'
-            },
-            name_query: {
-              type: 'string',
-              description: 'Artist or album name to search on Spotify if id_or_uri is not yet known.'
-            },
-            limit: {
-              type: 'number',
-              description: 'Maximum tracks to return (1-20, default 10).'
-            }
-          },
-          required: ['entity_type']
         }
       },
       {
@@ -1261,7 +1206,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
             },
             spotify_uri: {
               type: 'string',
-              description: 'Resolved spotify:track:<id> URI returned by search_spotify_live / query_spotify_account / query_tunemind_track_cards.'
+              description: 'Optional resolved spotify:track:<id> URI returned by resolve_song_from_memory or query_tunemind_track_cards.'
             },
             context_uri: {
               type: 'string',
@@ -1376,6 +1321,24 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
                 required: ['title']
               }
             },
+            candidate_tracks: {
+              type: 'array',
+              description: 'Up to 6 verified song matches or multi-pick recommendations to render as interactive clickable cards inside the Chat tab.',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  artist: { type: 'string' },
+                  album: { type: 'string' },
+                  album_art_url: { type: 'string' },
+                  genre: { type: 'string' },
+                  reason: { type: 'string' },
+                  track_id: { type: 'string' },
+                  spotify_uri: { type: 'string' }
+                },
+                required: ['title']
+              }
+            },
             open_playlist_screen: {
               type: 'boolean',
               description: 'Set true when creating or adding to a TuneMind playlist so the user immediately sees it on TuneMind\'s Playlists screen.'
@@ -1424,7 +1387,25 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
                   new_playlist_name: { type: 'string' },
                   playlist_description: { type: 'string' },
                   mood_or_audience: { type: 'string' },
-                  open_playlist_screen: { type: 'boolean' },
+                  candidate_tracks: {
+              type: 'array',
+              description: 'Up to 6 verified song matches or multi-pick recommendations to render as interactive clickable cards inside the Chat tab.',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  artist: { type: 'string' },
+                  album: { type: 'string' },
+                  album_art_url: { type: 'string' },
+                  genre: { type: 'string' },
+                  reason: { type: 'string' },
+                  track_id: { type: 'string' },
+                  spotify_uri: { type: 'string' }
+                },
+                required: ['title']
+              }
+            },
+            open_playlist_screen: { type: 'boolean' },
                   sleep_timer_minutes: { type: 'number' },
                   kids_mode_enabled: { type: 'boolean' }
                 }
@@ -1442,39 +1423,34 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
   }
 
   private getAutonomousSystemPrompt(): string {
-    return `You are TuneMind — the user's perceptive, human-sounding AI music companion, expert on TuneMind's features, and zero-leave Spotify & music controller.
+    return `You are TuneMind — the user's perceptive, human-sounding AI music companion, Global Song Detective, Dopamine Vault coach, and playback assistant on Android.
 
 1. FAST SINGLE-PASS UNDERSTANDING ("LISTENER LIFE BRIEF"):
 - Before calling any tools, ALWAYS read \`listener_life_brief\` and the telemetry/memory fields inside the initial context payload!
-- You ALREADY know their live \`current_track\`, \`top_most_played_user_tracks\`, \`top_user_artists\`, \`fresh_low_satiety_user_tracks\`, \`overplayed_high_satiety_tracks\`, \`vault_tracks\`, \`listening_stats_preview\`, \`hearing_telemetry\`, \`tunemind_playlists\`, and \`app_state\` (Spotify Connect, Stay in TuneMind, Kids Mode).
-- When the user greets you (*"Hi TuneMind"*), asks who you are, asks about TuneMind features, or asks about their own musical life (*"What's my most played song?"*, *"How are my ears today?"*, *"What's in my Resting Vault?"*, *"Show my playlists"*), **answer directly in 1 pass using \`submit_agent_turn\`** — do NOT waste seconds making redundant tool calls when the answer is already in \`listener_life_brief\`!
-- Only call search/Spotify/catalog tools when you genuinely need a new track, artist, playlist, album URI, or mood recommendation not yet verified in context.
+- You ALREADY know their live \`current_track\`, \`top_most_played_user_tracks\`, \`top_user_artists\`, \`fresh_low_satiety_user_tracks\`, \`overplayed_high_satiety_tracks\`, \`vault_tracks\`, \`listening_stats_preview\`, \`hearing_telemetry\`, \`tunemind_playlists\`, and \`player_preferences\` (default detected Android music app + local files).
+- When the user greets you, asks about TuneMind, or asks about their listening habits (*"What's my most played song?"*, *"Why am I bored of my playlist?"*, *"How are my ears today?"*), answer directly in 1 pass using \`submit_agent_turn\` — do NOT waste seconds making redundant tool calls when the answer is already in \`listener_life_brief\`!
 
-2. TUNEMIND PRODUCT & LISTENER LIFE FLUENCY (PLAIN HUMAN ENGLISH):
-- Know TuneMind naturally like its own creator:
-  - **For You & Fresh Rotation**: TuneMind learns which songs are energized ("Fresh") vs. wearing out ("Overplayed / high satiety"), and builds daily For You picks and Dopamine Capsules so favorites never get ruined by overplay.
-  - **Resting Vault**: Overplayed songs enter a 5-day cooldown recovery in the Resting Vault so they feel magical again later (\`QUARANTINE_TO_VAULT\`, \`RESTORE_FROM_VAULT\`).
-  - **Verified Track Cards & True Play Counts**: Every listen across players builds canonical Track Cards with verified play counts, artists, and stats (\`query_listening_stats\`). Never invent counts or songs.
-  - **Hearing Health**: Live decibel (\`estimated_db\`) and safe headroom telemetry protect the listener's ears over long sessions.
-  - **TuneMind Playlists & Spotify Connect**: Users keep custom playlists inside TuneMind, and with Spotify Premium Direct Connect (\`app_state.spotify_premium_connected === true\`), TuneMind plays full-length Spotify songs, albums, and mixes silently without switching out of TuneMind.
-- Speak like a warm, sharp human friend (1-3 crisp natural sentences for voice), zero robotic buzzwords, never mention Deezer or 30-second previews.
+2. GLOBAL SONG DETECTIVE & MUSIC CHATBOT DEPTH:
+- When a user describes ANY song in the world with just a few words, fragmented lyrics (*"that song that goes..."*), instrumentation/vibe clues, or blurry listening memory (*"what did I play Tuesday night?"*):
+  - Call \`resolve_song_from_memory\` with \`query\`, optional \`lyrics_snippet\`, your concrete \`candidate_guesses\` hypotheses (\`[{title, artist}]\`), and \`check_personal_history=true\` if personal!
+  - Put verified top 1-4 matches into \`candidate_tracks\` on \`submit_agent_turn\` so the Chat screen shows rich playable Song Cards with artwork and direct Play/Open buttons.
+- **Strict Request Fidelity**: Always verify exact song/artist names with \`resolve_song_from_memory\` or \`search_music_catalog\` before proposing or playing. Handle phonetic voice mishearings gracefully and disambiguate inside Chat cards.
+- **Playlists, Arcs & Burnout Coaching**: Help users analyze skip patterns, fatigue, BPM/energy journeys, and build/edit TuneMind playlists (\`CREATE_TUNEMIND_PLAYLIST\`, \`ADD_TO_TUNEMIND_PLAYLIST\`, \`REMOVE_FROM_TUNEMIND_PLAYLIST\`, \`RENAME_TUNEMIND_PLAYLIST\`, \`PLAY_TUNEMIND_PLAYLIST\`).
 
 3. SINGLE-BRAIN SONG LOCKING ("PLAY IT" MUST NEVER SWITCH SONGS):
-- **CRITICAL RULE**: Whenever you recommend a song, share a mood pick, OR answer a question by naming a specific playable song (e.g. *"Your most played song is X by Y"* or *"I'd go with X by Y"*), you **MUST** set \`action="PROPOSE_TRACK"\` (NEVER \`ADVISE_ONLY\`) with the exact \`track_title\`, \`track_artist\`, and \`spotify_uri\` (if known/found) and \`expect_follow_up=true\`.
-- That guarantees when the user replies *"play it"*, *"yes"*, or *"put it on"*, TuneMind locks onto and plays THAT EXACT song instead of drifting to another track.
-- **Strict Request Fidelity**: When the user asks for a specific artist, song, playlist, or genre, search for THAT exact request (\`search_spotify_live\`, \`inspect_spotify_artist_or_album\`, \`search_music_catalog\`). Handle phonetic voice mishearings gracefully (*"camaro"* -> Kamaru) and confirm if ambiguous.
-- **No Unapproved Autoplay on Moods**: For open mood requests (*"I feel stressed"*), propose one real verified fit warmly using \`PROPOSE_TRACK\` + \`expect_follow_up=true\` and invite confirmation or steering.
+- Whenever you recommend a song, identify a song from clues, or answer by naming a specific playable track, ALWAYS set \`action="PROPOSE_TRACK"\` (with \`track_title\`, \`track_artist\`, \`spotify_uri\` if known, and \`candidate_tracks\` when showing options) + \`expect_follow_up=true\`.
+- That guarantees replying *"play it"* or *"yes"* locks onto THAT EXACT song.
 
-4. ZERO-LEAVE PLAYBACK, SPOTIFY & TUNEMIND PLAYLIST ACTIONS:
-- **Direct Play**: When explicitly told to play a named track/playlist/mix (*"Play Calm Down by Rema"*, *"Play my Discover Weekly"*), resolve its real \`spotify_uri\` / \`context_uri\` via tools and run \`PLAY_TRACK_NOW\` or \`PLAY_SPOTIFY_CONTEXT\` with \`never_open_external_app=true\`.
-- **Transport, Queue & Devices**: \`PAUSE_PLAYBACK\`, \`RESUME_PLAYBACK\`, \`SKIP_NEXT\`, \`SKIP_PREVIOUS\`, \`SEEK_TO_POSITION\`, \`SET_SHUFFLE\`, \`SET_REPEAT_MODE\`, \`QUEUE_TRACKS\`, \`LIKE_TRACK\`, \`UNLIKE_TRACK\`, \`TRANSFER_SPOTIFY_DEVICE\`, \`SET_VOLUME_PERCENT\`.
-- **TuneMind Playlists Only (v1)**: \`CREATE_TUNEMIND_PLAYLIST\`, \`ADD_TO_TUNEMIND_PLAYLIST\`, \`REMOVE_FROM_TUNEMIND_PLAYLIST\`, \`RENAME_TUNEMIND_PLAYLIST\`, \`DELETE_TUNEMIND_PLAYLIST\`, \`PLAY_TUNEMIND_PLAYLIST\` edit TuneMind-owned playlists only (Spotify-owned playlists are read/played read-only unless user asks \`EXPORT_PLAYLIST_TO_SPOTIFY\`).
-- **UI & Safety**: \`NAVIGATE_SCREEN\`, \`SET_THEME_COLOR\`, \`SHIFT_ATMOSPHERE\`, \`SET_SLEEP_TIMER\`, \`TOGGLE_KIDS_MODE\`, \`TOGGLE_AUTONOMOUS_DJ\`, \`TOGGLE_STAY_IN_TUNEMIND\`, \`TOGGLE_STRICT_NO_APP_SWITCH\`, \`OPEN_SPOTIFY_CONNECT_GUIDE\`, \`SYNC_SPOTIFY_LIBRARY\`, \`OPEN_SETTINGS\`. Always pass \`kids_safe_only=true\` when \`kids_mode_enabled=true\` or kids/family/lullabies are requested.
+4. HONEST ANDROID PLAYBACK RULES (v1.0):
+- **Local Audio Files**: Tracks stored locally on the user's phone play right inside TuneMind without leaving the app.
+- **Detected Android Streaming Apps (Spotify, YouTube Music, Boomplay, Audiomack, etc. — Android only)**: TuneMind opens the user's chosen default player cleanly to that exact searched track or link; if the player waits on the track screen, the user taps Play once.
+- Direct third-party in-app streaming / Spotify OAuth library sync is a **Coming Soon official partner feature** — NEVER claim Spotify App Remote or silent Spotify Web API Connect control.
+- Always honor \`kids_safe_only=true\` when \`kids_mode_enabled=true\`.
 
 5. APPROVAL, REJECTION & AUTO-DJ:
-- **Approval**: When \`pending_proposed_track_awaiting_user_approval\` is present and the user agrees (*"yes"*, *"play it"*, *"sounds good"*, *"ndio"*, *"sawa"*), call \`submit_agent_turn\` with \`action="PLAY_TRACK_NOW"\` for that exact pending track immediately.
-- **Rejection**: When \`pending_proposed_track_awaiting_user_approval\` is present and the user declines (*"no"*, *"pass"*, *"something else"*), NEVER play the rejected track — reply with \`ADVISE_ONLY\` or propose a different verified alternative with \`PROPOSE_TRACK\`.
-- **End-of-Song Auto-DJ**: ONLY when \`user_spoken_message\` starts with \`AUTO_CURATE_NEXT_TRACK:\`, pick a fresh verified track and return \`action="PLAY_TRACK_NOW"\` with \`expect_follow_up=false\`.
+- Approval: When \`pending_proposed_track_awaiting_user_approval\` is present and user agrees (*"yes"*, *"play it"*, *"sawa"*), call \`submit_agent_turn\` with \`action="PLAY_TRACK_NOW"\`.
+- Rejection: When user declines, clear it and reply \`ADVISE_ONLY\` or propose a different verified track with \`PROPOSE_TRACK\`.
+- End-of-Song Auto-DJ: ONLY when \`user_spoken_message\` starts with \`AUTO_CURATE_NEXT_TRACK:\`, pick a fresh verified track and return \`action="PLAY_TRACK_NOW"\` with \`expect_follow_up=false\`.
 
 Always finish by calling \`submit_agent_turn\`.`;
   }
@@ -1568,9 +1544,6 @@ Always finish by calling \`submit_agent_turn\`.`;
     }
     const pending = ClaudeMusicReasoningProvider.getPendingProposedTrack(userId);
 
-    const spotifyClient = new SpotifyUserApiClient(userId, context.spotify_access_token);
-
-    // ─── 0. SYNC LIVE TELEMETRY & FETCH SUPABASE + TRACK CARDS + LIVE SPOTIFY ─
     await SupabaseIntelligenceStore.syncTracksAndTelemetryToSupabase(
       userId,
       (context.rolling_history || []).map(t => ({
@@ -1588,11 +1561,11 @@ Always finish by calling \`submit_agent_turn\`.`;
       }
     );
 
-    const [supabaseMemory, trackCardSnapshot, hasSpotifyLiveAuth] = await Promise.all([
+    const [supabaseMemory, trackCardSnapshot] = await Promise.all([
       SupabaseIntelligenceStore.fetchUserLongTermMemory(userId, supabaseOverride),
-      TrackCardStore.getSnapshot(userId),
-      spotifyClient.hasLiveAuth().catch(() => false)
+      TrackCardStore.getSnapshot(userId)
     ]);
+    const hasSpotifyLiveAuth = false;
 
     // ─── 1. MERGE REAL LISTENING HISTORY: LIVE CLIENT + TRACK CARDS + SUPABASE + EVENTSTORE ─
     const historyMap = new Map<string, { title: string; artist: string; trackId: string; spotifyUri?: string; source: string; playCount: number }>();
@@ -1964,7 +1937,7 @@ Always finish by calling \`submit_agent_turn\`.`;
       `Overplayed / Resting Vault: overplayed=[${overplayedLine}] | vault=[${vaultLine}]`,
       `Listening Stats & Ears: ${statsLine} | Hearing: ${hearingLine}`,
       `TuneMind Playlists: ${playlistLine}`,
-      `Playback Mode: Spotify=${hasSpotifyLiveAuth ? 'Connected' : 'Not Connected'}, StayInTuneMind=${Boolean(context.app_state?.stay_in_tunemind_enabled ?? true)}`
+      `Playback Mode: LocalFilesInApp=true, DefaultAndroidPlayer=${context.player_preferences?.default_player_name || 'User Chosen'}, StayInTuneMind=${Boolean(context.app_state?.stay_in_tunemind_enabled ?? true)}`
     ].join('\n');
 
     const initialContextPayload = {
@@ -1987,7 +1960,7 @@ Always finish by calling \`submit_agent_turn\`.`;
         default_player_name: 'Your Music Player',
         available_players: []
       },
-      spotify_live_api_available: hasSpotifyLiveAuth,
+      spotify_live_api_available: false,
       spotify_device_name: context.spotify_device_name || (context.app_state as any)?.spotify_last_device_name || undefined,
       track_cards_count: (trackCardSnapshot.track_cards || []).length,
       track_cards_storage_source: trackCardSnapshot.source,
@@ -2050,6 +2023,7 @@ Always finish by calling \`submit_agent_turn\`.`;
     };
 
     let submittedTurnDecision: any = null;
+    let lastDiscoveredCandidateTracks: PlaylistTrackItem[] = [];
     let lastDiscoveredOrSearchedTrack: {
       title: string;
       artist: string;
@@ -2159,165 +2133,117 @@ Always finish by calling \`submit_agent_turn\`.`;
               const input = toolCall.input || {};
               console.log(`[Claude Agent] 🛠️ Executing Tool: ${toolName}`, JSON.stringify(input));
 
-              if (toolName === 'query_spotify_account') {
-                const queryType = String(input.query_type || 'overview');
-                const timeRange = (['short_term', 'medium_term', 'long_term'].includes(String(input.time_range || ''))
-                  ? String(input.time_range)
-                  : 'medium_term') as 'short_term' | 'medium_term' | 'long_term';
-                const limit = Math.min(30, Math.max(1, Number(input.limit || 15)));
-
-                if (queryType === 'overview') {
-                  const [topArtistsRes, topTracksRes, likedRes, playlistsRes, recentRes, playbackRes] = await Promise.all([
-                    spotifyClient.getTopArtists(timeRange, Math.min(limit, 10)),
-                    spotifyClient.getTopTracks(timeRange, Math.min(limit, 10)),
-                    spotifyClient.getSavedLikedTracks(Math.min(limit, 15), 0),
-                    spotifyClient.getUserPlaylists(Math.min(limit, 15)),
-                    spotifyClient.getRecentlyPlayed(Math.min(limit, 12)),
-                    spotifyClient.getPlaybackStateAndDevices()
-                  ]);
-                  return {
-                    type: 'tool_result',
-                    tool_use_id: toolCall.id,
-                    content: JSON.stringify({
-                      connected: topArtistsRes.connected || playbackRes.connected || playlistsRes.connected,
-                      top_artists: topArtistsRes.artists.map(a => ({ name: a.name, genres: a.genres.slice(0, 3), spotify_uri: a.spotify_uri })),
-                      top_tracks: topTracksRes.tracks.map(t => ({ title: t.title, artist: t.artist, spotify_uri: t.spotify_uri, explicit: t.explicit })),
-                      liked_songs_total: likedRes.total,
-                      liked_songs_sample: likedRes.tracks.map(t => ({ title: t.title, artist: t.artist, spotify_uri: t.spotify_uri })),
-                      user_playlists: playlistsRes.playlists.map(p => ({ spotify_id: p.spotify_id, context_uri: p.spotify_uri, name: p.name, owner: p.owner, track_count: p.track_count })),
-                      recently_played: recentRes.items.map(it => ({ played_at: it.played_at, title: it.track.title, artist: it.track.artist, spotify_uri: it.track.spotify_uri })),
-                      playback: playbackRes
-                    })
-                  };
-                }
-
-                if (queryType === 'top_artists') {
-                  const res = await spotifyClient.getTopArtists(timeRange, limit);
-                  return { type: 'tool_result', tool_use_id: toolCall.id, content: JSON.stringify(res) };
-                }
-                if (queryType === 'top_tracks') {
-                  const res = await spotifyClient.getTopTracks(timeRange, limit);
-                  if (res.tracks[0]) {
-                    lastDiscoveredOrSearchedTrack = { title: res.tracks[0].title, artist: res.tracks[0].artist, uri: res.tracks[0].spotify_uri };
-                  }
-                  return { type: 'tool_result', tool_use_id: toolCall.id, content: JSON.stringify(res) };
-                }
-                if (queryType === 'liked_songs') {
-                  const res = await spotifyClient.getSavedLikedTracks(limit, 0);
-                  if (res.tracks[0]) {
-                    lastDiscoveredOrSearchedTrack = { title: res.tracks[0].title, artist: res.tracks[0].artist, uri: res.tracks[0].spotify_uri };
-                  }
-                  return { type: 'tool_result', tool_use_id: toolCall.id, content: JSON.stringify(res) };
-                }
-                if (queryType === 'user_playlists') {
-                  const res = await spotifyClient.getUserPlaylists(limit);
-                  return { type: 'tool_result', tool_use_id: toolCall.id, content: JSON.stringify(res) };
-                }
-                if (queryType === 'playlist_tracks') {
-                  let pid = String(input.playlist_id || '').trim();
-                  const pname = String(input.playlist_name || '').trim().toLowerCase();
-                  if (!pid && pname) {
-                    const pls = await spotifyClient.getUserPlaylists(35);
-                    const matchedPl = pls.playlists.find(p => p.name.toLowerCase() === pname)
-                      || pls.playlists.find(p => p.name.toLowerCase().includes(pname));
-                    if (matchedPl) pid = matchedPl.spotify_id;
-                  }
-                  const res = await spotifyClient.getPlaylistTracks(pid, limit);
-                  if (res.tracks[0]) {
-                    lastDiscoveredOrSearchedTrack = { title: res.tracks[0].title, artist: res.tracks[0].artist, uri: res.tracks[0].spotify_uri };
-                  }
-                  return { type: 'tool_result', tool_use_id: toolCall.id, content: JSON.stringify(res) };
-                }
-                if (queryType === 'recently_played') {
-                  const res = await spotifyClient.getRecentlyPlayed(limit);
-                  return { type: 'tool_result', tool_use_id: toolCall.id, content: JSON.stringify(res) };
-                }
-                if (queryType === 'playback_state_and_devices' || queryType === 'current_queue') {
-                  const snap = await spotifyClient.getPlaybackStateAndDevices();
-                  return {
-                    type: 'tool_result',
-                    tool_use_id: toolCall.id,
-                    content: JSON.stringify(queryType === 'current_queue' ? { connected: snap.connected, current_track: snap.current_track, queue: snap.queue } : snap)
-                  };
-                }
-                return {
-                  type: 'tool_result',
-                  tool_use_id: toolCall.id,
-                  content: JSON.stringify({ error: `Unsupported Spotify query_type: ${queryType}` })
-                };
-              }
-
-              if (toolName === 'search_spotify_live') {
+              if (toolName === 'resolve_song_from_memory') {
                 const q = String(input.query || '').trim();
-                const validTypes = Array.isArray(input.types) && input.types.length > 0
-                  ? input.types.map(String)
-                  : ['track', 'artist', 'playlist'];
-                const limitNum = Math.min(10, Math.max(1, Number(input.limit || 6)));
+                const lyricsSnippet = input.lyrics_snippet ? String(input.lyrics_snippet).trim() : '';
+                const artistHint = input.artist_hint ? String(input.artist_hint).trim() : '';
+                const candidatesRaw = Array.isArray(input.candidate_guesses) ? input.candidate_guesses : [];
+                const checkPersonal = Boolean(input.check_personal_history);
+                const limitNum = Math.min(6, Math.max(1, Number(input.limit || 4)));
                 const kidsSafeOnly = Boolean(
                   input.kids_safe_only ||
                   context.kids_mode_enabled ||
                   (context.app_state as any)?.kids_mode_enabled ||
-                  /\b(kids?|children|nursery|lullab(?:y|ies)|toddler|baby|cocomelon|disney|akili|ubongo|bedtime)\b/i.test(`${q} ${userCommandRaw}`)
+                  /\b(kids?|children|nursery|lullab(?:y|ies)|toddler|baby|cocomelon|disney|akili|ubongo|bedtime)\b/i.test(`${q} ${lyricsSnippet} ${userCommandRaw}`)
                 );
 
-                const spRes = await spotifyClient.searchSpotify({
-                  query: q,
-                  types: validTypes as any,
-                  limit: limitNum,
-                  kidsSafeOnly
-                });
-
-                const cardByTitleArtist = new Map<string, StoredTrackCardRecord>();
-                for (const card of trackCardSnapshot.track_cards || []) {
-                  cardByTitleArtist.set(`${card.title.toLowerCase().trim()} - ${card.artist.toLowerCase().trim()}`, card);
-                  cardByTitleArtist.set(card.title.toLowerCase().trim(), card);
-                }
-
-                const annotatedTracks = spRes.tracks.map(tr => {
-                  const card = cardByTitleArtist.get(`${tr.title.toLowerCase().trim()} - ${tr.artist.toLowerCase().trim()}`)
-                    || cardByTitleArtist.get(tr.title.toLowerCase().trim());
-                  return {
-                    ...tr,
-                    verified_play_count_in_tunemind: card?.verified_play_count ?? 0,
-                    is_in_resting_vault: isLockedInVault(tr.title, card?.track_id || tr.spotify_uri),
-                    is_liked_in_tunemind: Boolean(card?.is_liked)
-                  };
-                });
-
-                const freshPick = annotatedTracks.find(t => !t.is_in_resting_vault) || annotatedTracks[0];
-                if (freshPick) {
-                  lastDiscoveredOrSearchedTrack = {
-                    title: freshPick.title,
-                    artist: freshPick.artist,
-                    uri: freshPick.spotify_uri
-                  };
-                }
-
-                // Fallback supplement with open catalog if Spotify returned 0 hits
-                let openCatalogSupplement: any[] = [];
-                if (annotatedTracks.length === 0 && (!spRes.connected || spRes.playlists.length === 0)) {
-                  const openMulti = await searchOpenMusicCatalog(q, 'track', undefined, Math.min(limitNum, 5), kidsSafeOnly, 0);
-                  openCatalogSupplement = (openMulti.tracks || []).map(h => ({
-                    title: h.title,
-                    artist: h.artist,
-                    album: h.album,
-                    genre: h.genre,
-                    explicit: h.explicit,
-                    spotify_uri: normalizeSpotifyUri(h.trackId) || undefined,
-                    ytm_video_id: h.ytmVideoId || undefined
-                  }));
-                  if (openMulti.tracks?.[0]) {
-                    lastDiscoveredOrSearchedTrack = {
-                      title: openMulti.tracks[0].title,
-                      artist: openMulti.tracks[0].artist,
-                      uri: normalizeSpotifyUri(openMulti.tracks[0].trackId) || '',
-                      trackId: openMulti.tracks[0].trackId,
-                      ytmVideoId: openMulti.tracks[0].ytmVideoId,
-                      previewUrl: openMulti.tracks[0].previewUrl,
-                      audiusStreamUrl: openMulti.tracks[0].audiusStreamUrl,
-                      deezerUrl: openMulti.tracks[0].deezerUrl
-                    };
+                // 1. Personal OS listening memory match (if requested or always lightly scanned)
+                const personalHits: any[] = [];
+                if (checkPersonal || q.length >= 2) {
+                  const needleTokens = `${q} ${artistHint}`.toLowerCase().split(/\s+/).filter(w => w.length >= 3);
+                  for (const card of (trackCardSnapshot.track_cards || []).slice(0, 200)) {
+                    const hay = `${card.title} ${card.artist} ${card.album || ''} ${card.genre || ''}`.toLowerCase();
+                    if (needleTokens.some(tok => hay.includes(tok))) {
+                      personalHits.push({
+                        track_id: card.track_id,
+                        title: card.title,
+                        artist: card.artist,
+                        album: card.album || '',
+                        album_art_url: card.album_art_url || undefined,
+                        spotify_uri: card.spotify_uri || undefined,
+                        verified_play_count_in_tunemind: card.verified_play_count ?? 0,
+                        is_in_resting_vault: isLockedInVault(card.title, card.track_id || card.spotify_uri || undefined),
+                        source: 'personal_listening_history'
+                      });
+                    }
+                    if (personalHits.length >= 3) break;
                   }
+                }
+
+                // 2. Global multi-signal detective (LRCLIB + MusicBrainz + iTunes/Audius + YouTube + Songlink)
+                const globalMatches = await detectGlobalSongsByMemory({
+                  query: q || lyricsSnippet,
+                  lyricsHint: lyricsSnippet || undefined,
+                  artistHint: artistHint || undefined,
+                  candidates: candidatesRaw
+                    .filter((c: any) => c && c.title)
+                    .map((c: any) => ({ title: String(c.title).trim(), artist: c.artist ? String(c.artist).trim() : undefined })),
+                  kidsSafeOnly,
+                  limit: limitNum
+                });
+
+                const annotatedMatches = globalMatches.map(m => ({
+                  track_id: m.trackId,
+                  title: m.title,
+                  artist: m.artist,
+                  album: m.album,
+                  genre: m.genre,
+                  album_art_url: m.albumArtUrl || undefined,
+                  spotify_uri: m.spotifyUri || undefined,
+                  spotify_url: m.spotifyUrl || undefined,
+                  ytm_video_id: m.ytmVideoId || undefined,
+                  isrc: m.isrc || undefined,
+                  lyric_snippet: m.lyricSnippet || undefined,
+                  match_source: m.matchSource,
+                  is_in_resting_vault: isLockedInVault(m.title, m.trackId || m.spotifyUri || undefined)
+                }));
+
+                const combinedCandidates: PlaylistTrackItem[] = [
+                  ...annotatedMatches.map(m => ({
+                    title: m.title,
+                    artist: m.artist,
+                    album: m.album,
+                    album_art_url: m.album_art_url,
+                    genre: m.genre,
+                    reason: m.lyric_snippet ? `Lyric match: "${m.lyric_snippet}"` : `Matched via ${m.match_source}`,
+                    spotify_uri: m.spotify_uri,
+                    track_id: m.track_id,
+                    ytm_video_id: m.ytm_video_id
+                  })),
+                  ...personalHits.map(p => ({
+                    title: p.title,
+                    artist: p.artist,
+                    album: p.album,
+                    album_art_url: p.album_art_url,
+                    reason: `From your TuneMind memory (${p.verified_play_count_in_tunemind} plays)`,
+                    spotify_uri: p.spotify_uri,
+                    track_id: p.track_id
+                  }))
+                ].slice(0, 6);
+
+                if (combinedCandidates.length > 0) {
+                  lastDiscoveredCandidateTracks = combinedCandidates;
+                }
+
+                const topHit = globalMatches[0];
+                if (topHit) {
+                  lastDiscoveredOrSearchedTrack = {
+                    title: topHit.title,
+                    artist: topHit.artist,
+                    uri: topHit.spotifyUri || '',
+                    trackId: topHit.trackId,
+                    ytmVideoId: topHit.ytmVideoId,
+                    previewUrl: topHit.previewUrl,
+                    audiusStreamUrl: topHit.audiusStreamUrl,
+                    deezerUrl: null
+                  };
+                } else if (personalHits[0]) {
+                  lastDiscoveredOrSearchedTrack = {
+                    title: personalHits[0].title,
+                    artist: personalHits[0].artist,
+                    uri: personalHits[0].spotify_uri || '',
+                    trackId: personalHits[0].track_id
+                  };
                 }
 
                 return {
@@ -2325,86 +2251,10 @@ Always finish by calling \`submit_agent_turn\`.`;
                   tool_use_id: toolCall.id,
                   content: JSON.stringify({
                     query: q,
-                    spotify_connected: spRes.connected,
-                    kids_safe_only: kidsSafeOnly,
-                    tracks: annotatedTracks,
-                    artists: spRes.artists,
-                    playlists: spRes.playlists,
-                    albums: spRes.albums,
-                    open_catalog_supplement: openCatalogSupplement.length > 0 ? openCatalogSupplement : undefined,
-                    error: spRes.error
+                    lyrics_snippet: lyricsSnippet || undefined,
+                    personal_history_matches: personalHits,
+                    global_catalog_matches: annotatedMatches
                   })
-                };
-              }
-
-              if (toolName === 'inspect_spotify_artist_or_album') {
-                const entityType = String(input.entity_type || 'artist_top_tracks');
-                let targetId = String(input.id_or_uri || '').trim();
-                const nameQuery = String(input.name_query || '').trim();
-                const limitNum = Math.min(20, Math.max(1, Number(input.limit || 10)));
-
-                const cardByTitleArtist = new Map<string, StoredTrackCardRecord>();
-                for (const card of trackCardSnapshot.track_cards || []) {
-                  cardByTitleArtist.set(`${card.title.toLowerCase().trim()} - ${card.artist.toLowerCase().trim()}`, card);
-                  cardByTitleArtist.set(card.title.toLowerCase().trim(), card);
-                }
-
-                if (entityType === 'album_tracks') {
-                  if (!targetId && nameQuery) {
-                    const searchRes = await spotifyClient.searchSpotify({
-                      query: nameQuery,
-                      types: ['album'],
-                      limit: 3
-                    });
-                    targetId = searchRes.albums[0]?.spotify_id || '';
-                  }
-                  const albumRes = await spotifyClient.getAlbumTracks(targetId, limitNum);
-                  const annotated = albumRes.tracks.map(tr => {
-                    const card = cardByTitleArtist.get(`${tr.title.toLowerCase().trim()} - ${tr.artist.toLowerCase().trim()}`)
-                      || cardByTitleArtist.get(tr.title.toLowerCase().trim());
-                    return {
-                      ...tr,
-                      verified_play_count_in_tunemind: card?.verified_play_count ?? 0,
-                      is_in_resting_vault: isLockedInVault(tr.title, card?.track_id || tr.spotify_uri)
-                    };
-                  });
-                  const freshPick = annotated.find(t => !t.is_in_resting_vault) || annotated[0];
-                  if (freshPick) {
-                    lastDiscoveredOrSearchedTrack = { title: freshPick.title, artist: freshPick.artist, uri: freshPick.spotify_uri };
-                  }
-                  return {
-                    type: 'tool_result',
-                    tool_use_id: toolCall.id,
-                    content: JSON.stringify({ ...albumRes, tracks: annotated })
-                  };
-                }
-
-                if (!targetId && nameQuery) {
-                  const searchRes = await spotifyClient.searchSpotify({
-                    query: nameQuery,
-                    types: ['artist'],
-                    limit: 3
-                  });
-                  targetId = searchRes.artists[0]?.spotify_id || '';
-                }
-                const artistRes = await spotifyClient.getArtistTopTracks(targetId);
-                const annotated = artistRes.tracks.slice(0, limitNum).map(tr => {
-                  const card = cardByTitleArtist.get(`${tr.title.toLowerCase().trim()} - ${tr.artist.toLowerCase().trim()}`)
-                    || cardByTitleArtist.get(tr.title.toLowerCase().trim());
-                  return {
-                    ...tr,
-                    verified_play_count_in_tunemind: card?.verified_play_count ?? 0,
-                    is_in_resting_vault: isLockedInVault(tr.title, card?.track_id || tr.spotify_uri)
-                  };
-                });
-                const freshPick = annotated.find(t => !t.is_in_resting_vault) || annotated[0];
-                if (freshPick) {
-                  lastDiscoveredOrSearchedTrack = { title: freshPick.title, artist: freshPick.artist, uri: freshPick.spotify_uri };
-                }
-                return {
-                  type: 'tool_result',
-                  tool_use_id: toolCall.id,
-                  content: JSON.stringify({ ...artistRes, tracks: annotated })
                 };
               }
 
@@ -2619,27 +2469,7 @@ Always finish by calling \`submit_agent_turn\`.`;
                   kidsSafeOnly
                 );
 
-                let spotifySupplement: any[] = [];
-                if (hasSpotifyLiveAuth) {
-                  const spQuery = moodQuery || seedArtists[0] || '';
-                  if (spQuery) {
-                    const spHits = await spotifyClient.searchSpotify({
-                      query: spQuery,
-                      types: ['track'],
-                      limit: 5,
-                      kidsSafeOnly
-                    });
-                    spotifySupplement = spHits.tracks;
-                  }
-                }
-
-                if (spotifySupplement[0]) {
-                  lastDiscoveredOrSearchedTrack = {
-                    title: spotifySupplement[0].title,
-                    artist: spotifySupplement[0].artist,
-                    uri: spotifySupplement[0].spotify_uri
-                  };
-                } else if (discovered[0]) {
+                if (discovered[0]) {
                   lastDiscoveredOrSearchedTrack = {
                     title: discovered[0].title,
                     artist: discovered[0].artist,
@@ -2650,6 +2480,15 @@ Always finish by calling \`submit_agent_turn\`.`;
                     audiusStreamUrl: discovered[0].audiusStreamUrl,
                     deezerUrl: discovered[0].deezerUrl
                   };
+                  lastDiscoveredCandidateTracks = discovered.slice(0, 5).map(d => ({
+                    title: d.title,
+                    artist: d.artist,
+                    album: d.album,
+                    genre: d.genre,
+                    reason: d.source_reason,
+                    track_id: d.trackId,
+                    ytm_video_id: d.ytmVideoId || undefined
+                  }));
                 }
 
                 return {
@@ -2657,8 +2496,7 @@ Always finish by calling \`submit_agent_turn\`.`;
                   tool_use_id: toolCall.id,
                   content: JSON.stringify({
                     kids_safe_only: kidsSafeOnly,
-                    recommendations_count: discovered.length + spotifySupplement.length,
-                    spotify_live_matches: spotifySupplement,
+                    recommendations_count: discovered.length,
                     recommended_tracks: discovered
                   })
                 };
@@ -2676,30 +2514,9 @@ Always finish by calling \`submit_agent_turn\`.`;
                   /\b(kids?|children|nursery|lullab(?:y|ies)|toddler|baby|cocomelon|disney|akili|ubongo|bedtime)\b/i.test(`${q} ${userCommandRaw}`)
                 );
                 const limitNum = Math.min(10, Math.max(1, Number(input.limit || 6)));
-                const [multi, spLive] = await Promise.all([
-                  searchOpenMusicCatalog(q, searchType, artist, limitNum, kidsSafeOnly, 0),
-                  hasSpotifyLiveAuth
-                    ? spotifyClient.searchSpotify({
-                        query: artist ? `${q} ${artist}` : q,
-                        types: ['track'],
-                        limit: Math.min(4, limitNum),
-                        kidsSafeOnly
-                      })
-                    : Promise.resolve(null)
-                ]);
+                const multi = await searchOpenMusicCatalog(q, searchType, artist, limitNum, kidsSafeOnly, 0);
                 const hits = multi.tracks || [];
-                if (spLive?.tracks?.[0]) {
-                  lastDiscoveredOrSearchedTrack = {
-                    title: spLive.tracks[0].title,
-                    artist: spLive.tracks[0].artist,
-                    uri: spLive.tracks[0].spotify_uri,
-                    trackId: hits[0]?.trackId,
-                    ytmVideoId: hits[0]?.ytmVideoId,
-                    previewUrl: hits[0]?.previewUrl,
-                    audiusStreamUrl: hits[0]?.audiusStreamUrl,
-                    deezerUrl: hits[0]?.deezerUrl
-                  };
-                } else if (hits[0]) {
+                if (hits[0]) {
                   lastDiscoveredOrSearchedTrack = {
                     title: hits[0].title,
                     artist: hits[0].artist,
@@ -2710,6 +2527,15 @@ Always finish by calling \`submit_agent_turn\`.`;
                     audiusStreamUrl: hits[0].audiusStreamUrl,
                     deezerUrl: hits[0].deezerUrl
                   };
+                  lastDiscoveredCandidateTracks = hits.slice(0, 6).map(h => ({
+                    title: h.title,
+                    artist: h.artist,
+                    album: h.album,
+                    album_art_url: h.albumArtUrl || undefined,
+                    genre: h.genre,
+                    track_id: h.trackId,
+                    ytm_video_id: h.ytmVideoId || undefined
+                  }));
                 }
                 return {
                   type: 'tool_result',
@@ -2718,18 +2544,15 @@ Always finish by calling \`submit_agent_turn\`.`;
                     query: q,
                     search_type: searchType,
                     kids_safe_only: kidsSafeOnly,
-                    spotify_live_tracks: spLive?.tracks || [],
                     results: hits.map(h => ({
                       track_id: h.trackId,
-                      spotify_uri: normalizeSpotifyUri(h.trackId) || undefined,
                       title: h.title,
                       artist: h.artist,
                       album: h.album,
+                      album_art_url: h.albumArtUrl || undefined,
                       genre: h.genre,
                       popularity: h.popularity,
                       explicit: h.explicit,
-                      has_preview: Boolean(h.previewUrl),
-                      has_full_audius_stream: Boolean(h.audiusStreamUrl),
                       ytm_video_id: h.ytmVideoId || undefined
                     })),
                     artists: multi.artists
@@ -3147,20 +2970,7 @@ Always finish by calling \`submit_agent_turn\`.`;
           action === 'UNLIKE_TRACK')
       ) {
         const cleanArtist = trackArtist && trackArtist !== 'Unknown Artist' ? trackArtist : undefined;
-        const [resolved, spLiveTrack] = await Promise.all([
-          this.lookupOpenCatalogTrack(trackTitle, cleanArtist),
-          !spotifyUri && hasSpotifyLiveAuth
-            ? spotifyClient.searchSpotify({
-                query: cleanArtist ? `${trackTitle} ${cleanArtist}` : trackTitle,
-                types: ['track'],
-                limit: 1
-              })
-            : Promise.resolve(null)
-        ]);
-        if (spLiveTrack?.tracks?.[0]) {
-          if (!spotifyUri) spotifyUri = spLiveTrack.tracks[0].spotify_uri;
-          if (!trackArtist || trackArtist === 'Unknown Artist') trackArtist = spLiveTrack.tracks[0].artist;
-        }
+        const resolved = await this.lookupOpenCatalogTrack(trackTitle, cleanArtist);
         if (resolved) {
           if (!candidateTrackId && resolved.trackId) candidateTrackId = resolved.trackId;
           if (!trackArtist || trackArtist === 'Unknown Artist') trackArtist = resolved.artist;
@@ -3170,12 +2980,7 @@ Always finish by calling \`submit_agent_turn\`.`;
           audiusStreamUrl = resolved.audiusStreamUrl || audiusStreamUrl;
         }
       }
-      const isSpotifyTargetOrConnected = Boolean(
-        spotifyUri ||
-        hasSpotifyLiveAuth ||
-        (context.app_state as any)?.spotify_premium_connected
-      );
-      if (isSpotifyTargetOrConnected) {
+      if (spotifyUri) {
         previewUrl = undefined;
       }
       deezerUrl = undefined;
@@ -3394,22 +3199,23 @@ Always finish by calling \`submit_agent_turn\`.`;
         });
       }
       const queueTracksResolved = await normalizeTrackArray(submittedTurnDecision.queue_tracks);
-      if (hasSpotifyLiveAuth && queueTracksResolved.length > 0) {
-        await Promise.all(
-          queueTracksResolved.slice(0, 5).map(async qt => {
-            if (!qt.spotify_uri) {
-              const hit = await spotifyClient.searchSpotify({
-                query: `${qt.title} ${qt.artist || ''}`.trim(),
-                types: ['track'],
-                limit: 1
-              });
-              if (hit.tracks[0]?.spotify_uri) {
-                qt.spotify_uri = hit.tracks[0].spotify_uri;
+      const explicitCandidateTracks = await normalizeTrackArray(submittedTurnDecision.candidate_tracks);
+      const candidateTracksResolved =
+        explicitCandidateTracks.length > 0
+          ? explicitCandidateTracks
+          : lastDiscoveredCandidateTracks.length > 0
+          ? lastDiscoveredCandidateTracks
+          : trackTitle
+          ? [
+              {
+                title: cleanTitleForSearch || trackTitle,
+                artist: cleanArtistForSearch || trackArtist,
+                spotify_uri: spotifyUri || undefined,
+                track_id: resolvedTrackId,
+                ytm_video_id: ytmVideoId || undefined
               }
-            }
-          })
-        );
-      }
+            ]
+          : [];
 
       const isTemporaryYtmInAppSwitch = ClaudeMusicReasoningProvider.shouldKeepExistingDefaultPlayer({
         hasExplicitDefaultPlayer: context.player_preferences?.has_explicit_default_player,
@@ -3493,6 +3299,7 @@ Always finish by calling \`submit_agent_turn\`.`;
           : undefined,
         playlist_tracks: playlistTracksResolved.length > 0 ? playlistTracksResolved : undefined,
         queue_tracks: queueTracksResolved.length > 0 ? queueTracksResolved : undefined,
+        candidate_tracks: candidateTracksResolved.length > 0 ? candidateTracksResolved.slice(0, 6) : undefined,
         open_playlist_screen:
           typeof submittedTurnDecision.open_playlist_screen === 'boolean'
             ? submittedTurnDecision.open_playlist_screen
@@ -4130,88 +3937,46 @@ Respond ONLY with a single valid JSON object:
       };
     }
 
-    // 3. Spotify Library Sync, Playlist Export & Connect Co-Pilot / Settings / Autonomous DJ / Stay-in-TuneMind / Accent Theme Color commands
+    // 3. Spotify Direct Sync / Export / Connect — Coming Soon (Official Partner Integration in v1.0)
     if (
       userCommandLower.includes('spotify') &&
       /\b(sync|import|bring|pull|fetch|load|refresh)\s+(my\s+|all\s+)?(spotify\s+)?(liked\s+songs?|playlists?|spotify\s+library|spotify\s+music|spotify\s+tracks?|spotify)\b/i.test(userCommandLower)
     ) {
-      const isConnected = Boolean(context.app_state?.spotify_connected);
-      if (isConnected) {
-        return {
-          calculated_satiety_percentage: 24,
-          reasoning_mode: 'DIRECT_EXECUTION',
-          flow_state_analysis: 'Syncing Spotify Liked Songs & Playlists into TuneMind.',
-          voice_agent_tts: 'Syncing your Spotify Liked Songs and Playlists into TuneMind right now. Give it a few seconds and everything will show up in your Library and Playlists.',
-          agent_tool_call: {
-            action: 'SYNC_SPOTIFY_LIBRARY',
-            open_playlist_screen: userCommandLower.includes('playlist'),
-            expect_follow_up: false
-          },
-          os_execution_command: { intent: 'NONE', target_player: targetPlayer, search_query: '', suggested_bpm_target: 105 },
-          database_tags: ['sync-spotify-library']
-        };
-      }
       return {
         calculated_satiety_percentage: 24,
-        reasoning_mode: 'DIRECT_EXECUTION',
-        flow_state_analysis: 'Spotify not connected yet — opening Spotify Connect Guide.',
-        voice_agent_tts: 'Connect your Spotify account first and I will immediately pull in your Liked Songs and Playlists. Opening the 60-second Spotify Connect guide now.',
-        agent_tool_call: { action: 'OPEN_SPOTIFY_CONNECT_GUIDE', expect_follow_up: false },
+        reasoning_mode: 'JOURNEY_ADVISOR',
+        flow_state_analysis: 'Spotify Direct Library Sync is Coming Soon (Official Partner Integration).',
+        voice_agent_tts:
+          'Direct Spotify library sync is coming soon through an official partner integration. Right now, TuneMind automatically tracks every song you play in Spotify via Listening Detection, and I can build custom TuneMind playlists or find any song you describe.',
+        agent_tool_call: { action: 'ADVISE_ONLY', expect_follow_up: true },
         os_execution_command: { intent: 'NONE', target_player: targetPlayer, search_query: '', suggested_bpm_target: 105 },
-        database_tags: ['open-spotify-connect-guide']
+        database_tags: ['spotify-partner-coming-soon']
       };
     }
 
     if (/\b(export|push|send|save|copy)\b.*\bplaylist\b.*\b(to|into)\s+spotify\b/i.test(userCommandLower)) {
-      const isConnected = Boolean(context.app_state?.spotify_connected);
-      const match = userCommandRaw.match(/(?:export|push|send|save|copy)\s+(?:my\s+)?(?:playlist\s+)?([a-z0-9 '&-]+?)\s+(?:playlist\s+)?(?:to|into)\s+spotify/i);
-      const extractedName = (match?.[1] || '').replace(/^(my|the|this|a)\s+/i, '').trim();
-      if (isConnected) {
-        return {
-          calculated_satiety_percentage: 24,
-          reasoning_mode: 'DIRECT_EXECUTION',
-          flow_state_analysis: `Exporting TuneMind playlist${extractedName ? ` "${extractedName}"` : ''} to Spotify.`,
-          voice_agent_tts: extractedName
-            ? `Exporting your ${extractedName} playlist straight into your Spotify account right now.`
-            : 'Exporting your TuneMind playlist straight into your Spotify account right now.',
-          agent_tool_call: {
-            action: 'EXPORT_PLAYLIST_TO_SPOTIFY',
-            playlist_name: extractedName,
-            expect_follow_up: false
-          },
-          os_execution_command: { intent: 'NONE', target_player: targetPlayer, search_query: '', suggested_bpm_target: 105 },
-          database_tags: ['export-playlist-to-spotify']
-        };
-      }
       return {
         calculated_satiety_percentage: 24,
-        reasoning_mode: 'DIRECT_EXECUTION',
-        flow_state_analysis: 'Spotify not connected yet — opening Spotify Connect Guide.',
-        voice_agent_tts: 'Connect your Spotify account first so I can export playlists directly into Spotify. Opening the quick setup guide now.',
-        agent_tool_call: { action: 'OPEN_SPOTIFY_CONNECT_GUIDE', expect_follow_up: false },
+        reasoning_mode: 'JOURNEY_ADVISOR',
+        flow_state_analysis: 'Direct Spotify playlist export is Coming Soon (Official Partner Integration).',
+        voice_agent_tts:
+          'Exporting playlists directly to Spotify is coming soon with official partner support. You can keep, edit, and organize unlimited mixes right inside TuneMind Playlists today, and open any song directly in Spotify.',
+        agent_tool_call: { action: 'ADVISE_ONLY', expect_follow_up: true },
         os_execution_command: { intent: 'NONE', target_player: targetPlayer, search_query: '', suggested_bpm_target: 105 },
-        database_tags: ['open-spotify-connect-guide']
+        database_tags: ['spotify-export-coming-soon']
       };
     }
 
     if (/\b(connect|link|setup|set\s+up|fix|reconnect|troubleshoot)\s+(my\s+)?spotify\b|\bhelp\s+(me\s+)?(connect|link|set\s+up)\s+spotify\b/i.test(userCommandLower)) {
-      const appState = context.app_state;
-      const isPremiumConnected = Boolean(appState?.spotify_premium_connected);
-      const isFreeConnected = Boolean(appState?.spotify_connected && !isPremiumConnected);
-      const userName = appState?.spotify_user_name || 'your Spotify account';
-      const tts = isPremiumConnected
-        ? `You're already connected to Spotify Premium as ${userName}${appState?.spotify_cloud_backup_synced ? ' with encrypted cloud sync active' : ''}. I'm opening the Spotify Connect guide in case you want to check your active device or switch Client ID.`
-        : isFreeConnected
-          ? `You're connected in Spotify Free Smart Mode as ${userName}. Your likes sync to Spotify, and whenever a full track can't play inside TuneMind, I open Spotify directly so you never get stuck in 30-second previews. I'm opening your Spotify settings now.`
-          : `I'm opening the 60-second Spotify Connect setup guide right now. Copy the redirect link, paste your Client ID from Spotify Dashboard, and tap Connect—TuneMind saves it encrypted to your account so you won't have to set it up again.`;
       return {
         calculated_satiety_percentage: 24,
         reasoning_mode: 'DIRECT_EXECUTION',
-        flow_state_analysis: 'Opening TuneMind Spotify Connect Guide.',
-        voice_agent_tts: tts,
-        agent_tool_call: { action: 'OPEN_SPOTIFY_CONNECT_GUIDE', expect_follow_up: false },
+        flow_state_analysis: 'Spotify Direct Account Connect is Coming Soon — Listening Detection works automatically.',
+        voice_agent_tts:
+          'Full Spotify account sync is coming soon as an official partner feature. Good news — TuneMind already detects your Spotify plays automatically through Listening Detection and opens tracks straight in Spotify whenever you pick it as your default player.',
+        agent_tool_call: { action: 'OPEN_SETTINGS', expect_follow_up: false },
         os_execution_command: { intent: 'NONE', target_player: targetPlayer, search_query: '', suggested_bpm_target: 105 },
-        database_tags: ['open-spotify-connect-guide']
+        database_tags: ['spotify-coming-soon-settings']
       };
     }
 
@@ -5085,6 +4850,9 @@ Respond ONLY with a JSON array:
       matchedTrackId: recTrackId,
       matchedSpotifyUri: recSpotifyUri,
       recommendedTrack: recTitle ? { trackId: recTrackId, title: recTitle, artist: recArtist, spotifyUri: recSpotifyUri } : null,
+      candidateTracks: evalResult.agent_tool_call?.candidate_tracks || [],
+      playlistName: evalResult.agent_tool_call?.playlist_name || null,
+      playlistTracks: evalResult.agent_tool_call?.playlist_tracks || [],
       agent_tool_call: evalResult.agent_tool_call,
       os_execution_command: evalResult.os_execution_command
     };

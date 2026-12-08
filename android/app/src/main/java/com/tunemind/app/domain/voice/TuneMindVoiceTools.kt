@@ -835,7 +835,6 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
     private suspend fun execControlPlayback(args: JSONObject): JSONObject {
         val cmd = args.optString("command").trim().lowercase()
         val listener = TuneMindListenerService.instance
-        val isSpotifyPremium = SpotifyPremiumConnectManager.isConnectedAndPremium(appContext)
         val snapPkg = listener?.getActivePlaybackSnapshot()?.packageName
 
         val ok: Boolean = when (cmd) {
@@ -844,7 +843,6 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 if (TuneMindInAppPlayer.hasActiveTrack()) { TuneMindInAppPlayer.pause(); handled = true }
                 if (TuneMindYouTubeEmbedController.hasActiveVideo()) { TuneMindYouTubeEmbedController.pause(); handled = true }
                 if (listener?.pause(snapPkg) == true) handled = true
-                if (!handled && isSpotifyPremium) handled = SpotifyPremiumConnectManager.pausePlayback(appContext)
                 if (handled) host.onPauseUiSync()
                 handled
             }
@@ -853,14 +851,11 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 if (TuneMindInAppPlayer.hasActiveTrack() && TuneMindInAppPlayer.resume()) handled = true
                 if (!handled && TuneMindYouTubeEmbedController.hasActiveVideo() && TuneMindYouTubeEmbedController.resume()) handled = true
                 if (!handled && listener?.play(snapPkg) == true) handled = true
-                if (!handled && isSpotifyPremium) handled = SpotifyPremiumConnectManager.resumePlayback(appContext)
-                // Cold-resume fallback: if Spotify Connect slept after pausing, re-launch the paused track seamlessly
                 if (!handled) {
                     val liveSnap = execGetLivePlaybackState().optJSONObject("now_playing")
                     val pausedTitle = liveSnap?.optString("title").orEmpty().takeIf { it.isNotBlank() && it != "Nothing active" }
                     val pausedArtist = liveSnap?.optString("artist").orEmpty()
                     val pausedUri = liveSnap?.optString("spotify_uri").orEmpty()
-                    val pausedPosMs = liveSnap?.optLong("position_ms", 0L) ?: 0L
                     if (!pausedTitle.isNullOrBlank()) {
                         val playRes = execPlayTrack(JSONObject().apply {
                             put("title", pausedTitle)
@@ -868,21 +863,16 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                             if (pausedUri.isNotBlank()) put("spotify_uri", pausedUri)
                         })
                         handled = playRes.optBoolean("ok", false)
-                        if (handled && pausedPosMs > 2_000L && isSpotifyPremium) {
-                            SpotifyPremiumConnectManager.seekPlayback(appContext, positionMs = pausedPosMs)
-                        }
                     }
                 }
                 if (handled) host.onResumeUiSync()
                 handled
             }
             "next" -> {
-                (listener?.skipNext(snapPkg) == true) ||
-                    (isSpotifyPremium && SpotifyPremiumConnectManager.skipNext(appContext))
+                listener?.skipNext(snapPkg) == true
             }
             "previous" -> {
-                (listener?.skipPrev(snapPkg) == true) ||
-                    (isSpotifyPremium && SpotifyPremiumConnectManager.skipPrevious(appContext))
+                listener?.skipPrev(snapPkg) == true
             }
             "seek_to_ms", "seek_delta_ms" -> {
                 val absMs = if (args.has("position_ms") && !args.isNull("position_ms")) args.optLong("position_ms") else null
@@ -896,7 +886,6 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                         val dest = (absMs ?: (TuneMindInAppPlayer.positionMsFlow.value + (deltaMs ?: 0L))).coerceAtLeast(0L)
                         TuneMindInAppPlayer.seekTo(dest); true
                     }
-                    isSpotifyPremium && SpotifyPremiumConnectManager.seekPlayback(appContext, absMs, deltaMs) -> true
                     listener != null -> {
                         val cur = listener.getActivePlaybackSnapshot(snapPkg)?.positionMs ?: 0L
                         listener.seekTo(snapPkg, (absMs ?: (cur + (deltaMs ?: 0L))).coerceAtLeast(0L))
@@ -907,19 +896,26 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             "set_volume_percent" -> {
                 val pct = args.optInt("volume_percent", 60).coerceIn(0, 100)
                 AudioDeviceObserver.setMediaVolumePercent(appContext, pct, showUi = false)
-                if (isSpotifyPremium) SpotifyPremiumConnectManager.setVolumePercent(appContext, pct)
                 true
             }
-            "set_shuffle" -> isSpotifyPremium && SpotifyPremiumConnectManager.setShuffle(appContext, args.optBoolean("shuffle_enabled", true))
-            "set_repeat_mode" -> isSpotifyPremium && SpotifyPremiumConnectManager.setRepeatMode(appContext, args.optString("repeat_mode", "off"))
-            "transfer_spotify_device" -> isSpotifyPremium && SpotifyPremiumConnectManager.transferPlaybackDevice(appContext, deviceName = args.optString("device_id_or_name")).first
+            "set_shuffle", "set_repeat_mode", "transfer_spotify_device" -> {
+                false
+            }
             else -> return errorResult("Unsupported playback command '$cmd'")
         }
 
         return JSONObject().apply {
             put("ok", ok)
             put("command", cmd)
-            put("detail", if (ok) "Executed '$cmd' successfully." else "No active playback session responded to '$cmd'.")
+            put(
+                "detail",
+                when {
+                    cmd in listOf("set_shuffle", "set_repeat_mode", "transfer_spotify_device") ->
+                        "Remote Spotify Connect control is Coming Soon (Official Partner Integration)."
+                    ok -> "Executed '$cmd' successfully."
+                    else -> "No active local/media session responded to '$cmd'."
+                }
+            )
         }
     }
 
@@ -931,8 +927,6 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         val explicitPlayer = args.optString("target_player").trim()
 
         val registry = MusicProviderRegistry.getInstance(appContext)
-        val spotifyConnected = SpotifyPremiumConnectManager.isConnected(appContext)
-
         val resolvedProviderId = when {
             explicitPlayer.contains("local", true) || explicitPlayer.contains("phone", true) || explicitPlayer.contains("file", true) ->
                 LocalFilesAudioProvider.PROVIDER_ID
@@ -940,24 +934,12 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             explicitPlayer.contains("youtube", true) -> "youtube_music"
             explicitPlayer.contains("boomplay", true) -> "boomplay"
             explicitPlayer.contains("audiomack", true) -> "audiomack"
-            explicitPlayer.contains("tunemind", true) || explicitPlayer.contains("inapp", true) -> TuneMindInAppProvider.PROVIDER_ID
-            spotifyConnected && !registry.hasExplicitDefault() -> SpotifyMusicProvider.PROVIDER_ID
             else -> registry.getPreferredProviderId()
         }
         val provider = registry.getProvider(resolvedProviderId)
         val targetPkg = provider.packageName.ifBlank { resolvedProviderId }
-        val isSpotifyTarget = targetPkg.contains("spotify", true) || resolvedProviderId == SpotifyMusicProvider.PROVIDER_ID
-
         val searchQuery = listOf(rawTitle, rawArtist).filter { it.isNotBlank() }.joinToString(" ")
-        var verifiedUri = MusicPlayerAutoLauncher.extractSpotifyTrackUri(rawUri)
-        if (verifiedUri.isNullOrBlank() && isSpotifyTarget && spotifyConnected) {
-            verifiedUri = SpotifyPremiumConnectManager.searchExactTrackUri(
-                context = appContext,
-                title = rawTitle,
-                artist = rawArtist,
-                query = searchQuery
-            )
-        }
+        val verifiedUri = MusicPlayerAutoLauncher.extractSpotifyTrackUri(rawUri)
 
         val canonical = TrackIdentityResolver.resolveCanonicalIdentity(
             trackId = verifiedUri,
@@ -970,25 +952,23 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             id = canonical.trackId,
             title = rawTitle,
             artist = rawArtist,
-            reason = "Selected by TuneMind Realtime Voice Agent",
+            reason = "Selected by TuneMind Companion",
             confidence = 0.99f,
             trackId = canonical.trackId,
             spotifyUri = verifiedUri
         )
 
-        val spotifyPremium = SpotifyPremiumConnectManager.isConnectedAndPremium(appContext)
-        val isYtmTarget = targetPkg.contains("youtube.music", true) || resolvedProviderId == "youtube_music"
-        // Strictly stay inside TuneMind ONLY for Spotify Premium (silent Connect) and YouTube Music (TuneMind built-in player).
-        // Spotify Free, Boomplay, Audiomack, and other detected external apps open directly to play the track.
-        val neverExternal = (isSpotifyTarget && spotifyPremium) || isYtmTarget
         MusicPlayerAutoLauncher.recordDispatchedTrack(rawTitle)
         host.onTrackDispatched(rawTitle, rawArtist, targetPkg)
 
+        // v1.0 honest playback contract:
+        // - Local device files play inside TuneMind without leaving the app.
+        // - All detected Android streaming apps open cleanly to the searched track/link.
         val launchResult: PlaybackLaunchResult = if (resolvedProviderId == LocalFilesAudioProvider.PROVIDER_ID) {
             if (!PermissionUtils.hasAudioStoragePermission(appContext)) {
                 PlaybackLaunchResult.LaunchFailed(
                     providerId = LocalFilesAudioProvider.PROVIDER_ID,
-                    reason = "Phone audio access isn't granted yet — open Library → Phone Audio (or Search → Local) and tap Allow Audio Access."
+                    reason = "Phone audio access isn't granted yet — open Library → Phone Audio and tap Allow Audio Access."
                 )
             } else if (TuneMindInAppPlayer.playLocalMatch(appContext, rawTitle, rawArtist)) {
                 PlaybackLaunchResult.DirectPlaybackLaunched(
@@ -1004,53 +984,16 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                     reason = "Could not find '$rawTitle' in your downloaded phone audio files."
                 )
             }
-        } else if (isSpotifyTarget && spotifyPremium) {
-            var spRes = SpotifyPremiumConnectManager.playTrackSilently(
-                context = appContext,
-                title = rawTitle,
-                artist = rawArtist,
-                query = searchQuery,
-                spotifyUri = verifiedUri
+        } else if (resolvedProviderId == TuneMindInAppProvider.PROVIDER_ID &&
+            TuneMindInAppPlayer.playLocalMatch(appContext, rawTitle, rawArtist)
+        ) {
+            PlaybackLaunchResult.DirectPlaybackLaunched(
+                providerId = TuneMindInAppProvider.PROVIDER_ID,
+                providerDisplayName = "Phone Audio",
+                trackTitle = rawTitle,
+                destinationUri = TuneMindInAppPlayer.currentUriFlow.value ?: "local",
+                message = "Playing '$rawTitle' from your phone storage inside TuneMind."
             )
-            // If Spotify was deeply asleep in the background on Android, give the newly woken
-            // background service 1.2s to register with Spotify Connect and retry silently once.
-            if (spRes is SpotifyPlayResult.NoActiveDevice) {
-                kotlinx.coroutines.delay(1_200L)
-                spRes = SpotifyPremiumConnectManager.playTrackSilently(
-                    context = appContext,
-                    title = rawTitle,
-                    artist = rawArtist,
-                    query = searchQuery,
-                    spotifyUri = verifiedUri
-                )
-            }
-            when (spRes) {
-                is SpotifyPlayResult.Success -> PlaybackLaunchResult.DirectPlaybackLaunched(
-                    providerId = SpotifyMusicProvider.PROVIDER_ID,
-                    providerDisplayName = "Spotify",
-                    trackTitle = rawTitle,
-                    destinationUri = spRes.trackUri,
-                    message = "Playing '$rawTitle' silently on Spotify (${spRes.deviceName}) without leaving TuneMind."
-                )
-                is SpotifyPlayResult.NoActiveDevice -> PlaybackLaunchResult.LaunchFailed(
-                    providerId = SpotifyMusicProvider.PROVIDER_ID,
-                    reason = "Spotify is deeply asleep in the background and did not wake without opening it. Open Spotify once or allow Spotify background autostart in Android settings, then try again — I kept you inside TuneMind."
-                )
-                is SpotifyPlayResult.PremiumRequired -> PlaybackLaunchResult.LaunchFailed(
-                    providerId = SpotifyMusicProvider.PROVIDER_ID,
-                    reason = spRes.message
-                )
-                is SpotifyPlayResult.Failed -> PlaybackLaunchResult.LaunchFailed(
-                    providerId = SpotifyMusicProvider.PROVIDER_ID,
-                    reason = spRes.reason
-                )
-                SpotifyPlayResult.NotConnected -> PlaybackLaunchResult.LaunchFailed(
-                    providerId = SpotifyMusicProvider.PROVIDER_ID,
-                    reason = "Spotify is not connected in Settings."
-                )
-            }
-        } else if (resolvedProviderId == TuneMindInAppProvider.PROVIDER_ID && !isSpotifyTarget) {
-            registry.launchRecommendation(rec, TuneMindInAppProvider.PROVIDER_ID)
         } else {
             MusicPlayerAutoLauncher.launchWithAutoPlay(
                 context = appContext,
@@ -1060,7 +1003,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 track = rec,
                 query = searchQuery,
                 deepLinkUri = verifiedUri,
-                neverOpenExternalApp = neverExternal
+                neverOpenExternalApp = false
             )
         }
 
@@ -1110,55 +1053,24 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             else -> rawCtx
         }
         val label = args.optString("label", "Spotify Mix").ifBlank { "Spotify Mix" }
-        val shuffle = if (args.has("shuffle_enabled") && !args.isNull("shuffle_enabled")) args.optBoolean("shuffle_enabled") else null
 
-        var res = SpotifyPremiumConnectManager.playSpotifyContextSilently(
-            context = appContext,
-            contextUri = ctxUri,
-            shuffleEnabled = shuffle
-        )
-        if (res is SpotifyPlayResult.NoActiveDevice) {
-            kotlinx.coroutines.delay(1_200L)
-            res = SpotifyPremiumConnectManager.playSpotifyContextSilently(
-                context = appContext,
-                contextUri = ctxUri,
-                shuffleEnabled = shuffle
-            )
-        }
-        return when (res) {
-            is SpotifyPlayResult.Success -> JSONObject().apply {
+        val opened = runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(ctxUri)).apply {
+                setPackage(SpotifyMusicProvider.SPOTIFY_PACKAGE)
+                putExtra(android.content.Intent.EXTRA_REFERRER, Uri.parse("android-app://${appContext.packageName}"))
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        }.isSuccess
+        return if (opened) {
+            JSONObject().apply {
                 put("ok", true)
                 put("context_uri", ctxUri)
                 put("label", label)
-                put("device", res.deviceName)
-                put("detail", "Playing $label silently on ${res.deviceName}.")
+                put("detail", "Opened '$label' directly in Spotify — tap Play if Spotify pauses.")
             }
-            is SpotifyPlayResult.NoActiveDevice -> JSONObject().apply {
-                put("ok", false)
-                put("error", res.message)
-            }
-            is SpotifyPlayResult.PremiumRequired -> {
-                val opened = runCatching {
-                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(ctxUri)).apply {
-                        setPackage(SpotifyMusicProvider.SPOTIFY_PACKAGE)
-                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    appContext.startActivity(intent)
-                }.isSuccess
-                if (opened) {
-                    JSONObject().apply {
-                        put("ok", true)
-                        put("context_uri", ctxUri)
-                        put("label", label)
-                        put("opened_external_spotify_free", true)
-                        put("detail", "Opened '$label' directly in Spotify (Spotify Free accounts open Spotify to play).")
-                    }
-                } else {
-                    errorResult(res.message)
-                }
-            }
-            is SpotifyPlayResult.Failed -> errorResult(res.reason)
-            SpotifyPlayResult.NotConnected -> errorResult("Spotify is not connected.")
+        } else {
+            errorResult("Spotify app could not be opened for '$label'. Direct partner sync is Coming Soon.")
         }
     }
 

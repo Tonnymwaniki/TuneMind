@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
@@ -76,9 +77,15 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+enum class AgentModeTab {
+    CHAT,
+    VOICE
+}
+
 /**
- * Center Screen: Living fluid orb voice companion anchored on the adaptive atmospheric canvas
- * with tactile dimensional mix and now-playing cards plus an interactive palette switcher.
+ * Center Screen: Unified Music Intelligence Companion with seamless switching between:
+ * - [AgentModeTab.CHAT]: Deep Music Chatbot, Global Song Detective, interactive cards & playlist builder
+ * - [AgentModeTab.VOICE]: Living fluid orb voice companion for hands-free in-app & default-player DJ
  */
 @Composable
 fun PulseAgentScreen(
@@ -115,7 +122,14 @@ fun PulseAgentScreen(
     isOrbActive: Boolean = true,
     onOpenPlaylists: () -> Unit = {},
     realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
-    activeToolStatus: String = ""
+    activeToolStatus: String = "",
+    selectedModeTab: AgentModeTab = AgentModeTab.CHAT,
+    onSelectModeTab: (AgentModeTab) -> Unit = {},
+    chatMessages: List<com.tunemind.app.domain.voice.AgentChatMessage> = emptyList(),
+    defaultPlayerName: String = "Your Music App",
+    onSendChatMessage: (String) -> Unit = {},
+    onClearChat: () -> Unit = {},
+    onPlayChatTrack: (com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit = {}
 ) {
     val colors = LocalAdaptiveTheme.current
     val haptics = LocalHapticFeedback.current
@@ -250,9 +264,65 @@ fun PulseAgentScreen(
                 }
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 1b. Seamless Chat | Voice Companion Tab Switcher
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AgentModeSwitcherPill(
+                    label = if (chatMessages.isNotEmpty()) "Chat (${chatMessages.size})" else "Chat",
+                    icon = Icons.Rounded.ChatBubbleOutline,
+                    selected = selectedModeTab == AgentModeTab.CHAT,
+                    accentColor = activeAccent,
+                    onClick = { onSelectModeTab(AgentModeTab.CHAT) },
+                    modifier = Modifier.weight(1f)
+                )
+                AgentModeSwitcherPill(
+                    label = when {
+                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING ||
+                            agentState == AgentState.LISTENING -> "Voice · Listening"
+                        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING ||
+                            agentState == AgentState.SPEAKING -> "Voice · Speaking"
+                        else -> "Voice"
+                    },
+                    icon = Icons.Rounded.GraphicEq,
+                    selected = selectedModeTab == AgentModeTab.VOICE,
+                    accentColor = activeAccent,
+                    onClick = { onSelectModeTab(AgentModeTab.VOICE) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 2. Unboxed Suggested Mix Strip
+            if (selectedModeTab == AgentModeTab.CHAT) {
+                AgentChatTabContent(
+                    messages = chatMessages,
+                    agentState = agentState,
+                    activeAccent = activeAccent,
+                    currentTrackName = currentTrackName,
+                    artistName = artistName,
+                    isMusicPlaying = isMusicPlaying,
+                    defaultPlayerName = defaultPlayerName,
+                    onSendMessage = onSendChatMessage,
+                    onClearChat = onClearChat,
+                    onSwitchToVoice = {
+                        onSelectModeTab(AgentModeTab.VOICE)
+                        onOrbTapped()
+                    },
+                    onPlayTrack = onPlayChatTrack,
+                    onOpenPlaylists = onOpenPlaylists,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+            // 2. Unboxed Suggested Mix Strip (Voice Tab)
             if (dopamineCapsule != null && dopamineCapsule.tracks.isNotEmpty()) {
                 SuggestedMixCard(
                     capsule = dopamineCapsule,
@@ -488,6 +558,48 @@ fun PulseAgentScreen(
                     onClick = onOpenNowPlaying
                 )
             }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentModeSwitcherPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) accentColor.copy(alpha = 0.22f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)) else null,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) accentColor else Color.White.copy(alpha = 0.64f),
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = if (selected) Color(0xFFF8FAFC) else Color.White.copy(alpha = 0.66f),
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

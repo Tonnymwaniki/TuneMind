@@ -44,7 +44,7 @@ router.get('/connection', requireAuth, async (req: Request, res: Response) => {
       connected: true,
       connection: {
         client_id: connection.clientId,
-        refresh_token: connection.refreshToken,
+        has_refresh_token: Boolean(connection.refreshToken),
         display_name: connection.displayName,
         product: connection.product,
         last_device_name: connection.lastDeviceName,

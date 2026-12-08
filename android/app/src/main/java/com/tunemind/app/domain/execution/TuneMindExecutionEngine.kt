@@ -26,8 +26,13 @@ import org.json.JSONObject
 data class PlaylistTrackInput(
     val title: String,
     val artist: String = "",
+    val album: String? = null,
+    val album_art_url: String? = null,
+    val genre: String? = null,
+    val reason: String? = null,
     val spotify_uri: String? = null,
     val track_id: String? = null,
+    val ytm_video_id: String? = null,
     val source_player: String? = null
 )
 
@@ -66,6 +71,7 @@ data class AgentToolCallPayload(
     val mood_or_audience: String? = null,
     val playlist_tracks: List<PlaylistTrackInput> = emptyList(),
     val queue_tracks: List<PlaylistTrackInput> = emptyList(),
+    val candidate_tracks: List<PlaylistTrackInput> = emptyList(),
     val open_playlist_screen: Boolean? = null,
     val sleep_timer_minutes: Int? = null,
     val kids_mode_enabled: Boolean? = null,
@@ -325,14 +331,18 @@ class TuneMindExecutionEngine(private val context: Context) {
 
     fun executeBackendCommand(
         response: ReasoningResponse,
+        speakOutLoud: Boolean = true,
         onBeforeLaunch: (() -> Unit)? = null,
         onFinished: (() -> Unit)? = null,
         onLaunchResult: ((com.tunemind.app.provider.PlaybackLaunchResult) -> Unit)? = null
     ) {
-        Log.d(TAG, "Executing AI Command: ${response.os_execution_command.intent} | Tool: ${response.agent_tool_call?.action} | Query: ${response.os_execution_command.search_query}")
+        Log.d(TAG, "Executing AI Command: ${response.os_execution_command.intent} | Tool: ${response.agent_tool_call?.action} | Speak=$speakOutLoud | Query: ${response.os_execution_command.search_query}")
 
-        // 1. Immediately pause whatever background music was playing so the voice response is crystal clear
-        pauseCurrentMedia()
+        // 1. Pause background music ONLY when speaking out loud OR when switching playback
+        val willPlayOrPause = response.os_execution_command.intent != "NONE"
+        if (speakOutLoud || response.os_execution_command.intent == "OS_MEDIA_PAUSE") {
+            pauseCurrentMedia()
+        }
 
         // If the tool call is SET_VOLUME_PERCENT, adjust system volume right away
         response.agent_tool_call?.volume_percent?.let { targetVol ->
@@ -419,8 +429,8 @@ class TuneMindExecutionEngine(private val context: Context) {
             }
         }
 
-        // Play OpenAI/cloud Base64 MP3 audio (fetching /api/v1/reasoning/tts if missing) — local TTS only when completely offline
-        if (textToSpeak.isNotEmpty() || !response.voice_agent_audio_base64.isNullOrEmpty()) {
+        // Play OpenAI/cloud Base64 MP3 audio ONLY when speakOutLoud is true (Voice tab); silent Chat tab executes immediately
+        if (speakOutLoud && (textToSpeak.isNotEmpty() || !response.voice_agent_audio_base64.isNullOrEmpty())) {
             speakTextWithOpenAIOrOfflineFallback(
                 text = textToSpeak,
                 preloadedBase64 = response.voice_agent_audio_base64,
@@ -524,12 +534,7 @@ class TuneMindExecutionEngine(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "AudioManager pause dispatch notice: ${e.message}")
         }
-        if (!handledBySession && com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnectedAndPremium(context)) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                com.tunemind.app.provider.SpotifyPremiumConnectManager.pausePlayback(context)
-            }
-        }
-        Log.d(TAG, "Executed Multi-Layer OS Media Pause")
+        Log.d(TAG, "Executed OS Media Pause (handledBySession=$handledBySession)")
     }
 
     fun resumeCurrentMedia() {
@@ -565,18 +570,12 @@ class TuneMindExecutionEngine(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "AudioManager play dispatch notice: ${e.message}")
         }
-        if (!handledBySession && com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnectedAndPremium(context)) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                com.tunemind.app.provider.SpotifyPremiumConnectManager.resumePlayback(context)
-            }
-        }
-        Log.d(TAG, "Executed Multi-Layer OS Media Resume")
+        Log.d(TAG, "Executed OS Media Resume (handledBySession=$handledBySession)")
     }
 
     fun skipToNextMedia() {
-        var handledBySession = false
         try {
-            handledBySession = com.tunemind.app.service.TuneMindListenerService.instance?.skipNext() == true
+            com.tunemind.app.service.TuneMindListenerService.instance?.skipNext()
         } catch (e: Exception) {
             Log.w(TAG, "MediaController skipNext notice: ${e.message}")
         }
@@ -588,17 +587,11 @@ class TuneMindExecutionEngine(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "AudioManager next dispatch notice: ${e.message}")
         }
-        if (!handledBySession && com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnectedAndPremium(context)) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                com.tunemind.app.provider.SpotifyPremiumConnectManager.skipNext(context)
-            }
-        }
     }
 
     fun skipToPreviousMedia() {
-        var handledBySession = false
         try {
-            handledBySession = com.tunemind.app.service.TuneMindListenerService.instance?.skipPrev() == true
+            com.tunemind.app.service.TuneMindListenerService.instance?.skipPrev()
         } catch (e: Exception) {
             Log.w(TAG, "MediaController skipPrev notice: ${e.message}")
         }
@@ -609,11 +602,6 @@ class TuneMindExecutionEngine(private val context: Context) {
             audioManager.dispatchMediaKeyEvent(upEvent)
         } catch (e: Exception) {
             Log.w(TAG, "AudioManager prev dispatch notice: ${e.message}")
-        }
-        if (!handledBySession && com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnectedAndPremium(context)) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                com.tunemind.app.provider.SpotifyPremiumConnectManager.skipPrevious(context)
-            }
         }
     }
 
@@ -634,28 +622,13 @@ class TuneMindExecutionEngine(private val context: Context) {
             com.tunemind.app.provider.TuneMindInAppPlayer.seekTo(dest)
             return
         }
-        if (com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnectedAndPremium(context)) {
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                val ok = com.tunemind.app.provider.SpotifyPremiumConnectManager.seekPlayback(
-                    context = context,
-                    positionMs = absPos,
-                    deltaMs = targetDelta
-                )
-                if (!ok) {
-                    val snapPos = com.tunemind.app.service.TuneMindListenerService.instance
-                        ?.getActivePlaybackSnapshot()?.positionMs ?: 0L
-                    val dest = (absPos ?: (snapPos + (targetDelta ?: 0L))).coerceAtLeast(0L)
-                    runCatching { com.tunemind.app.service.TuneMindListenerService.instance?.seekTo(positionMs = dest) }
-                }
-            }
-            return
-        }
         val snapPos = com.tunemind.app.service.TuneMindListenerService.instance
             ?.getActivePlaybackSnapshot()?.positionMs ?: 0L
         val dest = (absPos ?: (snapPos + (targetDelta ?: 0L))).coerceAtLeast(0L)
         runCatching { com.tunemind.app.service.TuneMindListenerService.instance?.seekTo(positionMs = dest) }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun launchSpotifyContextSilently(
         contextUri: String,
         shuffleEnabled: Boolean? = null,
@@ -663,29 +636,29 @@ class TuneMindExecutionEngine(private val context: Context) {
         onLaunchResult: ((com.tunemind.app.provider.PlaybackLaunchResult) -> Unit)? = null
     ) {
         if (contextUri.isBlank()) return
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            val res = com.tunemind.app.provider.SpotifyPremiumConnectManager.playSpotifyContextSilently(
-                context = context,
-                contextUri = contextUri,
-                shuffleEnabled = shuffleEnabled
-            )
-            val mapped = when (res) {
-                is com.tunemind.app.provider.SpotifyPlayResult.Success ->
-                    com.tunemind.app.provider.PlaybackLaunchResult.DirectPlaybackLaunched(
-                        providerId = "spotify",
-                        providerDisplayName = "Spotify",
-                        trackTitle = label,
-                        destinationUri = res.trackUri,
-                        message = "Playing $label silently inside TuneMind via ${res.deviceName}"
-                    )
-                else ->
-                    com.tunemind.app.provider.PlaybackLaunchResult.LaunchFailed(
-                        providerId = "spotify",
-                        reason = res.toString()
-                    )
+        val opened = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(contextUri)).apply {
+                setPackage("com.spotify.music")
+                putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            mainHandler.post { onLaunchResult?.invoke(mapped) }
+            context.startActivity(intent)
+        }.isSuccess
+        val mapped = if (opened) {
+            com.tunemind.app.provider.PlaybackLaunchResult.DirectPlaybackLaunched(
+                providerId = "spotify",
+                providerDisplayName = "Spotify",
+                trackTitle = label,
+                destinationUri = contextUri,
+                message = "Opened $label directly in Spotify."
+            )
+        } else {
+            com.tunemind.app.provider.PlaybackLaunchResult.LaunchFailed(
+                providerId = "spotify",
+                reason = "Could not open Spotify for $label."
+            )
         }
+        mainHandler.post { onLaunchResult?.invoke(mapped) }
     }
 
     fun setSystemMediaVolume(percent: Int) {
@@ -771,13 +744,9 @@ class TuneMindExecutionEngine(private val context: Context) {
                 val isAudiomackTarget = finalPackageName.contains("audiomack", ignoreCase = true)
                 val directBackendSpotifyUri = com.tunemind.app.provider.MusicPlayerAutoLauncher.extractSpotifyTrackUri(spotifyUri)
 
-                // Resolve clean cross-app playable metadata (skip pre-fetch when Spotify Premium Direct Connect is active)
-                val isSpotifyOrInAppTarget = isSpotifyTarget ||
-                    finalProviderId == "tunemind_inapp" ||
-                    finalPackageName.equals("com.tunemind.app", ignoreCase = true)
-                val spotifyPremiumDirectReady = isSpotifyOrInAppTarget &&
-                    com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnectedAndPremium(context)
-                val needsInAppFullStreamId = neverOpenExternalApp && ytmVideoId.isNullOrBlank() && !spotifyPremiumDirectReady
+                // v1.0 compliance: skip remote Spotify Connect API probing; use clean Open Catalog + chosen player handoff
+                val spotifyPremiumDirectReady = false
+                val needsInAppFullStreamId = neverOpenExternalApp && ytmVideoId.isNullOrBlank()
                 val openResolved = if (
                     spotifyPremiumDirectReady ||
                     (
@@ -832,7 +801,8 @@ class TuneMindExecutionEngine(private val context: Context) {
                     spotifyUri = effectiveSpotifyUri
                 )
 
-                val useInAppNow = finalProviderId == "tunemind_inapp" ||
+                val useInAppNow = finalProviderId == "local_files" ||
+                    finalProviderId == "tunemind_inapp" ||
                     finalPackageName.equals("com.tunemind.app", ignoreCase = true)
 
                 val launchRes = if (useInAppNow) {

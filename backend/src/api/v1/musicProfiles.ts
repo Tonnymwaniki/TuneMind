@@ -71,8 +71,45 @@ const songlinkSpotifyCache = new Map<
   CachedEntry<{ spotifyUri: string | null; spotifyUrl: string | null; ytmVideoId: string | null }>
 >();
 const catalogSearchCache = new Map<string, CachedEntry<OpenCatalogSearchResult>>();
+const lyricsSearchCache = new Map<string, CachedEntry<LrcLibSearchHit[]>>();
+const musicBrainzCache = new Map<string, CachedEntry<MusicBrainzHit[]>>();
 const lastFmTagsCache = new Map<string, CachedEntry<string[]>>();
 let cachedAudiusHost: CachedEntry<string | null> | null = null;
+
+export interface LrcLibSearchHit {
+  trackName: string;
+  artistName: string;
+  albumName: string;
+  durationSec: number;
+  snippet: string;
+}
+
+export interface MusicBrainzHit {
+  mbid: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+  isrc: string | null;
+}
+
+export interface GlobalSongDetectiveHit {
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  durationMs: number;
+  albumArtUrl: string | null;
+  previewUrl: string | null;
+  audiusStreamUrl: string | null;
+  ytmVideoId: string | null;
+  spotifyUri: string | null;
+  spotifyUrl: string | null;
+  isrc: string | null;
+  lyricSnippet: string | null;
+  matchSource: 'lyrics_lrclib' | 'musicbrainz' | 'open_catalog' | 'hybrid';
+}
 
 function trimMapIfNeeded<K, V>(map: Map<K, V>, maxSize: number): void {
   if (map.size <= maxSize) return;
@@ -756,6 +793,265 @@ export async function discoverOpenMusicRecommendations(params: {
  * POST /api/v1/music/resolve-profile
  * Resolves a single track played from ANY music player into Deezer/iTunes/Audius/Last.fm/YouTube profile.
  */
+export async function searchLyricsLrcLib(query: string, limit = 5): Promise<LrcLibSearchHit[]> {
+  const clean = (query || '').trim();
+  if (clean.length < 3) return [];
+
+  const bounded = Math.min(8, Math.max(1, Number(limit) || 5));
+  const cacheKey = `${clean.toLowerCase()}::${bounded}`;
+  const now = Date.now();
+  const cached = lyricsSearchCache.get(cacheKey);
+  if (cached && cached.expiresAtMs > now) return cached.value;
+
+  const url = `https://lrclib.net/api/search?q=${encodeURIComponent(clean)}`;
+  if (!isSafeExternalHttpUrl(url)) return [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3800);
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'TuneMind/1.0 (https://tunemind.app)' }
+    }).finally(() => clearTimeout(timer));
+    if (!resp.ok) return [];
+    const rows = (await resp.json()) as any[];
+    if (!Array.isArray(rows)) return [];
+
+    const needleTokens = clean.toLowerCase().split(/\s+/).filter(w => w.length >= 3);
+    const hits: LrcLibSearchHit[] = [];
+    for (const row of rows.slice(0, bounded * 2)) {
+      const trackName = String(row?.trackName || row?.name || '').trim();
+      const artistName = String(row?.artistName || '').trim();
+      if (!trackName || !artistName) continue;
+      const plain = String(row?.plainLyrics || row?.syncedLyrics || '').replace(/\[[0-9:.]+\]/g, ' ');
+      const lines = plain
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean);
+      const matchingLine =
+        lines.find(l => needleTokens.some(tok => l.toLowerCase().includes(tok))) ||
+        lines[0] ||
+        '';
+
+      hits.push({
+        trackName,
+        artistName,
+        albumName: String(row?.albumName || '').trim(),
+        durationSec: Math.max(0, Number(row?.duration || 0)),
+        snippet: matchingLine.slice(0, 140)
+      });
+      if (hits.length >= bounded) break;
+    }
+
+    lyricsSearchCache.set(cacheKey, { value: hits, expiresAtMs: now + CATALOG_CACHE_TTL_MS });
+    trimMapIfNeeded(lyricsSearchCache, 400);
+    return hits;
+  } catch {
+    return [];
+  }
+}
+
+export async function searchMusicBrainzRecordings(query: string, limit = 5): Promise<MusicBrainzHit[]> {
+  const clean = (query || '').trim();
+  if (clean.length < 2) return [];
+
+  const bounded = Math.min(8, Math.max(1, Number(limit) || 5));
+  const cacheKey = `${clean.toLowerCase()}::${bounded}`;
+  const now = Date.now();
+  const cached = musicBrainzCache.get(cacheKey);
+  if (cached && cached.expiresAtMs > now) return cached.value;
+
+  const url = `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(clean)}&limit=${bounded}&fmt=json`;
+  if (!isSafeExternalHttpUrl(url)) return [];
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3800);
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'TuneMind/1.0 (https://tunemind.app)',
+        Accept: 'application/json'
+      }
+    }).finally(() => clearTimeout(timer));
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as any;
+    const recordings = Array.isArray(data?.recordings) ? data.recordings : [];
+
+    const hits: MusicBrainzHit[] = [];
+    for (const rec of recordings) {
+      const title = String(rec?.title || '').trim();
+      const artistCredit = Array.isArray(rec?.['artist-credit']) ? rec['artist-credit'] : [];
+      const artist = artistCredit
+        .map((c: any) => String(c?.name || c?.artist?.name || '').trim())
+        .filter(Boolean)
+        .join(', ');
+      if (!title || !artist) continue;
+      const releases = Array.isArray(rec?.releases) ? rec.releases : [];
+      const album = String(releases[0]?.title || '').trim();
+      const isrcs = Array.isArray(rec?.isrcs) ? rec.isrcs : [];
+      hits.push({
+        mbid: String(rec?.id || '').trim(),
+        title,
+        artist,
+        album,
+        durationMs: Math.max(0, Number(rec?.length || 0)),
+        isrc: isrcs[0] ? String(isrcs[0]).trim() : null
+      });
+      if (hits.length >= bounded) break;
+    }
+
+    musicBrainzCache.set(cacheKey, { value: hits, expiresAtMs: now + CATALOG_CACHE_TTL_MS });
+    trimMapIfNeeded(musicBrainzCache, 400);
+    return hits;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Multi-signal Global Song Detective combining:
+ * 1. LRCLIB open lyrics index (fragment / remembered words)
+ * 2. MusicBrainz global CC0 recording encyclopedia (ISRCs, canonical versions)
+ * 3. Global open catalog (iTunes metadata + Audius streams + YouTube + Songlink cross-app URIs)
+ */
+export async function detectGlobalSongsByMemory(params: {
+  query: string;
+  lyricsHint?: string;
+  artistHint?: string;
+  candidates?: Array<{ title: string; artist?: string }>;
+  kidsSafeOnly?: boolean;
+  limit?: number;
+}): Promise<GlobalSongDetectiveHit[]> {
+  const cleanQuery = (params.query || '').trim();
+  const lyricsHint = (params.lyricsHint || '').trim();
+  const artistHint = (params.artistHint || '').trim();
+  const limit = Math.min(8, Math.max(1, Number(params.limit) || 5));
+
+  const primarySearch = artistHint && !cleanQuery.toLowerCase().includes(artistHint.toLowerCase())
+    ? `${cleanQuery} ${artistHint}`.trim()
+    : cleanQuery;
+
+  const [lrcHits, mbHits, openSearch] = await Promise.all([
+    searchLyricsLrcLib(lyricsHint || cleanQuery, 4),
+    searchMusicBrainzRecordings(primarySearch, 4),
+    primarySearch ? searchOpenMusicCatalog(primarySearch, 'track', artistHint || undefined, limit, Boolean(params.kidsSafeOnly), 0) : Promise.resolve({ search_type: 'track', tracks: [] })
+  ]);
+
+  // Also verify any explicit (title, artist) candidate hypotheses via Open Catalog
+  const hypothesisCandidates = [
+    ...(Array.isArray(params.candidates) ? params.candidates.slice(0, 4) : []),
+    ...lrcHits.slice(0, 3).map(h => ({ title: h.trackName, artist: h.artistName, snippet: h.snippet }))
+  ];
+
+  const verifiedProfiles = await Promise.all(
+    hypothesisCandidates
+      .filter(c => c.title && c.title.trim().length >= 2)
+      .slice(0, 5)
+      .map(async (cand: any) => {
+        const profile = await resolveUniversalTrackProfile(cand.title, cand.artist || artistHint || '');
+        return { profile, snippet: cand.snippet || null, fromLyrics: Boolean(cand.snippet) };
+      })
+  );
+
+  const byKey = new Map<string, GlobalSongDetectiveHit>();
+  const upsert = (item: GlobalSongDetectiveHit) => {
+    const k = buildCanonicalKey(item.title, item.artist);
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, item);
+      return;
+    }
+    byKey.set(k, {
+      ...prev,
+      album: prev.album || item.album,
+      genre: prev.genre || item.genre,
+      durationMs: prev.durationMs || item.durationMs,
+      albumArtUrl: prev.albumArtUrl || item.albumArtUrl,
+      previewUrl: prev.previewUrl || item.previewUrl,
+      audiusStreamUrl: prev.audiusStreamUrl || item.audiusStreamUrl,
+      ytmVideoId: prev.ytmVideoId || item.ytmVideoId,
+      spotifyUri: prev.spotifyUri || item.spotifyUri,
+      spotifyUrl: prev.spotifyUrl || item.spotifyUrl,
+      isrc: prev.isrc || item.isrc,
+      lyricSnippet: prev.lyricSnippet || item.lyricSnippet,
+      matchSource: prev.matchSource !== item.matchSource ? 'hybrid' : prev.matchSource
+    });
+  };
+
+  for (const v of verifiedProfiles) {
+    if (!v.profile) continue;
+    upsert({
+      trackId: v.profile.trackId,
+      title: v.profile.cleanTitle,
+      artist: v.profile.cleanArtist,
+      album: v.profile.albumName || '',
+      genre: v.profile.genres[0] || '',
+      durationMs: 0,
+      albumArtUrl: v.profile.albumArtUrl,
+      previewUrl: v.profile.previewUrl,
+      audiusStreamUrl: v.profile.audiusStreamUrl,
+      ytmVideoId: v.profile.ytmVideoId,
+      spotifyUri: v.profile.spotifyUri,
+      spotifyUrl: v.profile.spotifyUrl,
+      isrc: null,
+      lyricSnippet: v.snippet,
+      matchSource: v.fromLyrics ? 'lyrics_lrclib' : 'open_catalog'
+    });
+  }
+
+  for (const hit of openSearch.tracks || []) {
+    const canonical = resolveCanonicalTrackIdentity({
+      trackId: hit.trackId,
+      title: hit.title,
+      artist: hit.artist
+    });
+    upsert({
+      trackId: canonical.trackId,
+      title: hit.title,
+      artist: hit.artist,
+      album: hit.album || '',
+      genre: hit.genre || '',
+      durationMs: hit.durationMs || 0,
+      albumArtUrl: hit.albumArtUrl,
+      previewUrl: hit.previewUrl,
+      audiusStreamUrl: hit.audiusStreamUrl,
+      ytmVideoId: hit.ytmVideoId,
+      spotifyUri: null,
+      spotifyUrl: null,
+      isrc: null,
+      lyricSnippet: null,
+      matchSource: 'open_catalog'
+    });
+  }
+
+  for (const mb of mbHits) {
+    const canonical = resolveCanonicalTrackIdentity({
+      title: mb.title,
+      artist: mb.artist
+    });
+    upsert({
+      trackId: canonical.trackId,
+      title: mb.title,
+      artist: mb.artist,
+      album: mb.album || '',
+      genre: '',
+      durationMs: mb.durationMs || 0,
+      albumArtUrl: null,
+      previewUrl: null,
+      audiusStreamUrl: null,
+      ytmVideoId: null,
+      spotifyUri: null,
+      spotifyUrl: null,
+      isrc: mb.isrc,
+      lyricSnippet: null,
+      matchSource: 'musicbrainz'
+    });
+  }
+
+  return Array.from(byKey.values()).slice(0, limit);
+}
+
 router.post('/resolve-profile', async (req: Request, res: Response) => {
   try {
     const title = String(req.body?.title || '').trim();
@@ -828,6 +1124,35 @@ router.get('/search', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('[MusicProfiles] /search error:', err?.message || err);
     return res.status(500).json({ error: 'Catalog search failed' });
+  }
+});
+
+/**
+ * GET /api/v1/music/detect?q=...&lyrics=...&artist=...
+ * Multi-signal Song Detective endpoint (LRCLIB + MusicBrainz + iTunes/Audius + YouTube + Songlink).
+ */
+router.get('/detect', async (req: Request, res: Response) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const lyrics = String(req.query.lyrics || '').trim();
+    const artist = String(req.query.artist || '').trim();
+    if (!q && !lyrics) {
+      return res.status(400).json({ error: 'Missing query (q or lyrics)' });
+    }
+    const limit = Math.min(8, Math.max(1, parseInt(String(req.query.limit || '5'), 10) || 5));
+    const kidsSafeOnly = String(req.query.kids_safe || 'false') === 'true';
+    const matches = await detectGlobalSongsByMemory({
+      query: q || lyrics,
+      lyricsHint: lyrics || undefined,
+      artistHint: artist || undefined,
+      kidsSafeOnly,
+      limit
+    });
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.json({ status: 'ok', count: matches.length, matches });
+  } catch (err: any) {
+    console.error('[MusicProfiles] /detect error:', err?.message || err);
+    return res.status(500).json({ error: 'Song detection failed' });
   }
 });
 

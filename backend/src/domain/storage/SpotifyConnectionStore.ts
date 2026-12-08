@@ -36,6 +36,10 @@ function resolveEncryptionKey(): Buffer | null {
     return crypto.createHash('sha256').update(`tunemind-spotify-v1:${dedicated}`).digest();
   }
 
+  if (process.env.NODE_ENV === 'production') {
+    return null;
+  }
+
   const fallbackSeed = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_JWT_SECRET ||

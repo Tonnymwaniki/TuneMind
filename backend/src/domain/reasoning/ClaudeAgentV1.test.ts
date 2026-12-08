@@ -2,24 +2,25 @@ import { ClaudeMusicReasoningProvider } from './ClaudeMusicReasoningProvider';
 import { TrackCardStore } from '../storage/TrackCardStore';
 import { SpotifyUserApiClient } from '../spotify/SpotifyUserApiClient';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
+import * as musicProfiles from '../../api/v1/musicProfiles';
 
-describe('ClaudeMusicReasoningProvider v1 Spotify Premium Agent', () => {
+describe('ClaudeMusicReasoningProvider v1 Global Song Detective & Compliant Agent', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test('isDirectPlaySongCommand keeps conversational mood expressions in proposal dialogue while allowing explicit play on Spotify Premium Connect', () => {
+  test('isDirectPlaySongCommand keeps conversational mood expressions in proposal dialogue while allowing explicit play', () => {
     expect(
       ClaudeMusicReasoningProvider.isDirectPlaySongCommand({
         userCommandRaw: 'I feel stressed today',
-        hasSpotifyPremiumConnected: true
+        hasSpotifyPremiumConnected: false
       })
     ).toBe(false);
 
     expect(
       ClaudeMusicReasoningProvider.isDirectPlaySongCommand({
         userCommandRaw: "I'm feeling tired after work, maybe play something chill?",
-        hasSpotifyPremiumConnected: true
+        hasSpotifyPremiumConnected: false
       })
     ).toBe(false);
 
@@ -31,7 +32,7 @@ describe('ClaudeMusicReasoningProvider v1 Spotify Premium Agent', () => {
     ).toBe(true);
   });
 
-  test('executes dual-source TrackCard + Spotify tools, redacts raw OAuth token from Claude prompt, and proposes mood track conversationally', async () => {
+  test('executes TrackCard + resolve_song_from_memory tools with ZERO Spotify Web API calls, redacts bearer tokens, and returns candidate_tracks', async () => {
     const uid = 'v1-agent-test-user';
     await TrackCardStore.syncSnapshot(uid, {
       track_cards: [
@@ -69,30 +70,31 @@ describe('ClaudeMusicReasoningProvider v1 Spotify Premium Agent', () => {
       circadianPatternNotes: ['Calm evening rotation']
     });
 
-    jest.spyOn(SpotifyUserApiClient.prototype, 'hasLiveAuth').mockResolvedValue(true);
-    jest.spyOn(SpotifyUserApiClient.prototype, 'searchSpotify').mockResolvedValue({
-      connected: true,
-      tracks: [
-        {
-          spotify_id: '0123456789abcdefghijkl',
-          spotify_uri: 'spotify:track:0123456789abcdefghijkl',
-          title: 'Suzanna',
-          artist: 'Sauti Sol',
-          album: 'Midnight Train',
-          duration_ms: 228000,
-          popularity: 74,
-          explicit: false
-        }
-      ],
-      artists: [],
-      playlists: [],
-      albums: []
-    });
+    const spSpy = jest.spyOn(SpotifyUserApiClient.prototype, 'searchSpotify');
+    jest.spyOn(musicProfiles, 'detectGlobalSongsByMemory').mockResolvedValue([
+      {
+        trackId: 'tm_suzanna_sauti_sol',
+        title: 'Suzanna',
+        artist: 'Sauti Sol',
+        album: 'Midnight Train',
+        genre: 'Afro-Pop',
+        durationMs: 228000,
+        albumArtUrl: 'https://example.com/art.jpg',
+        previewUrl: null,
+        audiusStreamUrl: null,
+        ytmVideoId: 'ytm_suzanna',
+        spotifyUri: 'spotify:track:0123456789abcdefghijkl',
+        spotifyUrl: 'https://open.spotify.com/track/0123456789abcdefghijkl',
+        isrc: null,
+        lyricSnippet: 'Oh Suzanna senorita...',
+        matchSource: 'lyrics_lrclib'
+      }
+    ]);
 
     const provider = new ClaudeMusicReasoningProvider();
     jest.spyOn(provider, 'isAvailable').mockResolvedValue(true);
     jest.spyOn(provider, 'lookupOpenCatalogTrack').mockResolvedValue({
-      trackId: 'spotify:track:0123456789abcdefghijkl',
+      trackId: 'tm_suzanna_sauti_sol',
       title: 'Suzanna',
       artist: 'Sauti Sol',
       album: 'Midnight Train',
@@ -107,7 +109,16 @@ describe('ClaudeMusicReasoningProvider v1 Spotify Premium Agent', () => {
         return {
           content: [
             { type: 'tool_use', id: 'tc_cards', name: 'query_tunemind_track_cards', input: { filter: 'overplayed' } },
-            { type: 'tool_use', id: 'tc_sp', name: 'search_spotify_live', input: { query: 'Sauti Sol acoustic calm', types: ['track'] } }
+            {
+              type: 'tool_use',
+              id: 'tc_detective',
+              name: 'resolve_song_from_memory',
+              input: {
+                query: 'Sauti Sol Suzanna acoustic calm',
+                lyrics_snippet: 'Oh Suzanna senorita',
+                candidate_guesses: [{ title: 'Suzanna', artist: 'Sauti Sol' }]
+              }
+            }
           ]
         };
       }) as any)
@@ -120,14 +131,14 @@ describe('ClaudeMusicReasoningProvider v1 Spotify Premium Agent', () => {
               id: 'tc_submit',
               name: 'submit_agent_turn',
               input: {
-                voice_agent_tts: "Sounds like you need some breathing room. Your heavy Afrobeats track is sitting at high repetition, so how about something warm and grounded like Suzanna by Sauti Sol? Want me to put that on, or go even softer?",
-                flow_state_analysis: 'Mood curation: calm acoustic unwind after overplayed track',
+                voice_agent_tts:
+                  'Sounds like Suzanna by Sauti Sol! Want me to open it in your default player or build a mellow mix around it?',
+                flow_state_analysis: 'Global Song Detective + mood curation',
                 calculated_satiety_percentage: 24,
                 action: 'PROPOSE_TRACK',
                 track_title: 'Suzanna',
                 track_artist: 'Sauti Sol',
                 spotify_uri: 'spotify:track:0123456789abcdefghijkl',
-                never_open_external_app: true,
                 expect_follow_up: true
               }
             }
@@ -141,20 +152,21 @@ describe('ClaudeMusicReasoningProvider v1 Spotify Premium Agent', () => {
       timestamp_utc: new Date().toISOString(),
       circadian_daypart: 'Evening',
       current_track: { title: 'Standing By', artist: '', source_player: 'com.spotify.music' },
-      user_command: 'I feel stressed today',
+      user_command: 'What is that Sauti Sol song that says Oh Suzanna senorita',
       rolling_history: [],
       current_satiety_percentage: 50,
       spotify_access_token: secretToken,
-      app_state: { spotify_premium_connected: true, stay_in_tunemind_enabled: true }
+      app_state: { spotify_premium_connected: false, stay_in_tunemind_enabled: true }
     });
 
+    expect(spSpy).not.toHaveBeenCalled();
     expect(callSpy).toHaveBeenCalledTimes(2);
     expect(capturedPrompts.join(' ')).not.toContain(secretToken);
     expect(capturedPrompts[1]).toContain('Overplayed Banger');
-    expect(capturedPrompts[1]).toContain('spotify:track:0123456789abcdefghijkl');
+    expect(capturedPrompts[1]).toContain('lyrics_lrclib');
     expect(result.agent_tool_call?.action).toBe('PROPOSE_TRACK');
     expect(result.agent_tool_call?.track_title).toBe('Suzanna');
-    expect(result.agent_tool_call?.spotify_uri).toBe('spotify:track:0123456789abcdefghijkl');
+    expect(result.agent_tool_call?.candidate_tracks?.[0]?.title).toBe('Suzanna');
     expect(result.agent_tool_call?.expect_follow_up).toBe(true);
     expect(result.os_execution_command.intent).toBe('NONE');
   });

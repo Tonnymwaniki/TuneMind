@@ -46,8 +46,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object MusicPlayerAutoLauncher {
     private const val TAG = "MusicPlayerAutoLauncher"
-    private const val GOOGLE_ASSISTANT_REFERRER =
-        "android-app://com.google.android.googlequicksearchbox/https/www.google.com"
     private const val RETURN_CHANNEL_ID = "tunemind_quick_return_banner_v2"
     private const val RETURN_NOTIFICATION_ID = 4409
     const val ACTION_RECOVER_PLAYBACK_IN_TUNEMIND = "com.tunemind.app.ACTION_RECOVER_PLAYBACK_IN_TUNEMIND"
@@ -115,14 +113,28 @@ object MusicPlayerAutoLauncher {
     var lastDispatchedAtMs: Long = 0L
         private set
 
-    fun wasRecentlyDispatched(title: String?, windowMs: Long = 12_000L): Boolean {
+    fun recordDispatchedTrack(title: String?) {
+        val clean = title?.trim().orEmpty()
+        if (clean.isBlank()) return
+        lastDispatchedTrackTitle = clean
+        lastDispatchedAtMs = System.currentTimeMillis()
+    }
+
+    fun wasAnyTrackRecentlyDispatched(windowMs: Long = 18_000L): Boolean {
+        val last = lastDispatchedTrackTitle.trim()
+        if (last.isBlank()) return false
+        return (System.currentTimeMillis() - lastDispatchedAtMs) <= windowMs
+    }
+
+    fun wasRecentlyDispatched(title: String?, windowMs: Long = 20_000L): Boolean {
         val clean = title?.trim().orEmpty()
         val last = lastDispatchedTrackTitle.trim()
         if (clean.isBlank() || last.isBlank()) return false
         if ((System.currentTimeMillis() - lastDispatchedAtMs) > windowMs) return false
         return clean.equals(last, ignoreCase = true) ||
             clean.contains(last, ignoreCase = true) ||
-            last.contains(clean, ignoreCase = true)
+            last.contains(clean, ignoreCase = true) ||
+            com.tunemind.app.domain.memory.ListeningPlayDeduplicator.isSameTrack(clean, null, null, last, null, null)
     }
 
     /**
@@ -325,6 +337,7 @@ object MusicPlayerAutoLauncher {
         return strictNoSwitch && !ytmVideoId.isNullOrBlank()
     }
 
+    @Suppress("UNUSED_PARAMETER")
     internal fun shouldTrySpotifyPremiumConnect(
         targetPkg: String?,
         providerId: String?,
@@ -332,25 +345,9 @@ object MusicPlayerAutoLauncher {
         strictNoSwitch: Boolean,
         isSpotifyPremiumConnected: Boolean
     ): Boolean {
-        if (!isSpotifyPremiumConnected) return false
-        val pkgLower = targetPkg?.trim()?.lowercase().orEmpty()
-        val idLower = providerId?.trim()?.lowercase().orEmpty()
-        val isExplicitOtherExternalApp =
-            pkgLower.contains("boomplay") || idLower == "boomplay" ||
-                pkgLower.contains("audiomack") || idLower == "audiomack" ||
-                pkgLower.contains("youtube") || idLower == "youtube_music" ||
-                pkgLower.contains("deezer") || idLower == "deezer" ||
-                pkgLower.contains("soundcloud") || idLower == "soundcloud"
-        if (isExplicitOtherExternalApp) return false
-        val isSpotifyOrInAppTarget = pkgLower.contains("spotify") ||
-            idLower == "spotify" ||
-            pkgLower.isBlank() ||
-            pkgLower == "tunemind_inapp" ||
-            pkgLower == "com.tunemind.app" ||
-            pkgLower == "unknown_player" ||
-            idLower == "tunemind_inapp" ||
-            idLower.isBlank()
-        return isSpotifyOrInAppTarget && (stayInTuneMind || strictNoSwitch || pkgLower.contains("spotify") || idLower == "spotify" || idLower == "tunemind_inapp")
+        // v1.0 compliance: Direct Spotify Web API Connect playback control is Coming Soon
+        // (Official Partner Integration). Local audio files play in-app; streaming apps launch cleanly.
+        return false
     }
 
     private fun launchHybridPlayback(
@@ -546,12 +543,17 @@ object MusicPlayerAutoLauncher {
                 )
             }
             if (neverOpenExternalApp && isYtmTarget) {
-                return LaunchOutcome(
-                    launched = false,
-                    usedInAppPlayer = false,
-                    destinationUri = null,
-                    detailMessage = "Could not load '$cleanTitle' inside TuneMind's built-in YouTube player."
-                )
+                val hasExternalYouTubeApp = YouTubeMusicProvider().isInstalled(context) ||
+                    runCatching { context.packageManager.getPackageInfo("com.google.android.youtube", 0) }.isSuccess
+                if (!hasExternalYouTubeApp) {
+                    return LaunchOutcome(
+                        launched = false,
+                        usedInAppPlayer = false,
+                        destinationUri = null,
+                        detailMessage = "Could not load '$cleanTitle' inside TuneMind's built-in YouTube player."
+                    )
+                }
+                Log.i(TAG, "Built-in YouTube videoId unavailable for '$cleanTitle' — falling back cleanly to external YouTube Music handoff")
             }
         }
 
@@ -774,16 +776,53 @@ object MusicPlayerAutoLauncher {
             "https://music.youtube.com/watch?v=${resolvedLinks!!.ytmVideoId}"
         } else null
 
-        // A. Exact YouTube Music watch URL if resolved
+        // A. For YouTube Music / YouTube external handoff, prefer MEDIA_PLAY_FROM_SEARCH first
+        // so YouTube Music actually starts playback instead of landing on a paused watch page.
+        val isGenericYoutube = targetPkg?.equals("com.google.android.youtube", ignoreCase = true) == true
+        if ((isYtmTarget || isGenericYoutube) && targetPkg != null && fullSearchQuery.isNotBlank()) {
+            try {
+                val ytSearchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    putExtra(SearchManager.QUERY, fullSearchQuery)
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+                    if (cleanTitle.isNotBlank()) putExtra(MediaStore.EXTRA_MEDIA_TITLE, cleanTitle)
+                    if (cleanArtist.isNotBlank()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, cleanArtist)
+                    putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
+                    setPackage(targetPkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                runOrDeferExternalLaunch {
+                    runCatching { context.startActivity(ytSearchIntent) }
+                    scheduleAutoPlayKicker(
+                        context = context,
+                        targetPackage = targetPkg,
+                        displayName = displayName,
+                        track = track,
+                        overrideQuery = fullSearchQuery,
+                        previousTitle = previousTitle,
+                        spotifyUri = null,
+                        ytmVideoId = resolvedLinks?.ytmVideoId,
+                        autoReturnOnPlay = false
+                    )
+                    postReturnToTuneMindNotification(context, cleanTitle.ifBlank { track.title }, displayName)
+                }
+                return LaunchOutcome(
+                    launched = true,
+                    usedInAppPlayer = false,
+                    destinationUri = "search:$targetPkg",
+                    detailMessage = "Playing '$cleanTitle' in $displayName."
+                )
+            } catch (e: Exception) {
+                Log.d(TAG, "YouTube MEDIA_PLAY_FROM_SEARCH failed, falling back to watch URL: ${e.message}")
+            }
+        }
+
+        // A1. Exact YouTube Music watch URL if MEDIA_PLAY_FROM_SEARCH was rejected
         if (!precisionWatchUrl.isNullOrBlank()) {
             try {
                 val ytmIntent = Intent(Intent.ACTION_VIEW, Uri.parse(precisionWatchUrl)).apply {
                     if (targetPkg != null) setPackage(targetPkg)
-                    putExtra(Intent.EXTRA_REFERRER, Uri.parse(GOOGLE_ASSISTANT_REFERRER))
-                    putExtra("android.intent.extra.START_PLAYBACK", true)
-                    putExtra("autostart", true)
-                    putExtra("play", true)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
                 runOrDeferExternalLaunch {
                     runCatching { context.startActivity(ytmIntent) }
@@ -818,9 +857,6 @@ object MusicPlayerAutoLauncher {
                 val spotifyTrackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(exactSpotifyUri)).apply {
                     if (targetPkg != null) setPackage(targetPkg)
                     putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
-                    putExtra("android.intent.extra.START_PLAYBACK", true)
-                    putExtra("autostart", true)
-                    putExtra("play", true)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
                 runOrDeferExternalLaunch {
@@ -863,11 +899,7 @@ object MusicPlayerAutoLauncher {
                     if (cleanTitle.isNotBlank()) putExtra(MediaStore.EXTRA_MEDIA_TITLE, cleanTitle)
                     if (cleanArtist.isNotBlank()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, cleanArtist)
                     if (!exactSpotifyUri.isNullOrBlank()) putExtra("uri", exactSpotifyUri)
-                    putExtra(Intent.EXTRA_REFERRER, Uri.parse(GOOGLE_ASSISTANT_REFERRER))
-                    putExtra("android.intent.extra.REFERRER_NAME", GOOGLE_ASSISTANT_REFERRER)
-                    putExtra("android.intent.extra.START_PLAYBACK", true)
-                    putExtra("autostart", true)
-                    putExtra("play", true)
+                    putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
                     setPackage(targetPkg)
                     addFlags(
                         if (isSpotifyTarget) {
@@ -916,14 +948,21 @@ object MusicPlayerAutoLauncher {
             ?: resolvedLinks?.deezerUrl
         if (!fallbackLink.isNullOrBlank()) {
             try {
-                val uriIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackLink)).apply {
-                    if (targetPkg != null && !fallbackLink.startsWith("https://www.deezer.com")) {
+                val attributedFallback = if (fallbackLink.startsWith("https://open.spotify.com", ignoreCase = true)) {
+                    val uri = Uri.parse(fallbackLink)
+                    if (uri.getQueryParameter("utm_campaign").isNullOrBlank()) {
+                        uri.buildUpon()
+                            .appendQueryParameter("utm_source", "tunemind")
+                            .appendQueryParameter("utm_campaign", "tunemind_android")
+                            .build()
+                            .toString()
+                    } else fallbackLink
+                } else fallbackLink
+                val uriIntent = Intent(Intent.ACTION_VIEW, Uri.parse(attributedFallback)).apply {
+                    if (targetPkg != null && !attributedFallback.startsWith("https://www.deezer.com")) {
                         setPackage(targetPkg)
                     }
-                    putExtra(Intent.EXTRA_REFERRER, Uri.parse(GOOGLE_ASSISTANT_REFERRER))
-                    putExtra("android.intent.extra.START_PLAYBACK", true)
-                    putExtra("autostart", true)
-                    putExtra("play", true)
+                    putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
                     addFlags(
                         if (isSpotifyTarget) {
                             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP

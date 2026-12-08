@@ -53,6 +53,19 @@ data class PendingProposedTrack(
     val spotifyUri: String? = null
 )
 
+data class AgentChatMessage(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val isUser: Boolean,
+    val text: String,
+    val flowNote: String? = null,
+    val tracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
+    val playlistName: String? = null,
+    val playlistTracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
+    val actionTag: String? = null,
+    val isFromVoice: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 class AgentVoiceManager(
     private val context: Context,
     private val getNowPlaying: (() -> com.tunemind.app.ui.NowPlayingObservation?)? = null,
@@ -90,8 +103,49 @@ class AgentVoiceManager(
     private val _pendingProposedTrackFlow = MutableStateFlow<PendingProposedTrack?>(null)
     val pendingProposedTrackFlow: StateFlow<PendingProposedTrack?> = _pendingProposedTrackFlow
 
+    private val _chatMessagesFlow = MutableStateFlow<List<AgentChatMessage>>(emptyList())
+    val chatMessagesFlow: StateFlow<List<AgentChatMessage>> = _chatMessagesFlow
+
+    @Volatile
+    private var lastTurnOriginatedFromChatText: Boolean = false
+
     @Volatile
     private var clientPendingProposedTrack: PendingProposedTrack? = null
+
+    fun submitChatTextMessage(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        stopMicrophoneStream()
+        stopNativeSpeechRecognizer()
+        executionEngine.stopSpeaking()
+        wasTurnTriggeredByWakeWord = false
+        lastTurnOriginatedFromChatText = true
+        _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+            isUser = true,
+            text = clean,
+            isFromVoice = false
+        )
+        processFinalTranscriptWithFallback(clean)
+    }
+
+    fun appendExternalVoiceChatTurn(
+        isUser: Boolean,
+        text: String,
+        flowNote: String? = null
+    ) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+            isUser = isUser,
+            text = clean,
+            flowNote = flowNote,
+            isFromVoice = true
+        )
+    }
+
+    fun clearChatMessages() {
+        _chatMessagesFlow.value = emptyList()
+    }
 
     @Volatile
     private var lastUserTranscript: String = ""
@@ -2145,7 +2199,8 @@ class AgentVoiceManager(
         freshnessPercent: Int = 92,
         spotifyUri: String? = null,
         targetPlayer: String = "tunemind_inapp",
-        trackId: String? = null
+        trackId: String? = null,
+        silentChatMode: Boolean = true
     ) {
         errorResetJob?.cancel()
         stopMicrophoneStream()
@@ -2178,6 +2233,14 @@ class AgentVoiceManager(
         lastUserTranscript = dynamicPrompt
         _flowAnalysisFlow.value = "Mood DNA: ${mood.label} • $freshnessPercent% Dopamine Readiness"
         _agentSatietyFlow.value = (100 - freshnessPercent).coerceIn(10, 90)
+        if (silentChatMode) {
+            lastTurnOriginatedFromChatText = true
+            _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+                isUser = true,
+                text = "Break down \"$cleanTitle\"$artistPart ($freshnessPercent% freshness) for me.",
+                isFromVoice = false
+            )
+        }
         setThinkingState()
         processFinalTranscriptWithFallback(dynamicPrompt)
     }
@@ -2986,8 +3049,15 @@ class AgentVoiceManager(
                         com.tunemind.app.domain.execution.PlaylistTrackInput(
                             title = t,
                             artist = obj.optString("artist", "").ifBlank { obj.optString("track_artist", "") }.trim(),
+                            album = obj.optString("album", "").takeIf { it.isNotBlank() },
+                            album_art_url = obj.optString("album_art_url", "").takeIf { it.isNotBlank() }
+                                ?: obj.optString("albumArtUrl", "").takeIf { it.isNotBlank() },
+                            genre = obj.optString("genre", "").takeIf { it.isNotBlank() },
+                            reason = obj.optString("reason", "").takeIf { it.isNotBlank() },
                             spotify_uri = normalizePlayableSpotifyUri(obj.optString("spotify_uri", "").takeIf { it.isNotBlank() }),
                             track_id = obj.optString("track_id", "").takeIf { it.isNotBlank() } ?: obj.optString("trackId", "").takeIf { it.isNotBlank() },
+                            ytm_video_id = obj.optString("ytm_video_id", "").takeIf { it.isNotBlank() }
+                                ?: obj.optString("ytmVideoId", "").takeIf { it.isNotBlank() },
                             source_player = obj.optString("source_player", "").takeIf { it.isNotBlank() }
                         )
                     )
@@ -2998,6 +3068,7 @@ class AgentVoiceManager(
 
         val parsedPlaylistTracks = parseTrackInputArray(toolObj?.optJSONArray("playlist_tracks"))
         val parsedQueueTracks = parseTrackInputArray(toolObj?.optJSONArray("queue_tracks"))
+        val parsedCandidateTracks = parseTrackInputArray(toolObj?.optJSONArray("candidate_tracks"))
 
         val extraActionsList = mutableListOf<com.tunemind.app.domain.execution.AgentToolCallPayload>()
         val extraArr = toolObj?.optJSONArray("extra_actions")
@@ -3106,6 +3177,7 @@ class AgentVoiceManager(
             mood_or_audience = toolObj?.optString("mood_or_audience", "")?.takeIf { it.isNotBlank() },
             playlist_tracks = parsedPlaylistTracks,
             queue_tracks = parsedQueueTracks,
+            candidate_tracks = parsedCandidateTracks,
             open_playlist_screen = if (toolObj != null && toolObj.has("open_playlist_screen")) toolObj.optBoolean("open_playlist_screen") else null,
             sleep_timer_minutes = if (toolObj != null && toolObj.has("sleep_timer_minutes")) toolObj.optInt("sleep_timer_minutes", 0) else null,
             kids_mode_enabled = if (toolObj != null && toolObj.has("kids_mode_enabled")) toolObj.optBoolean("kids_mode_enabled") else null,
@@ -3171,6 +3243,39 @@ class AgentVoiceManager(
             trackId = finalCanonicalTrackId
         )
 
+        val isChatTurn = lastTurnOriginatedFromChatText
+        lastTurnOriginatedFromChatText = false
+
+        val fallbackSingleTrackCard = if (
+            parsedCandidateTracks.isEmpty() &&
+            !rawTrackTitle.isNullOrBlank() &&
+            (effectiveAction == "PROPOSE_TRACK" || effectiveAction == "PLAY_TRACK_NOW" || effectiveAction == "LAUNCH_DOPAMINE_CAPSULE")
+        ) {
+            listOf(
+                com.tunemind.app.domain.execution.PlaylistTrackInput(
+                    title = rawTrackTitle,
+                    artist = rawTrackArtist.orEmpty(),
+                    spotify_uri = resolvedSpotifyUri,
+                    track_id = finalCanonicalTrackId,
+                    ytm_video_id = rawYtmVideoId
+                )
+            )
+        } else emptyList()
+
+        val cardsForMessage = if (parsedCandidateTracks.isNotEmpty()) parsedCandidateTracks else fallbackSingleTrackCard
+        if (responseObj.voice_agent_tts.isNotBlank() || cardsForMessage.isNotEmpty() || parsedPlaylistTracks.isNotEmpty()) {
+            _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+                isUser = false,
+                text = responseObj.voice_agent_tts,
+                flowNote = effectiveFlowAnalysis.takeIf { it.isNotBlank() && it != responseObj.voice_agent_tts },
+                tracks = cardsForMessage,
+                playlistName = toolPayload.playlist_name,
+                playlistTracks = parsedPlaylistTracks,
+                actionTag = effectiveAction,
+                isFromVoice = !isChatTurn
+            )
+        }
+
         mainHandler.post {
             onToolActionExecuted?.invoke(toolPayload)
         }
@@ -3191,6 +3296,7 @@ class AgentVoiceManager(
         markPostAudioCooldown(4_500L)
         executionEngine.executeBackendCommand(
             response = responseObj,
+            speakOutLoud = !isChatTurn,
             onBeforeLaunch = {
                 mainHandler.post {
                     markPostAudioCooldown(4_500L)
@@ -3215,7 +3321,7 @@ class AgentVoiceManager(
                 mainHandler.post {
                     isExecutingAutonomousHandover = false
                     markPostAudioCooldown(4_500L)
-                    val allowFollowUp = isAppInForeground
+                    val allowFollowUp = isAppInForeground && !isChatTurn
                     if (allowFollowUp && toolPayload.expect_follow_up && responseObj.os_execution_command.intent == "NONE") {
                         Log.d(TAG, "Waiting for user follow-up/approval in dialogue; re-opening mic in 220ms...")
                         _agentState.value = AgentState.IDLE
@@ -3351,6 +3457,13 @@ class AgentVoiceManager(
             return
         }
         lastUserTranscript = cleaned
+        if (!lastTurnOriginatedFromChatText && !cleaned.startsWith("AUTO_CURATE_NEXT_TRACK", ignoreCase = true)) {
+            _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+                isUser = true,
+                text = cleaned,
+                isFromVoice = true
+            )
+        }
         hasCompletedCloudTurn = false
 
         setThinkingState()

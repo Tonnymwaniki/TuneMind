@@ -296,40 +296,24 @@ class ProviderModelTest {
 
     @Test
     fun testSpotifyPremiumConnectTierRouting() {
-        assertTrue(
+        // v1.0 compliance: Direct remote Spotify Connect API playback control is Coming Soon (Official Partner).
+        // shouldTrySpotifyPremiumConnect cleanly stays false across all targets.
+        assertFalse(
             MusicPlayerAutoLauncher.shouldTrySpotifyPremiumConnect(
                 targetPkg = "com.spotify.music",
                 providerId = "spotify",
                 stayInTuneMind = true,
-                strictNoSwitch = false,
-                isSpotifyPremiumConnected = true
-            )
-        )
-        assertTrue(
-            MusicPlayerAutoLauncher.shouldTrySpotifyPremiumConnect(
-                targetPkg = "com.spotify.lite",
-                providerId = "spotify",
-                stayInTuneMind = false,
-                strictNoSwitch = true,
-                isSpotifyPremiumConnected = true
-            )
-        )
-        assertTrue(
-            MusicPlayerAutoLauncher.shouldTrySpotifyPremiumConnect(
-                targetPkg = "tunemind_inapp",
-                providerId = "tunemind_inapp",
-                stayInTuneMind = false,
                 strictNoSwitch = false,
                 isSpotifyPremiumConnected = true
             )
         )
         assertFalse(
             MusicPlayerAutoLauncher.shouldTrySpotifyPremiumConnect(
-                targetPkg = "com.spotify.music",
-                providerId = "spotify",
-                stayInTuneMind = true,
-                strictNoSwitch = true,
-                isSpotifyPremiumConnected = false
+                targetPkg = "tunemind_inapp",
+                providerId = "tunemind_inapp",
+                stayInTuneMind = false,
+                strictNoSwitch = false,
+                isSpotifyPremiumConnected = true
             )
         )
         assertFalse(

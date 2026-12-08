@@ -255,8 +255,10 @@ object SpotifyPremiumConnectManager {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
-            Log.w(TAG, "EncryptedSharedPreferences unavailable, using private fallback: ${e.message}")
-            appCtx.getSharedPreferences("${prefsName}_fallback", Context.MODE_PRIVATE)
+            Log.w(TAG, "EncryptedSharedPreferences unavailable, clearing ephemeral prefs fallback: ${e.message}")
+            appCtx.getSharedPreferences("${prefsName}_ephemeral", Context.MODE_PRIVATE).apply {
+                edit().clear().apply()
+            }
         }
     }
 
@@ -1818,6 +1820,8 @@ object SpotifyPremiumConnectManager {
             ?: searchExactTrackUri(context, title, artist, query)
             ?: return SpotifyPlayResult.Failed("Could not locate '$title' on Spotify.")
 
+        MusicPlayerAutoLauncher.recordDispatchedTrack(title)
+
         var device = findBestConnectDevice(token)
         var wakeOutcome = SilentColdWakeOutcome()
 
@@ -2448,97 +2452,14 @@ object SpotifyPremiumConnectManager {
     }
 
     /**
-     * Hydrates track metadata (title, artist, exact `spotify:track:` URI, duration, previewUrl)
-     * from Spotify's official public embed page for public & editorial playlists.
+     * Removed Spotify embed HTML scraping for Spotify Developer Terms compliance.
+     * Editorial/restricted playlists without API track access gracefully yield empty results.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun fetchPlaylistTracksFromPublicEmbed(
         spotifyPlaylistId: String,
         maxTracks: Int = 100
-    ): List<SpotifySyncedTrack> {
-        val cleanId = spotifyPlaylistId.trim()
-        if (cleanId.isBlank()) return emptyList()
-        return try {
-            val req = Request.Builder()
-                .url("https://open.spotify.com/embed/playlist/$cleanId")
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                )
-                .header("Accept", "text/html,application/xhtml+xml")
-                .get()
-                .build()
-
-            val html = httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                resp.body?.string().orEmpty()
-            }
-            if (html.isBlank()) return emptyList()
-
-            val marker = "<script id=\"__NEXT_DATA__\" type=\"application/json\">"
-            val startIdx = html.indexOf(marker)
-            if (startIdx < 0) return emptyList()
-            val jsonStart = startIdx + marker.length
-            val endIdx = html.indexOf("</script>", jsonStart)
-            if (endIdx <= jsonStart) return emptyList()
-
-            val root = JSONObject(html.substring(jsonStart, endIdx))
-            val entity = root
-                .optJSONObject("props")
-                ?.optJSONObject("pageProps")
-                ?.optJSONObject("state")
-                ?.optJSONObject("data")
-                ?.optJSONObject("entity")
-                ?: return emptyList()
-
-            val coverArr = entity.optJSONObject("visualIdentity")?.optJSONArray("image")
-            val playlistCoverUrl = if (coverArr != null && coverArr.length() > 0) {
-                coverArr.optJSONObject(0)?.optString("url")?.trim()?.takeIf { it.isNotBlank() }
-            } else null
-
-            val trackList = entity.optJSONArray("trackList") ?: return emptyList()
-            val results = mutableListOf<SpotifySyncedTrack>()
-            for (i in 0 until trackList.length()) {
-                val item = trackList.optJSONObject(i) ?: continue
-                val title = item.optString("title").trim()
-                val uri = item.optString("uri").trim()
-                if (title.isBlank() || !uri.startsWith("spotify:track:")) continue
-                val artist = item.optString("subtitle")
-                    .replace('\u00A0', ' ')
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
-                    .ifBlank { "Spotify Artist" }
-                val trackId = uri.substringAfter("spotify:track:").trim()
-                val durationMs = item.optLong("duration", 0L).coerceAtLeast(0L)
-                val previewUrl = item.optJSONObject("audioPreview")
-                    ?.optString("url")
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && it != "null" }
-
-                results.add(
-                    SpotifySyncedTrack(
-                        spotifyId = trackId,
-                        spotifyUri = uri,
-                        title = title,
-                        artist = artist,
-                        album = "",
-                        durationMs = durationMs,
-                        albumArtUrl = playlistCoverUrl,
-                        previewUrl = previewUrl,
-                        popularity = 0,
-                        addedAtMs = 0L
-                    )
-                )
-                if (results.size >= maxTracks) break
-            }
-            if (results.isNotEmpty()) {
-                Log.i(TAG, "✅ Hydrated ${results.size} songs for followed/editorial Spotify playlist $cleanId via public embed")
-            }
-            results
-        } catch (e: Exception) {
-            Log.d(TAG, "Spotify embed hydration note for $cleanId: ${e.message}")
-            emptyList()
-        }
-    }
+    ): List<SpotifySyncedTrack> = emptyList()
 
     /**
      * Fetches Spotify Recently Played (`GET /v1/me/player/recently-played`).

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -328,5 +329,59 @@ fun LayeredSongArtistBadge(
                 )
             }
         }
+    }
+}
+
+/**
+ * Official-style Spotify attribution badge displaying the Spotify circular emblem (#1ED760)
+ * alongside the "Spotify" wordmark cleanly wherever Spotify metadata or links are surfaced.
+ */
+@Composable
+fun SpotifyAttributionBadge(
+    modifier: Modifier = Modifier,
+    label: String = "Spotify"
+) {
+    androidx.compose.foundation.layout.Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xFF1ED760).copy(alpha = 0.14f))
+            .border(1.dp, Color(0xFF1ED760).copy(alpha = 0.36f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        androidx.compose.foundation.Canvas(modifier = Modifier.size(12.dp)) {
+            drawCircle(color = Color(0xFF1ED760))
+            val w = size.width
+            val h = size.height
+            drawLine(
+                color = Color(0xFF04100B),
+                start = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.38f),
+                end = androidx.compose.ui.geometry.Offset(w * 0.78f, h * 0.44f),
+                strokeWidth = w * 0.12f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFF04100B),
+                start = androidx.compose.ui.geometry.Offset(w * 0.27f, h * 0.56f),
+                end = androidx.compose.ui.geometry.Offset(w * 0.73f, h * 0.61f),
+                strokeWidth = w * 0.10f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFF04100B),
+                start = androidx.compose.ui.geometry.Offset(w * 0.31f, h * 0.72f),
+                end = androidx.compose.ui.geometry.Offset(w * 0.67f, h * 0.76f),
+                strokeWidth = w * 0.09f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+        Text(
+            text = label,
+            color = Color(0xFF1ED760),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.2.sp
+        )
     }
 }

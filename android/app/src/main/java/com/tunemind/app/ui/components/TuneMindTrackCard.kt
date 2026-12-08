@@ -359,6 +359,11 @@ fun TuneMindTrackCard(
                             )
                         }
                     }
+                    val hasSpotifyAttribution = !normalizedSpotifyUri.isNullOrBlank() ||
+                        platformSummary?.contains("Spotify", ignoreCase = true) == true
+                    if (hasSpotifyAttribution) {
+                        SpotifyAttributionBadge(label = "Spotify")
+                    }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(

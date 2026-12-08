@@ -1841,12 +1841,10 @@ export class SelfLearningDiscoveryEngine {
       }
     }
 
-    // Load permanent backend TrackCards, LongTermMemory (MediaObserver + Spotify), and EventStore
-    const spotifyClient = new SpotifyUserApiClient(userId, payload.spotifyAccessToken);
-    const [trackCardSnap, longTermMem, hasSpotifyAuth] = await Promise.all([
+    // Load permanent backend TrackCards and LongTermMemory (OS MediaSession observer + MPE), strictly avoiding Spotify Web API prompts
+    const [trackCardSnap, longTermMem] = await Promise.all([
       TrackCardStore.getSnapshot(userId).catch(() => ({ source: 'memory' as const, track_cards: [], playlists: [] })),
-      SupabaseIntelligenceStore.fetchUserLongTermMemory(userId, supabaseOverride).catch(() => null),
-      spotifyClient.hasLiveAuth().catch(() => false)
+      SupabaseIntelligenceStore.fetchUserLongTermMemory(userId, supabaseOverride).catch(() => null)
     ]);
 
     for (const card of trackCardSnap.track_cards || []) {
@@ -1879,19 +1877,6 @@ export class SelfLearningDiscoveryEngine {
       }
     } catch {
       // Non-fatal
-    }
-    if (hasSpotifyAuth) {
-      const [spRecent, spTop, spLiked] = await Promise.all([
-        spotifyClient.getRecentlyPlayed(30).catch(() => ({ connected: false, items: [] })),
-        spotifyClient.getTopTracks('medium_term', 25).catch(() => ({ connected: false, tracks: [] })),
-        spotifyClient.getSavedLikedTracks(30, 0).catch(() => ({ connected: false, total: 0, tracks: [] }))
-      ]);
-      for (const it of spRecent.items || []) {
-        addExclusionEntry(it.track.title, it.track.artist, it.track.spotify_uri, it.track.spotify_id);
-      }
-      for (const tr of [...(spTop.tracks || []), ...(spLiked.tracks || [])]) {
-        addExclusionEntry(tr.title, tr.artist, tr.spotify_uri, tr.spotify_id);
-      }
     }
 
     // Cost Protection: return today's cached 12:00 PM drop if still valid, verified, and unexcluded
@@ -2263,12 +2248,11 @@ Return ONLY a raw JSON array:
       }
     }
 
-    // 5. Catalog-first verification: verify LLM picks FIRST and discard any unverified/mismatched title-artist pairs
-    const activeSpotifyClient = hasSpotifyAuth ? spotifyClient : null;
+    // 5. Open-catalog verification: verify LLM picks FIRST using public open catalog and discard any unverified pairs
     const verifiedLlmCandidates: ScoredDiscoveryTrack[] = [];
     if (candidates.length > 0) {
       const llmChecked = await Promise.all(
-        candidates.map((c) => this.verifyWithCatalog(c, { spotifyClient: activeSpotifyClient, fromCuratedBank: Boolean(c._fromBank) }))
+        candidates.map((c) => this.verifyWithCatalog(c, { spotifyClient: null, fromCuratedBank: Boolean(c._fromBank) }))
       );
       for (const res of llmChecked) {
         if (!res.verified) continue;
@@ -2394,7 +2378,7 @@ Return ONLY a raw JSON array:
       const verifiedBank = await Promise.all(
         bankQueue.map(async (item) => {
           const checked = await this.verifyWithCatalog(item.track, {
-            spotifyClient: activeSpotifyClient,
+            spotifyClient: null,
             fromCuratedBank: true
           });
           return { ...checked, targetType: item.targetType };

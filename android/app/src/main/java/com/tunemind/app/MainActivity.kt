@@ -1204,7 +1204,20 @@ open class MainActivity : ComponentActivity() {
         val flowAnalysis by agentVoiceManager.flowAnalysisFlow.collectAsState()
         val agentSatiety by agentVoiceManager.agentSatietyFlow.collectAsState()
         val pendingProposedTrack by agentVoiceManager.pendingProposedTrackFlow.collectAsState()
+        val chatMessages by agentVoiceManager.chatMessagesFlow.collectAsState()
         val liveTranscript by agentVoiceManager.transcriptionFlow.collectAsState(initial = "Say \"Hi TuneMind\" or tap the orb")
+
+        var selectedAgentModeTab by remember {
+            val saved = playerPrefs.getString("agent_mode_tab", "CHAT")
+            mutableStateOf(
+                if (saved == "VOICE") com.tunemind.app.ui.screens.AgentModeTab.VOICE
+                else com.tunemind.app.ui.screens.AgentModeTab.CHAT
+            )
+        }
+        val updateAgentModeTab: (com.tunemind.app.ui.screens.AgentModeTab) -> Unit = { newTab ->
+            selectedAgentModeTab = newTab
+            playerPrefs.edit().putString("agent_mode_tab", newTab.name).apply()
+        }
 
         val micPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
             contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
@@ -1544,13 +1557,15 @@ open class MainActivity : ComponentActivity() {
                                 onPlayTrack = ::playAnyTrack,
                                 onAskAgentAboutTrack = { title, artist, freshness, spotifyUri ->
                                     coroutineScope.launch {
+                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                                         pagerState.animateScrollToPage(1)
                                         agentVoiceManager.askAgentAboutTrack(
                                             title = title,
                                             artist = artist,
                                             freshnessPercent = freshness,
                                             spotifyUri = spotifyUri,
-                                            targetPlayer = selectedTargetPlayer
+                                            targetPlayer = selectedTargetPlayer,
+                                            silentChatMode = true
                                         )
                                     }
                                 },
@@ -1731,7 +1746,48 @@ open class MainActivity : ComponentActivity() {
                                     showPlaylistsScreen = true
                                 },
                                 realtimePhase = if (useRealtimeUi) realtimeState.phase else null,
-                                activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else ""
+                                activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
+                                selectedModeTab = selectedAgentModeTab,
+                                onSelectModeTab = updateAgentModeTab,
+                                chatMessages = chatMessages,
+                                defaultPlayerName = run {
+                                    val reg = com.tunemind.app.provider.MusicProviderRegistry.getInstance(context)
+                                    val pref = reg.getProvider(selectedTargetPlayer.ifBlank { reg.getPreferredProviderId() })
+                                    com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(pref)
+                                },
+                                onSendChatMessage = { msg ->
+                                    agentVoiceManager.submitChatTextMessage(msg)
+                                },
+                                onClearChat = {
+                                    agentVoiceManager.clearChatMessages()
+                                },
+                                onPlayChatTrack = { trackItem ->
+                                    val playedLocally = com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context) &&
+                                        com.tunemind.app.provider.TuneMindInAppPlayer.playLocalMatch(context, trackItem.title, trackItem.artist)
+                                    if (playedLocally) {
+                                        val canon = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
+                                            trackId = trackItem.track_id,
+                                            spotifyUri = trackItem.spotify_uri,
+                                            title = trackItem.title,
+                                            artist = trackItem.artist
+                                        )
+                                        vm.markTrackPlayedFromQueueOrExternal(trackItem.title, trackItem.artist, canon.spotifyUri)
+                                        vm.setAgentActiveTrack(
+                                            title = trackItem.title,
+                                            artist = trackItem.artist,
+                                            sourcePackage = "local_files",
+                                            spotifyUri = canon.spotifyUri,
+                                            trackId = canon.trackId
+                                        )
+                                    } else {
+                                        playAnyTrack(
+                                            trackItem.title,
+                                            trackItem.artist,
+                                            trackItem.spotify_uri,
+                                            selectedTargetPlayer
+                                        )
+                                    }
+                                }
                             )
                         }
                         2 -> {
@@ -1750,13 +1806,15 @@ open class MainActivity : ComponentActivity() {
                                 onPlayTrack = ::playAnyTrack,
                                 onAskAgentAboutTrack = { title, artist, freshness, spotifyUri ->
                                     coroutineScope.launch {
+                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                                         pagerState.animateScrollToPage(1)
                                         agentVoiceManager.askAgentAboutTrack(
                                             title = title,
                                             artist = artist,
                                             freshnessPercent = freshness,
                                             spotifyUri = spotifyUri,
-                                            targetPlayer = selectedTargetPlayer
+                                            targetPlayer = selectedTargetPlayer,
+                                            silentChatMode = true
                                         )
                                     }
                                 },
@@ -1930,13 +1988,15 @@ open class MainActivity : ComponentActivity() {
                         onPlayTrack = ::playAnyTrack,
                         onAskAgentAboutTrack = { title, artist, freshness, spotifyUri ->
                             coroutineScope.launch {
+                                updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                                 pagerState.animateScrollToPage(1)
                                 agentVoiceManager.askAgentAboutTrack(
                                     title = title,
                                     artist = artist,
                                     freshnessPercent = freshness,
                                     spotifyUri = spotifyUri,
-                                    targetPlayer = selectedTargetPlayer
+                                    targetPlayer = selectedTargetPlayer,
+                                    silentChatMode = true
                                 )
                             }
                         }
@@ -1960,6 +2020,7 @@ open class MainActivity : ComponentActivity() {
                         onPlayTrack = ::playAnyTrack,
                         onAskAgentAboutCurrent = { title, artist ->
                             coroutineScope.launch {
+                                updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                                 pagerState.animateScrollToPage(1)
                                 agentVoiceManager.askAgentAboutTrack(
                                     title = title,
@@ -1967,7 +2028,8 @@ open class MainActivity : ComponentActivity() {
                                     freshnessPercent = 80,
                                     spotifyUri = nowPlaying?.spotifyUri,
                                     targetPlayer = selectedTargetPlayer,
-                                    trackId = nowPlaying?.trackId?.takeIf { it.isNotBlank() }
+                                    trackId = nowPlaying?.trackId?.takeIf { it.isNotBlank() },
+                                    silentChatMode = true
                                 )
                             }
                         },
