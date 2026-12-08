@@ -4,7 +4,7 @@ import com.tunemind.app.data.local.CrossAppPlayLogEntity
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.domain.model.PlaybackObservation
 import com.tunemind.app.domain.model.TrackIdentityResolver
-import com.tunemind.app.domain.vault.RestingVaultEngine
+import com.tunemind.app.domain.vault.DopamineVaultEngine
 import java.util.Calendar
 import java.util.Locale
 
@@ -735,30 +735,51 @@ object ListeningPlayDeduplicator {
                 title = displayTitle,
                 artist = displayArtist
             )
-            val normKey = RestingVaultEngine.normalizeTrackKey(displayTitle, displayArtist)
+            val normKey = DopamineVaultEngine.normalizeTrackKey(displayTitle, displayArtist)
             val restoredAtMs = maxOf(
                 restoredAtByKey[bestTrackId] ?: 0L,
                 restoredAtByKey[normKey] ?: 0L
             )
             val vaultFreshness = activeVaultFreshnessByKey[bestTrackId]
                 ?: activeVaultFreshnessByKey[normKey]
-            val ratios = events.map { ev ->
-                if (ev.durationMs > 30_000L && ev.listenedMs > 0L) {
-                    (ev.listenedMs.toFloat() / ev.durationMs.toFloat()).coerceIn(0.01f, 1.0f)
-                } else {
-                    1.0f
+            val evidence = events
+                .filter { restoredAtMs <= 0L || it.playedAtMs > restoredAtMs }
+                .map { ev ->
+                    val dur = ev.durationMs.takeIf { it > 20_000L }
+                    val lis = ev.listenedMs.takeIf { it > 0L }
+                    val qual = if (lis != null && dur != null) {
+                        DopamineVaultEngine.EvidenceQuality.DIRECT_TIMED
+                    } else if (lis != null) {
+                        DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION
+                    } else {
+                        DopamineVaultEngine.EvidenceQuality.UNAVAILABLE
+                    }
+                    DopamineVaultEngine.VaultListeningEvidence(
+                        eventId = ev.playId,
+                        recordingId = bestTrackId,
+                        observedAtMs = ev.playedAtMs,
+                        listenedMs = lis,
+                        durationMs = dur,
+                        sourcePlatform = ev.sourcePackage,
+                        isInterrupted = lis != null && lis < 15_000L,
+                        evidenceQuality = qual
+                    )
                 }
-            }
-            val fatigue = RestingVaultEngine.evaluateTrackFatigue(
-                playTimestampsMs = events.map { it.playedAtMs },
-                listenedRatios = ratios,
-                sensitivity = sensitivity,
-                lastRestoredAtMs = restoredAtMs,
-                nowMs = nowMs
+            val evaluated = DopamineVaultEngine.evaluateSong(
+                DopamineVaultEngine.EvaluateSongInput(
+                    userId = "local",
+                    recordingId = bestTrackId,
+                    title = displayTitle,
+                    artist = displayArtist,
+                    spotifyUri = bestUri,
+                    evidence = evidence,
+                    sensitivity = sensitivity,
+                    nowMs = nowMs
+                )
             )
             val isRestingInVault = vaultFreshness != null
-            val freshness = vaultFreshness ?: fatigue.freshnessPercent
-            val cooling = isRestingInVault || fatigue.shouldAutoQuarantine
+            val freshness = vaultFreshness ?: evaluated.state.freshnessScore
+            val cooling = isRestingInVault || evaluated.state.currentState == DopamineVaultEngine.VaultSongState.RESTING
             val bestAlbum = events.firstNotNullOfOrNull { it.album }
             val bestArt = events.firstNotNullOfOrNull { it.albumArtUrl }
                 ?: artMap[key]
@@ -1044,29 +1065,50 @@ object ListeningPlayDeduplicator {
                     title = displayTitle,
                     artist = displayArtist
                 )
-                val normKey = RestingVaultEngine.normalizeTrackKey(displayTitle, displayArtist)
+                val normKey = DopamineVaultEngine.normalizeTrackKey(displayTitle, displayArtist)
                 val restoredAtMs = maxOf(
                     restoredAtByKey[bestTrackId] ?: 0L,
                     restoredAtByKey[normKey] ?: 0L
                 )
                 val vaultFreshness = activeVaultFreshnessByKey[bestTrackId]
                     ?: activeVaultFreshnessByKey[normKey]
-                val ratios = events.map { ev ->
-                    if (ev.durationMs > 30_000L && ev.listenedMs > 0L) {
-                        (ev.listenedMs.toFloat() / ev.durationMs.toFloat()).coerceIn(0.01f, 1.0f)
-                    } else {
-                        1.0f
+                val evidence = events
+                    .filter { restoredAtMs <= 0L || it.playedAtMs > restoredAtMs }
+                    .map { ev ->
+                        val dur = ev.durationMs.takeIf { it > 20_000L }
+                        val lis = ev.listenedMs.takeIf { it > 0L }
+                        val qual = if (lis != null && dur != null) {
+                            DopamineVaultEngine.EvidenceQuality.DIRECT_TIMED
+                        } else if (lis != null) {
+                            DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION
+                        } else {
+                            DopamineVaultEngine.EvidenceQuality.UNAVAILABLE
+                        }
+                        DopamineVaultEngine.VaultListeningEvidence(
+                            eventId = ev.playId,
+                            recordingId = bestTrackId,
+                            observedAtMs = ev.playedAtMs,
+                            listenedMs = lis,
+                            durationMs = dur,
+                            sourcePlatform = ev.sourcePackage,
+                            isInterrupted = lis != null && lis < 15_000L,
+                            evidenceQuality = qual
+                        )
                     }
-                }
-                val fatigue = RestingVaultEngine.evaluateTrackFatigue(
-                    playTimestampsMs = events.map { it.playedAtMs },
-                    listenedRatios = ratios,
-                    sensitivity = repetitionSensitivity,
-                    lastRestoredAtMs = restoredAtMs,
-                    nowMs = nowMs
+                val evaluated = DopamineVaultEngine.evaluateSong(
+                    DopamineVaultEngine.EvaluateSongInput(
+                        userId = "local",
+                        recordingId = bestTrackId,
+                        title = displayTitle,
+                        artist = displayArtist,
+                        spotifyUri = bestUri,
+                        evidence = evidence,
+                        sensitivity = repetitionSensitivity,
+                        nowMs = nowMs
+                    )
                 )
-                val freshness = vaultFreshness ?: fatigue.freshnessPercent
-                val cooling = vaultFreshness != null || fatigue.shouldAutoQuarantine
+                val freshness = vaultFreshness ?: evaluated.state.freshnessScore
+                val cooling = vaultFreshness != null || evaluated.state.currentState == DopamineVaultEngine.VaultSongState.RESTING
                 val bestAlbum = events.firstNotNullOfOrNull { it.album } ?: baseTrack?.album
                 val bestArt = events.firstNotNullOfOrNull { it.albumArtUrl } ?: baseTrack?.albumArtUrl
                 UnifiedTrackStats(

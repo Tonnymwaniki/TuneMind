@@ -106,5 +106,27 @@ object SyncScheduler {
             android.util.Log.w(TAG, "Share drop reminder scheduling notice: ${t.message}")
         }
     }
+
+    /**
+     * Schedules background Vault exposure recalculation & quiet grouped recovery digests every 12h.
+     */
+    fun scheduleVaultDigest(context: Context) {
+        try {
+            val periodic = PeriodicWorkRequestBuilder<VaultRecoveryNotificationWorker>(
+                12L,
+                TimeUnit.HOURS
+            )
+                .addTag("tunemind-vault-digest")
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "tunemind-vault-digest",
+                ExistingPeriodicWorkPolicy.KEEP,
+                periodic
+            )
+        } catch (t: Throwable) {
+            android.util.Log.w(TAG, "Vault digest scheduling notice: ${t.message}")
+        }
+    }
 }
 

@@ -17,7 +17,8 @@ import billingRouter from './api/v1/billing';
 import legalRouter from './api/v1/legalRoutes';
 import waitlistRouter, { renderWaitlistClientScript, renderWaitlistLandingHtml } from './api/v1/waitlist';
 import { SupabaseIntelligenceStore } from './domain/storage/SupabaseIntelligenceStore';
-import { RestingVaultEngine } from './domain/vault/RestingVaultEngine';
+import { DEFAULT_VAULT_MODEL_CONFIG, DopamineVaultEngine, VaultListeningEvidence } from './domain/vault/DopamineVaultEngine';
+import { DopamineVaultStore } from './domain/vault/DopamineVaultStore';
 
 export function createApp(): express.Express {
   const app = express();
@@ -151,17 +152,24 @@ export function createApp(): express.Express {
       const userId = identity.userId;
       const sensitivity = Number(body.repetition_sensitivity ?? 0.75);
       const rawVault = Array.isArray(body.vault_tracks) ? body.vault_tracks : [];
+      const rawSongs = Array.isArray(body.songs) ? body.songs : [];
       const restoredTimestamps =
         body.restored_track_timestamps && typeof body.restored_track_timestamps === 'object'
           ? body.restored_track_timestamps
           : undefined;
 
-      const reconciled = RestingVaultEngine.reconcileVaultTracks(rawVault, Date.now(), restoredTimestamps);
+      const vaultReconcile = await DopamineVaultStore.reconcileForUser({
+        userId,
+        songs: rawSongs,
+        sensitivity
+      });
+
+      const legacyReconciled = DopamineVaultEngine.reconcileLegacyVaultTracks(rawVault, Date.now(), restoredTimestamps);
       const syncRes = await SupabaseIntelligenceStore.syncTracksAndTelemetryToSupabase(
         userId,
         Array.isArray(body.tracks) ? body.tracks : [],
         {
-          vaultTracks: reconciled.activeVault,
+          vaultTracks: legacyReconciled.activeVault,
           restoredTrackTimestamps: restoredTimestamps
         }
       );
@@ -169,14 +177,71 @@ export function createApp(): express.Express {
       res.json({
         status: 'reconciled',
         user_id: userId,
-        entry_threshold_satiety: RestingVaultEngine.computeEntryThreshold(sensitivity),
-        active_vault: reconciled.activeVault,
-        graduated_tracks: reconciled.graduatedTracks,
-        live_supabase_stored: syncRes.liveSupabaseStored
+        model_config: DopamineVaultEngine.resolveConfig(undefined, sensitivity),
+        states: vaultReconcile.states,
+        new_transitions: vaultReconcile.newTransitions,
+        all_transitions: vaultReconcile.allTransitions,
+        active_vault: legacyReconciled.activeVault,
+        graduated_tracks: legacyReconciled.graduatedTracks,
+        live_supabase_stored: syncRes.liveSupabaseStored || vaultReconcile.persistedToSupabase
       });
     } catch (err: any) {
       console.error('[VaultReconcile] Error:', err);
       res.status(500).json({ error: err?.message || 'Vault reconcile failed' });
+    }
+  });
+
+  app.get('/api/v1/intelligence/vault/state', requireAuthInProduction, async (req: Request, res: Response) => {
+    try {
+      const identity = resolveEffectiveUserIdentity(
+        req,
+        String(req.query.user_id || ''),
+        String(req.query.user_email || '')
+      );
+      await DopamineVaultStore.hydrateFromSupabase(identity.userId);
+      res.json({
+        status: 'ok',
+        user_id: identity.userId,
+        model_version: DEFAULT_VAULT_MODEL_CONFIG.modelVersion,
+        model_config: DopamineVaultStore.getConfig(),
+        states: DopamineVaultStore.getStates(identity.userId),
+        transitions: DopamineVaultStore.getTransitions(identity.userId)
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load Vault state' });
+    }
+  });
+
+  app.post('/api/v1/intelligence/vault/action', requireAuthInProduction, async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const identity = resolveEffectiveUserIdentity(req, body.user_id, body.user_email);
+      const action = String(body.action || '').toUpperCase() === 'REST' ? 'REST' : 'RESTORE';
+      const reconciled = await DopamineVaultStore.reconcileForUser({
+        userId: identity.userId,
+        songs: [
+          {
+            recordingId: body.recording_id || body.recordingId,
+            title: String(body.title || ''),
+            artist: String(body.artist || 'Unknown Artist'),
+            spotifyUri: body.spotify_uri || body.spotifyUri,
+            albumArtUrl: body.album_art_url || body.albumArtUrl,
+            sourcePackage: body.source_package || body.sourcePackage,
+            evidence: Array.isArray(body.evidence) ? body.evidence : [],
+            manualAction: action
+          }
+        ],
+        sensitivity: typeof body.repetition_sensitivity === 'number' ? body.repetition_sensitivity : undefined
+      });
+      res.json({
+        status: 'ok',
+        user_id: identity.userId,
+        states: reconciled.states,
+        new_transitions: reconciled.newTransitions,
+        persisted_to_supabase: reconciled.persistedToSupabase
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Vault action failed' });
     }
   });
 
@@ -204,29 +269,43 @@ export function createApp(): express.Express {
           const playTimestamps = Array.isArray(c.playTimestampsMs)
             ? c.playTimestampsMs.map(Number).filter(Number.isFinite)
             : [];
-          const fatigue = RestingVaultEngine.evaluateTrackFatigue({
-            playTimestampsMs: playTimestamps,
+          const evidence: VaultListeningEvidence[] = Array.isArray(c.evidence)
+            ? c.evidence
+            : playTimestamps.map((ts: number, idx: number) => ({
+                eventId: `${c.trackId || c.title}_${ts}_${idx}`,
+                recordingId: String(c.trackId || c.title),
+                observedAtMs: ts,
+                listenedMs: null,
+                durationMs: null,
+                sourcePlatform: String(c.sourceLabel || 'unknown_player'),
+                evidenceQuality: 'OBSERVED_SESSION'
+              }));
+          const evaluated = DopamineVaultEngine.evaluateSong({
+            userId: identity.userId,
+            recordingId: c.trackId,
+            title: String(c.title).trim(),
+            artist: String(c.artist || 'Unknown Artist').trim(),
+            spotifyUri: c.spotifyUri,
+            evidence,
             sensitivity,
-            lastRestoredAtMs: Number(c.lastRestoredAtMs || 0),
             nowMs
           });
-          const readiness = RestingVaultEngine.computeFreshReadiness({
-            baseFreshnessPercent: fatigue.freshnessPercent,
+          const readiness = DopamineVaultEngine.computeFreshReadiness({
+            freshnessScore: evaluated.state.freshnessScore,
             playCount: Number(c.playCount ?? playTimestamps.length ?? 0),
             lastPlayedAtMs: Number(c.lastPlayedAtMs || playTimestamps[0] || 0),
             isLikedOrSaved: Boolean(c.isLikedOrSaved),
-            isGraduatedComeback: Boolean(c.isGraduatedComeback),
-            restedDays: Number(c.restedDays || 0),
+            wasRecentlyRecovered: Boolean(c.isGraduatedComeback),
             sourceLabel: c.sourceLabel,
             nowMs
           });
           return {
             title: String(c.title).trim(),
             artist: String(c.artist || 'Unknown Artist').trim(),
-            trackId: c.trackId,
-            spotifyUri: c.spotifyUri,
+            trackId: evaluated.state.recordingId,
+            spotifyUri: evaluated.state.spotifyUri,
             playCount: Number(c.playCount ?? playTimestamps.length ?? 0),
-            shouldAutoQuarantine: fatigue.shouldAutoQuarantine,
+            shouldAutoQuarantine: evaluated.state.currentState === 'RESTING',
             ...readiness
           };
         })

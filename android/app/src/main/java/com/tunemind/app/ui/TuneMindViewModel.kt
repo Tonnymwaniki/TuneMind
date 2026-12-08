@@ -1282,7 +1282,85 @@ class TuneMindViewModel : ViewModel() {
         }
     }
 
-    // Cooldown Vault Persistence & Mathematical Lifecycle
+    // Cooldown Vault Persistence & Mathematical Lifecycle (Authoritative Room + DopamineVaultEngine)
+    private val _dopamineVaultStates = MutableStateFlow<List<com.tunemind.app.domain.vault.VaultSongStateEntity>>(emptyList())
+    val dopamineVaultStates: StateFlow<List<com.tunemind.app.domain.vault.VaultSongStateEntity>> = _dopamineVaultStates.asStateFlow()
+
+    private val _vaultTransitions = MutableStateFlow<List<com.tunemind.app.domain.vault.VaultStateTransitionEntity>>(emptyList())
+    val vaultTransitions: StateFlow<List<com.tunemind.app.domain.vault.VaultStateTransitionEntity>> = _vaultTransitions.asStateFlow()
+
+    private val _vaultPlayLogs = MutableStateFlow<List<CrossAppPlayLogEntity>>(emptyList())
+    val vaultPlayLogs: StateFlow<List<CrossAppPlayLogEntity>> = _vaultPlayLogs.asStateFlow()
+
+    private fun resolveActiveVaultUserId(ctx: android.content.Context): String {
+        return com.tunemind.app.data.auth.TuneMindAuthSessionManager
+            .getInstance(ctx)
+            .sessionFlow
+            .value
+            .userId
+            .trim()
+            .ifBlank { "local_device_user" }
+    }
+
+    fun markVaultTransitionsSeen() {
+        val ctx = AppHolder.context ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val repo = com.tunemind.app.domain.vault.DopamineVaultRepository.getInstance(ctx)
+                repo.markAllTransitionsSeen(resolveActiveVaultUserId(ctx))
+            }
+        }
+    }
+
+    private fun projectLegacyTrackRecovery(
+        vt: VaultTrack,
+        nowMs: Long = System.currentTimeMillis()
+    ): Triple<Float, Int, Boolean> {
+        val cfg = com.tunemind.app.domain.vault.DopamineVaultEngine.DEFAULT_CONFIG
+        val entryFresh = (100 - vt.satietyScore.coerceIn(40, 99)).coerceIn(1, cfg.enterRestingFreshnessThreshold)
+        val entryExposure = cfg.eMax * (1f - entryFresh / 100f)
+        val eExit = kotlin.math.max(0.05f, cfg.eMax * (1f - cfg.graduateToFreshFreshnessThreshold / 100f))
+        val safeTotal = vt.totalDays.coerceIn(0.5f, 14f)
+        val lambdaPerDay = (kotlin.math.ln(kotlin.math.max(eExit + 0.1f, entryExposure) / eExit) / safeTotal).coerceIn(0.08f, 1.5f)
+        val elapsedDays = (kotlin.math.max(0L, nowMs - vt.quarantinedAtMs)).toDouble() / com.tunemind.app.domain.vault.DopamineVaultEngine.DAY_MS.toDouble()
+        val expNow = (entryExposure * kotlin.math.exp(-lambdaPerDay.toDouble() * elapsedDays)).toFloat()
+        val freshness = com.tunemind.app.domain.vault.DopamineVaultEngine.computeFreshnessScore(expNow, cfg.eMax)
+        val progress = com.tunemind.app.domain.vault.DopamineVaultEngine.computeRecoveryProgress(
+            freshness,
+            com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.RESTING,
+            entryFresh,
+            cfg
+        )
+        val isGraduated = freshness >= cfg.graduateToFreshFreshnessThreshold &&
+            (nowMs - vt.quarantinedAtMs) >= cfg.minTransitionIntervalMs
+        return Triple(progress, freshness, isGraduated)
+    }
+
+    private fun toVaultEvidenceList(
+        events: List<UnifiedPlayEvent>,
+        recordingId: String
+    ): List<com.tunemind.app.domain.vault.DopamineVaultEngine.VaultListeningEvidence> {
+        return events.map { ev ->
+            val dur = ev.durationMs.takeIf { it > 20_000L }
+            val lis = ev.listenedMs.takeIf { it > 0L }
+            val quality = when {
+                lis != null && dur != null -> com.tunemind.app.domain.vault.DopamineVaultEngine.EvidenceQuality.DIRECT_TIMED
+                lis != null -> com.tunemind.app.domain.vault.DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION
+                else -> com.tunemind.app.domain.vault.DopamineVaultEngine.EvidenceQuality.UNAVAILABLE
+            }
+            com.tunemind.app.domain.vault.DopamineVaultEngine.VaultListeningEvidence(
+                eventId = ev.playId,
+                recordingId = recordingId,
+                observedAtMs = ev.playedAtMs,
+                listenedMs = lis,
+                durationMs = dur,
+                sourcePlatform = ev.sourcePackage,
+                isInterrupted = lis != null && lis < 15_000L,
+                evidenceQuality = quality
+            )
+        }
+    }
+
     private val _recentlyGraduatedVaultTracks = MutableStateFlow<List<GraduatedVaultSummary>>(emptyList())
     val recentlyGraduatedVaultTracks: StateFlow<List<GraduatedVaultSummary>> = _recentlyGraduatedVaultTracks.asStateFlow()
 
@@ -1639,14 +1717,7 @@ class TuneMindViewModel : ViewModel() {
         val slot = currentTimeSlot
         val nowMs = System.currentTimeMillis()
         val vault = _vaultState.value
-        val activeCoolingVault = vault.filter {
-            !com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                quarantinedAtMs = it.quarantinedAtMs,
-                totalDays = it.totalDays,
-                baseSatietyScore = it.satietyScore,
-                nowMs = nowMs
-            ).isGraduated
-        }
+        val activeCoolingVault = vault.filter { !projectLegacyTrackRecovery(it, nowMs).third }
         val coolingIndex = buildLookupIndex(
             activeCoolingVault,
             { it.resolvedCanonicalTrackId() },
@@ -1687,7 +1758,7 @@ class TuneMindViewModel : ViewModel() {
             if (coolingIndex.findMatch(cleanTitle, track.artist, track.spotifyUri, canonicalTrackId) != null) {
                 return
             }
-            val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(cleanTitle, track.artist)
+            val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(cleanTitle, track.artist)
             if (normKey in excludedFresh || canonicalTrackId in excludedFresh) return
             val cKeyCheck = ListeningPlayDeduplicator.canonicalTrackKey(cleanTitle, track.artist)
             // Never pull unplayed For You AI recommendations into Up Next unless explicitly pinned/played in Fresh
@@ -1754,8 +1825,8 @@ class TuneMindViewModel : ViewModel() {
         val unifiedRanked = _unifiedTracks.value
             .filter { !it.isCoolingDown && it.title.isNotBlank() }
             .map { ut ->
-                val readiness = com.tunemind.app.domain.vault.RestingVaultEngine.computeFreshReadiness(
-                    baseFreshnessPercent = ut.freshnessPercent,
+                val readiness = com.tunemind.app.domain.vault.DopamineVaultEngine.computeFreshReadiness(
+                    freshnessScore = ut.freshnessPercent,
                     playCount = ut.verifiedPlayCount,
                     lastPlayedAtMs = ut.lastPlayedAtMs,
                     nowMs = nowMs
@@ -1788,8 +1859,8 @@ class TuneMindViewModel : ViewModel() {
                 val resolvedPlays = resolvePlayCount(tr.title, tr.artist, tr.externalUri.takeIf { it.isNotBlank() }, tr.trackId)
                 val vStatus = resolveTrackVaultStatus(tr.title, tr.artist, tr.externalUri.takeIf { it.isNotBlank() }, tr.trackId)
                 if (vStatus.isInVault || vStatus.isCoolingDown) return@forEach
-                val readiness = com.tunemind.app.domain.vault.RestingVaultEngine.computeFreshReadiness(
-                    baseFreshnessPercent = if (resolvedPlays == 0) 97 else vStatus.freshnessPercent,
+                val readiness = com.tunemind.app.domain.vault.DopamineVaultEngine.computeFreshReadiness(
+                    freshnessScore = if (resolvedPlays == 0) 97 else vStatus.freshnessPercent,
                     playCount = resolvedPlays,
                     isLikedOrSaved = true,
                     sourceLabel = pl.playlist.name.take(18).ifBlank { "Playlist" },
@@ -1822,8 +1893,8 @@ class TuneMindViewModel : ViewModel() {
                 val vStatus = resolveTrackVaultStatus(lib.title, lib.artist, null, lib.trackId)
                 if (vStatus.isInVault || vStatus.isCoolingDown) return@forEach
                 val playerLabel = CrossAppPlayRecorder.resolveFriendlyPlayerName(lib.primarySourcePackage)
-                val readiness = com.tunemind.app.domain.vault.RestingVaultEngine.computeFreshReadiness(
-                    baseFreshnessPercent = if (resolvedPlays == 0) 98 else vStatus.freshnessPercent,
+                val readiness = com.tunemind.app.domain.vault.DopamineVaultEngine.computeFreshReadiness(
+                    freshnessScore = if (resolvedPlays == 0) 98 else vStatus.freshnessPercent,
                     playCount = resolvedPlays,
                     isLikedOrSaved = lib.isLiked,
                     sourceLabel = if (lib.isLiked) "Liked" else playerLabel,
@@ -1918,14 +1989,7 @@ class TuneMindViewModel : ViewModel() {
 
         val nowMs = System.currentTimeMillis()
         val coolingKeys = _vaultState.value
-            .filter {
-                !com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                    quarantinedAtMs = it.quarantinedAtMs,
-                    totalDays = it.totalDays,
-                    baseSatietyScore = it.satietyScore,
-                    nowMs = nowMs
-                ).isGraduated
-            }
+            .filter { !projectLegacyTrackRecovery(it, nowMs).third }
             .map { ListeningPlayDeduplicator.canonicalTrackKey(it.title, it.artist) }
             .toSet()
 
@@ -1936,7 +2000,7 @@ class TuneMindViewModel : ViewModel() {
             val seenExisting = mutableListOf<DopamineCapsuleTrack>()
             _upNextQueueState.value.tracks.filter { item ->
                 val key = ListeningPlayDeduplicator.canonicalTrackKey(item.title, item.artist)
-                val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(item.title, item.artist)
+                val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(item.title, item.artist)
                 val matchesActive = !activeTitle.isNullOrBlank() &&
                     ListeningPlayDeduplicator.isSameTrack(activeTitle, activeArtist, null, item.title, item.artist, item.spotifyUri)
                 val isExcluded = normKey in excludedFresh || item.resolvedCanonicalTrackId() in excludedFresh
@@ -2146,14 +2210,7 @@ class TuneMindViewModel : ViewModel() {
             .toSet()
         val nowMs = System.currentTimeMillis()
         val coolingKeys = _vaultState.value
-            .filter {
-                !com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                    quarantinedAtMs = it.quarantinedAtMs,
-                    totalDays = it.totalDays,
-                    baseSatietyScore = it.satietyScore,
-                    nowMs = nowMs
-                ).isGraduated
-            }
+            .filter { !projectLegacyTrackRecovery(it, nowMs).third }
             .map { ListeningPlayDeduplicator.canonicalTrackKey(it.title, it.artist) }
             .toSet()
         val activeTitle = _homeState.value.nowPlaying?.title
@@ -2166,7 +2223,7 @@ class TuneMindViewModel : ViewModel() {
         fun tryAdd(item: DopamineCapsuleTrack) {
             if (recs.size >= limit) return
             val key = ListeningPlayDeduplicator.canonicalTrackKey(item.title, item.artist)
-            val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(item.title, item.artist)
+            val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(item.title, item.artist)
             if (key in queuedKeys || key in coolingKeys || key == activeKey) return
             if (!activeTitle.isNullOrBlank() && ListeningPlayDeduplicator.isSameTrack(activeTitle, activeArtist, null, item.title, item.artist, item.spotifyUri)) return
             if (_upNextQueueState.value.tracks.any { ListeningPlayDeduplicator.isSameTrack(it.title, it.artist, it.spotifyUri, item.title, item.artist, item.spotifyUri) }) return
@@ -2497,6 +2554,21 @@ class TuneMindViewModel : ViewModel() {
                 _vaultState.value = loadVaultFromPrefs()
                 _manualFreshTracks.value = loadManualFreshFromPrefs()
                 _freshExcludedKeys.value = loadFreshExcludedKeysFromPrefs()
+                AppHolder.context?.let { appCtx ->
+                    val uid = resolveActiveVaultUserId(appCtx)
+                    val repo = com.tunemind.app.domain.vault.DopamineVaultRepository.getInstance(appCtx)
+                    repo.ensureConfigPersisted()
+                    repo.migrateLegacyPrefsIfNeeded(uid)
+                    viewModelScope.launch(Dispatchers.IO) {
+                        repo.observeStates(uid).collect { _dopamineVaultStates.value = it }
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        repo.observeTransitions(uid).collect { _vaultTransitions.value = it }
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        crossAppDao?.observePlayLogs(500)?.collect { _vaultPlayLogs.value = it }
+                    }
+                }
                 _hasCompletedOnboarding.value = loadOnboardingState()
                 val loadedTheme = themePrefsRepo?.loadPreferences() ?: com.tunemind.app.ui.theme.ThemePreferences()
                 _themePreferences.value = loadedTheme
@@ -3675,17 +3747,12 @@ class TuneMindViewModel : ViewModel() {
         if (items.isEmpty()) return emptyMap()
         val map = mutableMapOf<String, Int>()
         for (v in items) {
-            val rec = com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                quarantinedAtMs = v.quarantinedAtMs,
-                totalDays = v.totalDays,
-                baseSatietyScore = v.satietyScore,
-                nowMs = nowMs
-            )
-            if (!rec.isGraduated) {
+            val ( _, freshness, isGraduated ) = projectLegacyTrackRecovery(v, nowMs)
+            if (!isGraduated) {
                 val canonicalId = v.resolvedCanonicalTrackId()
-                val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(v.title, v.artist)
-                map[canonicalId] = rec.freshnessPercent
-                map[normKey] = rec.freshnessPercent
+                val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(v.title, v.artist)
+                map[canonicalId] = freshness
+                map[normKey] = freshness
             }
         }
         return map
@@ -3716,7 +3783,7 @@ class TuneMindViewModel : ViewModel() {
                     title = titleStr,
                     artist = artistStr
                 )
-                val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(titleStr, artistStr)
+                val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(titleStr, artistStr)
                 val restoredAt = maxOf(restoredMap[resolvedIdentity.trackId] ?: 0L, restoredMap[normKey] ?: 0L)
                 if (restoredAt > qTime) {
                     changed = true
@@ -3727,13 +3794,25 @@ class TuneMindViewModel : ViewModel() {
                 val isAuto = obj.optBoolean("isAutoQuarantined", false)
                 val lastPenalty = obj.optLong("lastPenaltyPlayAtMs", 0L)
 
-                val rec = com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
+                val candidateVt = VaultTrack(
+                    id = obj.getString("id"),
+                    title = titleStr,
+                    artist = artistStr,
                     quarantinedAtMs = qTime,
                     totalDays = totalDays,
-                    baseSatietyScore = satiety,
-                    nowMs = now
+                    cooldownDaysRemaining = totalDays,
+                    recoveryProgress = 0f,
+                    satietyScore = satiety,
+                    sourcePackage = pkg,
+                    spotifyUri = resolvedIdentity.spotifyUri,
+                    trackId = resolvedIdentity.trackId,
+                    entryReason = entryReason,
+                    isAutoQuarantined = isAuto,
+                    lastPenaltyPlayAtMs = lastPenalty,
+                    updatedAtMs = now
                 )
-                if (rec.isGraduated) {
+                val (recProgress, recFresh, isGraduated) = projectLegacyTrackRecovery(candidateVt, now)
+                if (isGraduated) {
                     changed = true
                     restoredMap[resolvedIdentity.trackId] = now
                     restoredMap[normKey] = now
@@ -3754,22 +3833,10 @@ class TuneMindViewModel : ViewModel() {
                 }
 
                 list.add(
-                    VaultTrack(
-                        id = obj.getString("id"),
-                        title = titleStr,
-                        artist = artistStr,
-                        quarantinedAtMs = qTime,
-                        totalDays = totalDays,
-                        cooldownDaysRemaining = rec.cooldownDaysRemaining,
-                        recoveryProgress = rec.recoveryProgress,
-                        satietyScore = satiety,
-                        sourcePackage = pkg,
-                        spotifyUri = resolvedIdentity.spotifyUri,
-                        trackId = resolvedIdentity.trackId,
-                        entryReason = entryReason,
-                        isAutoQuarantined = isAuto,
-                        lastPenaltyPlayAtMs = lastPenalty,
-                        updatedAtMs = now
+                    candidateVt.copy(
+                        cooldownDaysRemaining = (totalDays * (1f - recProgress)).coerceAtLeast(0f),
+                        recoveryProgress = recProgress,
+                        satietyScore = (100 - recFresh).coerceIn(5, 99)
                     )
                 )
             }
@@ -3921,7 +3988,7 @@ class TuneMindViewModel : ViewModel() {
             title = cleanTitle,
             artist = cleanArtist
         )
-        val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(cleanTitle, cleanArtist)
+        val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(cleanTitle, cleanArtist)
 
         // If the song is currently in Resting Vault, restore it back cleanly first
         val vaultMatch = _vaultState.value.firstOrNull { vt ->
@@ -3990,7 +4057,7 @@ class TuneMindViewModel : ViewModel() {
             title = cleanTitle,
             artist = cleanArtist
         )
-        val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(cleanTitle, cleanArtist)
+        val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(cleanTitle, cleanArtist)
 
         val updatedPins = _manualFreshTracks.value.filterNot {
             ListeningPlayDeduplicator.isSameTrack(it.title, it.artist, it.spotifyUri, cleanTitle, cleanArtist, spotifyUri) ||
@@ -4038,29 +4105,32 @@ class TuneMindViewModel : ViewModel() {
             title = cleanTitle,
             artist = artist
         )
-        val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(cleanTitle, artist)
+        val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(cleanTitle, artist)
         val isManualFresh = getManualFreshIndex().findMatch(cleanTitle, artist, spotifyUri, canonicalId) != null
         val excludedSet = _freshExcludedKeys.value
         val isExcludedFresh = normKey in excludedSet || canonicalId in excludedSet
 
+        val roomMatch = _dopamineVaultStates.value.firstOrNull {
+            it.recordingId == canonicalId || it.canonicalTrackKey == normKey
+        }
         val vaultMatch = getVaultIndex().findMatch(cleanTitle, artist, spotifyUri, canonicalId)
         if (vaultMatch != null) {
-            val rec = com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                quarantinedAtMs = vaultMatch.quarantinedAtMs,
-                totalDays = vaultMatch.totalDays,
-                baseSatietyScore = vaultMatch.satietyScore,
-                nowMs = nowMs
+            val (progress, freshness, isGraduated) = projectLegacyTrackRecovery(vaultMatch, nowMs)
+            val inVaultActive = !isGraduated
+            val label = com.tunemind.app.domain.vault.DopamineVaultEngine.computeStatusLabel(
+                com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.RESTING,
+                freshness,
+                progress
             )
-            val inVaultActive = !rec.isGraduated
             return TrackVaultUiStatus(
                 isInVault = inVaultActive,
                 vaultId = vaultMatch.id,
                 isCoolingDown = inVaultActive,
-                freshnessPercent = rec.freshnessPercent,
-                recoveryPercent = (rec.recoveryProgress * 100f).toInt().coerceIn(0, 100),
-                cooldownRemainingLabel = rec.remainingLabel,
-                satietyScore = vaultMatch.satietyScore,
-                entryReason = vaultMatch.entryReason,
+                freshnessPercent = freshness,
+                recoveryPercent = (progress * 100f).toInt().coerceIn(0, 100),
+                cooldownRemainingLabel = label,
+                satietyScore = (100 - freshness).coerceIn(0, 99),
+                entryReason = roomMatch?.explanationSummary ?: vaultMatch.entryReason,
                 isManualFresh = isManualFresh,
                 isExcludedFromFresh = isExcludedFresh,
                 isInFresh = !inVaultActive && !isExcludedFresh
@@ -4153,9 +4223,18 @@ class TuneMindViewModel : ViewModel() {
         val existingKeys = mutableSetOf<String>()
         val unifiedIdx = buildUnifiedIndex(unifiedList)
 
+        val appCtx = AppHolder.context
+        val activeUserId = appCtx?.let { resolveActiveVaultUserId(it) } ?: "local_device_user"
+        val repo = appCtx?.let { com.tunemind.app.domain.vault.DopamineVaultRepository.getInstance(it) }
+        val prevRoomByRecId = runCatching {
+            repo?.let { kotlinx.coroutines.runBlocking { it.getStatesSnapshot(activeUserId) } }.orEmpty()
+        }.getOrDefault(emptyList()).associateBy { it.recordingId }
+        val roomStatesToPersist = mutableListOf<com.tunemind.app.domain.vault.DopamineVaultEngine.UserSongVaultState>()
+        val roomTransitionsToPersist = mutableListOf<com.tunemind.app.domain.vault.DopamineVaultEngine.VaultStateTransition>()
+
         for (v in existing) {
             val canonicalId = v.resolvedCanonicalTrackId()
-            val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(v.title, v.artist)
+            val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(v.title, v.artist)
             existingKeys.add(normKey)
             existingKeys.add(canonicalId)
 
@@ -4165,7 +4244,6 @@ class TuneMindViewModel : ViewModel() {
                 continue
             }
 
-            // Premature Replay Penalty: if played again >15m after entering Vault, extend rest by +0.75d once per new play
             var effectiveTotalDays = v.totalDays
             var effectivePenaltyPlayMs = v.lastPenaltyPlayAtMs
             var effectiveReason = v.entryReason
@@ -4176,17 +4254,44 @@ class TuneMindViewModel : ViewModel() {
             ) {
                 effectiveTotalDays = (v.totalDays + 0.75f).coerceIn(2.0f, 7.0f)
                 effectivePenaltyPlayMs = matchedStats.lastPlayedAtMs
-                effectiveReason = "Replay during rest (+18h added)"
+                effectiveReason = "Additional exposure during recovery"
                 mutated = true
             }
 
-            val rec = com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                quarantinedAtMs = v.quarantinedAtMs,
-                totalDays = effectiveTotalDays,
-                baseSatietyScore = v.satietyScore,
-                nowMs = nowMs
-            )
-            if (rec.isGraduated) {
+            val evs = matchedStats?.let { eventsByTrackKey[it.trackKey].orEmpty() }.orEmpty()
+            val prevRoomDomain = prevRoomByRecId[canonicalId]?.let { repo?.toDomainState(it) }
+            val evaluated = if (prevRoomDomain != null && prevRoomDomain.currentState == com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.RESTING) {
+                com.tunemind.app.domain.vault.DopamineVaultEngine.evaluateSong(
+                    com.tunemind.app.domain.vault.DopamineVaultEngine.EvaluateSongInput(
+                        userId = activeUserId,
+                        recordingId = canonicalId,
+                        title = v.title,
+                        artist = v.artist,
+                        spotifyUri = v.spotifyUri,
+                        albumArtUrl = matchedStats?.albumArtUrl,
+                        sourcePackage = v.sourcePackage,
+                        previousState = prevRoomDomain,
+                        evidence = toVaultEvidenceList(evs, canonicalId),
+                        sensitivity = sensitivity,
+                        nowMs = nowMs
+                    )
+                )
+            } else null
+
+            val isGraduated = evaluated?.let {
+                it.state.currentState == com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.FRESH
+            } ?: projectLegacyTrackRecovery(v.copy(totalDays = effectiveTotalDays), nowMs).third
+            val recProgress = evaluated?.state?.recoveryProgress
+                ?: projectLegacyTrackRecovery(v.copy(totalDays = effectiveTotalDays), nowMs).first
+            val recFreshness = evaluated?.state?.freshnessScore
+                ?: projectLegacyTrackRecovery(v.copy(totalDays = effectiveTotalDays), nowMs).second
+
+            evaluated?.let {
+                roomStatesToPersist.add(it.state)
+                it.transition?.let { tr -> roomTransitionsToPersist.add(tr) }
+            }
+
+            if (isGraduated) {
                 mutated = true
                 restoredMap[canonicalId] = nowMs
                 restoredMap[normKey] = nowMs
@@ -4200,72 +4305,84 @@ class TuneMindViewModel : ViewModel() {
                         graduatedAtMs = nowMs,
                         totalRestedDays = effectiveTotalDays,
                         previousSatietyScore = v.satietyScore,
-                        entryReason = effectiveReason
+                        entryReason = evaluated?.state?.explanationSummary ?: effectiveReason
                     )
                 )
             } else {
-                if (kotlin.math.abs(rec.recoveryProgress - v.recoveryProgress) >= 0.01f ||
-                    rec.cooldownDaysRemaining != v.cooldownDaysRemaining
+                val remDays = ((1f - recProgress) * effectiveTotalDays).coerceAtLeast(0f)
+                if (kotlin.math.abs(recProgress - v.recoveryProgress) >= 0.01f ||
+                    remDays != v.cooldownDaysRemaining
                 ) {
                     mutated = true
                 }
                 updatedActive.add(
                     v.copy(
                         totalDays = effectiveTotalDays,
-                        cooldownDaysRemaining = rec.cooldownDaysRemaining,
-                        recoveryProgress = rec.recoveryProgress,
+                        cooldownDaysRemaining = (remDays * 10f).toInt() / 10f,
+                        recoveryProgress = recProgress,
+                        satietyScore = (100 - recFreshness).coerceIn(0, 99),
                         lastPenaltyPlayAtMs = effectivePenaltyPlayMs,
-                        entryReason = effectiveReason,
+                        entryReason = evaluated?.state?.statusLabel ?: effectiveReason,
                         updatedAtMs = nowMs
                     )
                 )
             }
         }
 
-        // Auto-Entry check for tracks exceeding temporal satiety or 24h binge thresholds
+        // Authoritative exposure evaluation across all observed tracks
         for (ut in unifiedList) {
-            val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(ut.title, ut.artist)
+            val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(ut.title, ut.artist)
             if (normKey in existingKeys || ut.trackId in existingKeys) continue
 
-            val restoredAt = maxOf(restoredMap[ut.trackId] ?: 0L, restoredMap[normKey] ?: 0L)
             val evs = eventsByTrackKey[ut.trackKey].orEmpty()
-            val timestamps = if (evs.isNotEmpty()) evs.map { it.playedAtMs } else listOf(ut.lastPlayedAtMs)
-            val ratios = evs.map { ev ->
-                if (ev.durationMs > 30_000L && ev.listenedMs > 0L) {
-                    (ev.listenedMs.toFloat() / ev.durationMs.toFloat()).coerceIn(0.01f, 1.0f)
-                } else {
-                    1.0f
-                }
-            }
-            val fatigue = com.tunemind.app.domain.vault.RestingVaultEngine.evaluateTrackFatigue(
-                playTimestampsMs = timestamps,
-                listenedRatios = ratios,
-                sensitivity = sensitivity,
-                lastRestoredAtMs = restoredAt,
-                nowMs = nowMs
+            val prevRoomDomain = prevRoomByRecId[ut.trackId]?.let { repo?.toDomainState(it) }
+            val evaluated = com.tunemind.app.domain.vault.DopamineVaultEngine.evaluateSong(
+                com.tunemind.app.domain.vault.DopamineVaultEngine.EvaluateSongInput(
+                    userId = activeUserId,
+                    recordingId = ut.trackId,
+                    title = ut.title,
+                    artist = ut.artist,
+                    spotifyUri = ut.spotifyUri,
+                    albumArtUrl = ut.albumArtUrl,
+                    sourcePackage = ut.primarySourcePackage,
+                    previousState = prevRoomDomain,
+                    evidence = toVaultEvidenceList(evs, ut.trackId),
+                    sensitivity = sensitivity,
+                    nowMs = nowMs
+                )
             )
+            roomStatesToPersist.add(evaluated.state)
+            evaluated.transition?.let { roomTransitionsToPersist.add(it) }
 
-            if (fatigue.shouldAutoQuarantine) {
+            if (evaluated.state.currentState == com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.RESTING) {
                 mutated = true
                 existingKeys.add(normKey)
                 existingKeys.add(ut.trackId)
                 val newItem = VaultTrack(
-                    id = "vault-${ut.trackId}-$nowMs",
+                    id = "vault-${ut.trackId}-${evaluated.state.enteredCurrentStateAtMs}",
                     title = ut.title,
                     artist = ut.artist,
-                    quarantinedAtMs = nowMs,
-                    totalDays = fatigue.recommendedCooldownDays,
-                    cooldownDaysRemaining = fatigue.recommendedCooldownDays,
-                    recoveryProgress = 0.0f,
-                    satietyScore = fatigue.effectiveSatiety.coerceIn(55, 99),
+                    quarantinedAtMs = evaluated.state.enteredCurrentStateAtMs,
+                    totalDays = 4.0f,
+                    cooldownDaysRemaining = 4.0f,
+                    recoveryProgress = evaluated.state.recoveryProgress,
+                    satietyScore = (100 - evaluated.state.freshnessScore).coerceIn(40, 99),
                     sourcePackage = ut.primarySourcePackage.ifBlank { "unknown_player" },
                     spotifyUri = TrackIdentityResolver.normalizeSpotifyUri(ut.spotifyUri),
                     trackId = ut.trackId,
-                    entryReason = fatigue.entryReason,
+                    entryReason = evaluated.state.explanationSummary,
                     isAutoQuarantined = true,
                     updatedAtMs = nowMs
                 )
                 updatedActive.add(0, newItem)
+            }
+        }
+
+        if (repo != null && (roomStatesToPersist.isNotEmpty() || roomTransitionsToPersist.isNotEmpty())) {
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    repo.persistEvaluationBatch(activeUserId, roomStatesToPersist, roomTransitionsToPersist)
+                }
             }
         }
 
@@ -4312,19 +4429,33 @@ class TuneMindViewModel : ViewModel() {
         } else {
             emptyList()
         }
-        val fatigue = com.tunemind.app.domain.vault.RestingVaultEngine.evaluateTrackFatigue(
-            playTimestampsMs = evs.map { it.playedAtMs },
+        val manualRes = com.tunemind.app.domain.vault.DopamineVaultEngine.applyManualTransition(
+            userId = AppHolder.context?.let { resolveActiveVaultUserId(it) } ?: "local_device_user",
+            recordingId = resolvedIdentity.trackId,
+            title = title,
+            artist = artist,
+            targetState = com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.RESTING,
+            spotifyUri = resolvedIdentity.spotifyUri,
+            albumArtUrl = matched?.albumArtUrl,
+            sourcePackage = resolvedPkg,
+            evidence = toVaultEvidenceList(evs, resolvedIdentity.trackId),
             sensitivity = cachedRepetitionSensitivityForStats,
             nowMs = nowMs
         )
-        val satietyScore = maxOf(fatigue.effectiveSatiety, if (matched != null) 70 else 78).coerceIn(50, 99)
-        val computedDays = durationDays?.coerceIn(0.5f, 14.0f)
-            ?: com.tunemind.app.domain.vault.RestingVaultEngine.computeCooldownDurationDays(
-                satietyScore = satietyScore,
-                recentPlays7d = maxOf(fatigue.recentPlays7d, 2),
-                recentPlays24h = fatigue.recentPlays24h,
-                sensitivity = cachedRepetitionSensitivityForStats
-            )
+        AppHolder.context?.let { appCtx ->
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val repo = com.tunemind.app.domain.vault.DopamineVaultRepository.getInstance(appCtx)
+                    repo.persistEvaluationBatch(
+                        resolveActiveVaultUserId(appCtx),
+                        listOf(manualRes.state),
+                        listOfNotNull(manualRes.transition)
+                    )
+                }
+            }
+        }
+        val satietyScore = (100 - manualRes.state.freshnessScore).coerceIn(50, 99)
+        val computedDays = durationDays?.coerceIn(0.5f, 14.0f) ?: 4.0f
 
         val id = "vault-${resolvedIdentity.trackId}-$nowMs"
         val newTrack = VaultTrack(
@@ -4334,16 +4465,12 @@ class TuneMindViewModel : ViewModel() {
             quarantinedAtMs = nowMs,
             totalDays = computedDays,
             cooldownDaysRemaining = computedDays,
-            recoveryProgress = 0.0f,
+            recoveryProgress = manualRes.state.recoveryProgress,
             satietyScore = satietyScore,
             sourcePackage = resolvedPkg,
             spotifyUri = resolvedIdentity.spotifyUri,
             trackId = resolvedIdentity.trackId,
-            entryReason = if (fatigue.recentPlays7d >= 2) {
-                "Manual Lock · ${fatigue.recentPlays7d} recent plays"
-            } else {
-                "Manual Vault Lock"
-            },
+            entryReason = manualRes.state.explanationSummary,
             isAutoQuarantined = false,
             updatedAtMs = nowMs
         )
@@ -4380,7 +4507,7 @@ class TuneMindViewModel : ViewModel() {
         val restoredMap = loadRestoredVaultMapFromPrefs()
         if (target != null) {
             val cid = target.resolvedCanonicalTrackId()
-            val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(target.title, target.artist)
+            val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(target.title, target.artist)
             restoredMap[cid] = nowMs
             restoredMap[normKey] = nowMs
             saveRestoredVaultMapToPrefs(restoredMap)
@@ -4388,6 +4515,28 @@ class TuneMindViewModel : ViewModel() {
             if (cleanedExcluded.size != _freshExcludedKeys.value.size) {
                 _freshExcludedKeys.value = cleanedExcluded
                 saveFreshExcludedKeysToPrefs(cleanedExcluded)
+            }
+            val restoreRes = com.tunemind.app.domain.vault.DopamineVaultEngine.applyManualTransition(
+                userId = AppHolder.context?.let { resolveActiveVaultUserId(it) } ?: "local_device_user",
+                recordingId = cid,
+                title = target.title,
+                artist = target.artist,
+                targetState = com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.FRESH,
+                spotifyUri = target.spotifyUri,
+                sourcePackage = target.sourcePackage,
+                nowMs = nowMs
+            )
+            AppHolder.context?.let { appCtx ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val repo = com.tunemind.app.domain.vault.DopamineVaultRepository.getInstance(appCtx)
+                        repo.persistEvaluationBatch(
+                            resolveActiveVaultUserId(appCtx),
+                            listOf(restoreRes.state),
+                            listOfNotNull(restoreRes.transition)
+                        )
+                    }
+                }
             }
         }
         val updated = _vaultState.value.filter {
@@ -4438,12 +4587,8 @@ class TuneMindViewModel : ViewModel() {
 
                     val vaultArr = org.json.JSONArray()
                     for (vt in currentVault) {
-                        val rec = com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                            quarantinedAtMs = vt.quarantinedAtMs,
-                            totalDays = vt.totalDays,
-                            baseSatietyScore = vt.satietyScore,
-                            nowMs = nowMs
-                        )
+                        val (recProg, recFresh, _) = projectLegacyTrackRecovery(vt, nowMs)
+                        val recRemDays = ((1f - recProg) * vt.totalDays.coerceIn(0.5f, 14f)).coerceAtLeast(0f)
                         vaultArr.put(org.json.JSONObject().apply {
                             put("id", vt.id)
                             put("title", vt.title)
@@ -4453,10 +4598,10 @@ class TuneMindViewModel : ViewModel() {
                             put("sourcePackage", vt.sourcePackage)
                             put("quarantinedAtMs", vt.quarantinedAtMs)
                             put("totalDays", vt.totalDays.toDouble())
-                            put("cooldownDaysRemaining", rec.cooldownDaysRemaining.toDouble())
-                            put("recoveryProgress", rec.recoveryProgress.toDouble())
-                            put("satietyScore", vt.satietyScore)
-                            put("freshnessPercent", rec.freshnessPercent)
+                            put("cooldownDaysRemaining", ((recRemDays * 10f).toInt() / 10.0))
+                            put("recoveryProgress", recProg.toDouble())
+                            put("satietyScore", (100 - recFresh).coerceIn(0, 99))
+                            put("freshnessPercent", recFresh)
                             put("entryReason", vt.entryReason)
                             put("isAutoQuarantined", vt.isAutoQuarantined)
                             put("lastPenaltyPlayAtMs", vt.lastPenaltyPlayAtMs)
@@ -4513,7 +4658,7 @@ class TuneMindViewModel : ViewModel() {
                 val localKeys = currentLocal.flatMap {
                     listOf(
                         it.resolvedCanonicalTrackId(),
-                        com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(it.title, it.artist)
+                        com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(it.title, it.artist)
                     )
                 }.toMutableSet()
 
@@ -4530,7 +4675,7 @@ class TuneMindViewModel : ViewModel() {
                         title = title,
                         artist = artist
                     )
-                    val normKey = com.tunemind.app.domain.vault.RestingVaultEngine.normalizeTrackKey(title, artist)
+                    val normKey = com.tunemind.app.domain.vault.DopamineVaultEngine.normalizeTrackKey(title, artist)
                     if (normKey in localKeys || identity.trackId in localKeys) continue
 
                     val qAt = obj.optLong("quarantinedAtMs", nowMs)
@@ -4539,26 +4684,31 @@ class TuneMindViewModel : ViewModel() {
 
                     val totalDays = obj.optDouble("totalDays", 3.5).toFloat().coerceIn(0.5f, 14.0f)
                     val satiety = obj.optInt("satietyScore", 82).coerceIn(40, 99)
-                    val rec = com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(qAt, totalDays, satiety, nowMs)
-                    if (rec.isGraduated) continue
+                    val candidateVt = VaultTrack(
+                        id = obj.optString("id", "vault-${identity.trackId}-$qAt"),
+                        title = title,
+                        artist = artist,
+                        quarantinedAtMs = qAt,
+                        totalDays = totalDays,
+                        cooldownDaysRemaining = totalDays,
+                        recoveryProgress = 0f,
+                        satietyScore = satiety,
+                        sourcePackage = obj.optString("sourcePackage", "unknown_player"),
+                        spotifyUri = identity.spotifyUri,
+                        trackId = identity.trackId,
+                        entryReason = obj.optString("entryReason", "Synced from Cloud Vault"),
+                        isAutoQuarantined = obj.optBoolean("isAutoQuarantined", false),
+                        lastPenaltyPlayAtMs = obj.optLong("lastPenaltyPlayAtMs", 0L),
+                        updatedAtMs = nowMs
+                    )
+                    val (recProg, recFresh, isGraduated) = projectLegacyTrackRecovery(candidateVt, nowMs)
+                    if (isGraduated) continue
 
                     currentLocal.add(
-                        VaultTrack(
-                            id = obj.optString("id", "vault-${identity.trackId}-$qAt"),
-                            title = title,
-                            artist = artist,
-                            quarantinedAtMs = qAt,
-                            totalDays = totalDays,
-                            cooldownDaysRemaining = rec.cooldownDaysRemaining,
-                            recoveryProgress = rec.recoveryProgress,
-                            satietyScore = satiety,
-                            sourcePackage = obj.optString("sourcePackage", "unknown_player"),
-                            spotifyUri = identity.spotifyUri,
-                            trackId = identity.trackId,
-                            entryReason = obj.optString("entryReason", "Synced from Cloud Vault"),
-                            isAutoQuarantined = obj.optBoolean("isAutoQuarantined", false),
-                            lastPenaltyPlayAtMs = obj.optLong("lastPenaltyPlayAtMs", 0L),
-                            updatedAtMs = nowMs
+                        candidateVt.copy(
+                            cooldownDaysRemaining = ((1f - recProg) * totalDays * 10f).toInt() / 10f,
+                            recoveryProgress = recProg,
+                            satietyScore = (100 - recFresh).coerceIn(0, 99)
                         )
                     )
                     localKeys.add(normKey)

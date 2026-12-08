@@ -147,6 +147,7 @@ fun NotificationsScreen(
     var shareFeedback by remember { mutableStateOf<String?>(null) }
 
     val vaultAlertsEnabled by AgentSettingsStore.vaultRecoveryAlertsEnabled.collectAsState()
+    val vaultQuietHoursEnabled by AgentSettingsStore.vaultQuietHoursEnabled.collectAsState()
     val weeklyRecapEnabled by AgentSettingsStore.weeklyRecapAlertsEnabled.collectAsState()
     val monthlyRecapEnabled by AgentSettingsStore.monthlyRecapAlertsEnabled.collectAsState()
     val hearingAlertsEnabled by AgentSettingsStore.hearingAlertsEnabled.collectAsState()
@@ -843,11 +844,20 @@ fun NotificationsScreen(
                                 StudioHairlineDivider()
 
                                 AlertPrefSwitchRow(
-                                    title = "Vault Comeback Alerts",
-                                    description = "Notify when resting songs regain peak freshness in Cooldown Vault.",
+                                    title = "Library Recovery Digests",
+                                    description = "Quiet grouped summaries when resting songs finish recovering or your Fresh library adjusts.",
                                     checked = vaultAlertsEnabled,
                                     accent = safeGreen,
                                     onCheckedChange = { AgentSettingsStore.setVaultRecoveryAlertsEnabled(context, it) }
+                                )
+                                StudioHairlineDivider()
+
+                                AlertPrefSwitchRow(
+                                    title = "Digest Quiet Hours (10 PM – 8 AM)",
+                                    description = "Pause library digest notifications overnight so alerts stay unobtrusive.",
+                                    checked = vaultQuietHoursEnabled,
+                                    accent = neonCyan,
+                                    onCheckedChange = { AgentSettingsStore.setVaultQuietHoursEnabled(context, it) }
                                 )
                                 StudioHairlineDivider()
 

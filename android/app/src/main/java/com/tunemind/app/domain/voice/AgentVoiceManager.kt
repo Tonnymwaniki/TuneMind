@@ -4901,13 +4901,28 @@ class AgentVoiceManager(
     private fun buildVaultJsonArray(vaultList: List<com.tunemind.app.ui.VaultTrack>): org.json.JSONArray {
         val vaultArr = org.json.JSONArray()
         val nowMs = System.currentTimeMillis()
+        val cfg = com.tunemind.app.domain.vault.DopamineVaultEngine.DEFAULT_CONFIG
         for (vt in vaultList) {
-            val rec = com.tunemind.app.domain.vault.RestingVaultEngine.computeRecoveryState(
-                quarantinedAtMs = vt.quarantinedAtMs,
-                totalDays = vt.totalDays,
-                baseSatietyScore = vt.satietyScore,
-                nowMs = nowMs
+            val safeTotal = vt.totalDays.coerceIn(0.5f, 14.0f)
+            val entryFresh = (100 - vt.satietyScore.coerceIn(40, 99)).coerceIn(1, cfg.enterRestingFreshnessThreshold)
+            val entryExp = cfg.eMax * (1f - entryFresh / 100f)
+            val eExit = kotlin.math.max(0.05f, cfg.eMax * (1f - cfg.graduateToFreshFreshnessThreshold / 100f))
+            val lambda = (kotlin.math.ln(kotlin.math.max(eExit + 0.1f, entryExp) / eExit) / safeTotal).coerceIn(0.08f, 1.5f)
+            val elapsedDays = (kotlin.math.max(0L, nowMs - vt.quarantinedAtMs)).toDouble() / com.tunemind.app.domain.vault.DopamineVaultEngine.DAY_MS.toDouble()
+            val curExp = (entryExp * kotlin.math.exp(-lambda.toDouble() * elapsedDays)).toFloat()
+            val freshness = com.tunemind.app.domain.vault.DopamineVaultEngine.computeFreshnessScore(curExp, cfg.eMax)
+            val progress = com.tunemind.app.domain.vault.DopamineVaultEngine.computeRecoveryProgress(
+                freshness,
+                com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.RESTING,
+                entryFresh,
+                cfg
             )
+            val statusLabel = com.tunemind.app.domain.vault.DopamineVaultEngine.computeStatusLabel(
+                com.tunemind.app.domain.vault.DopamineVaultEngine.VaultSongState.RESTING,
+                freshness,
+                progress
+            )
+            val remDays = kotlin.math.max(0f, safeTotal * (1f - progress))
             vaultArr.put(JSONObject().apply {
                 put("id", vt.id)
                 put("title", vt.title)
@@ -4917,11 +4932,11 @@ class AgentVoiceManager(
                 put("sourcePackage", vt.sourcePackage)
                 put("quarantinedAtMs", vt.quarantinedAtMs)
                 put("totalDays", vt.totalDays.toDouble())
-                put("cooldown_days_remaining", rec.cooldownDaysRemaining.toDouble())
-                put("remaining_label", rec.remainingLabel)
-                put("recovery_percent", (rec.recoveryProgress * 100f).toInt())
-                put("freshness_percent", rec.freshnessPercent)
-                put("satiety_score", vt.satietyScore)
+                put("cooldown_days_remaining", ((remDays * 10f).toInt() / 10.0))
+                put("remaining_label", statusLabel)
+                put("recovery_percent", (progress * 100f).toInt())
+                put("freshness_percent", freshness)
+                put("satiety_score", (100 - freshness).coerceIn(0, 99))
                 put("entry_reason", vt.entryReason)
                 put("is_auto_quarantined", vt.isAutoQuarantined)
             })

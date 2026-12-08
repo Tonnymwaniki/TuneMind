@@ -11,7 +11,7 @@ import { SelfLearningDiscoveryEngine } from '../recommendation/SelfLearningDisco
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { StoredTrackCardRecord, TrackCardStore } from '../storage/TrackCardStore';
 import { SpotifyUserApiClient } from '../spotify/SpotifyUserApiClient';
-import { RestingVaultEngine } from '../vault/RestingVaultEngine';
+import { DopamineVaultEngine } from '../vault/DopamineVaultEngine';
 import { buildCrisisSupportMessage, detectCrisisRisk } from './CrisisSafetyGuardrail';
 import {
   callOpenAIMessagesWithTools,
@@ -1783,8 +1783,8 @@ Always finish by calling \`submit_agent_turn\`.`;
       const estimatedSatiety = Math.min(95, t.playCount * 20);
       const baseFresh = Math.max(8, 100 - estimatedSatiety);
       if (baseFresh < 35 && allUserTracks.length > 5) continue;
-      const assessed = RestingVaultEngine.computeFreshReadiness({
-        baseFreshnessPercent: baseFresh,
+      const assessed = DopamineVaultEngine.computeFreshReadiness({
+        freshnessScore: baseFresh,
         playCount: t.playCount,
         isLikedOrSaved: false
       });
@@ -1792,7 +1792,7 @@ Always finish by calling \`submit_agent_turn\`.`;
         ...t,
         readinessScore: assessed.readinessScore,
         freshCategory: assessed.category,
-        freshReason: assessed.freshReason
+        freshReason: assessed.reason
       });
     }
 
@@ -1804,8 +1804,8 @@ Always finish by calling \`submit_agent_turn\`.`;
       const dupKey = `${cleanTitle.toLowerCase()} - ${cleanArtist.toLowerCase()}`;
       if (historyMap.has(dupKey)) continue;
       const plays = coerceNonNegativePlayCount(libTrack.play_count ?? 0);
-      const assessed = RestingVaultEngine.computeFreshReadiness({
-        baseFreshnessPercent: Math.max(20, 99 - plays * 12),
+      const assessed = DopamineVaultEngine.computeFreshReadiness({
+        freshnessScore: Math.max(20, 99 - plays * 12),
         playCount: plays,
         isLikedOrSaved: Boolean(libTrack.is_liked),
         sourceLabel: libTrack.primary_app_name || 'Cross-App Library'
@@ -1819,7 +1819,7 @@ Always finish by calling \`submit_agent_turn\`.`;
         playCount: plays,
         readinessScore: assessed.readinessScore,
         freshCategory: assessed.category,
-        freshReason: assessed.freshReason
+        freshReason: assessed.reason
       });
     }
 

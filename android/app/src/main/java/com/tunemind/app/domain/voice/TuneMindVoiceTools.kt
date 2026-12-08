@@ -19,7 +19,8 @@ import com.tunemind.app.domain.memory.ListeningPlayDeduplicator
 import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.network.BackendEndpointManager
 import com.tunemind.app.domain.recommendation.RecommendedTrack
-import com.tunemind.app.domain.vault.RestingVaultEngine
+import com.tunemind.app.domain.vault.DopamineVaultEngine
+import com.tunemind.app.provider.LocalFilesAudioProvider
 import com.tunemind.app.provider.MusicPlayerAutoLauncher
 import com.tunemind.app.provider.MusicProviderRegistry
 import com.tunemind.app.provider.PlaybackLaunchResult
@@ -30,6 +31,7 @@ import com.tunemind.app.provider.TuneMindInAppPlayer
 import com.tunemind.app.provider.TuneMindInAppProvider
 import com.tunemind.app.provider.TuneMindYouTubeEmbedController
 import com.tunemind.app.service.TuneMindListenerService
+import com.tunemind.app.util.PermissionUtils
 import com.tunemind.app.ui.NowPlayingObservation
 import com.tunemind.app.ui.theme.ThemeBehavior
 import com.tunemind.app.ui.theme.ThemePreferencesRepository
@@ -171,15 +173,19 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             ?: return@withContext errorResult("Unknown tool '$toolName'")
 
         val identity = resolveScopedIdentity()
+        val timeoutMs = when (toolName) {
+            "play_track", "play_track_sequence", "play_spotify_context" -> 28_000L
+            else -> 15_000L
+        }
         return@withContext try {
-            val res = kotlinx.coroutines.withTimeout(14_000L) {
+            val res = kotlinx.coroutines.withTimeout(timeoutMs) {
                 tool.executor(args)
             }
             res.put("scoped_user_id", identity.userId)
             res.put("scoped_partition", identity.partitionKey)
             res
         } catch (t: kotlinx.coroutines.TimeoutCancellationException) {
-            Log.w(TAG, "Tool '$toolName' timed out after 14s")
+            Log.w(TAG, "Tool '$toolName' timed out after ${timeoutMs / 1000L}s")
             errorResult("That lookup took too long due to a slow network. Let the listener know gently and offer to try again.")
                 .put("scoped_user_id", identity.userId)
         } catch (t: Throwable) {
@@ -321,7 +327,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         ),
         RealtimeToolDescriptor(
             name = "play_track",
-            description = "Play a verified song right now on the user's chosen/default player (waking Spotify silently via Connect when connected). IMPORTANT: ALWAYS ask the user for approval first ('Should I play <Song> by <Artist>?') and ONLY call this tool after the user naturally approves in any casual way (e.g. 'yeah', 'yes', 'yep', 'sure', 'go ahead', 'play it', 'sounds good', 'cool'). Never pass unverified or guessed URIs.",
+            description = "Play a verified song right now on the user's chosen/default player (waking Spotify silently via Connect when connected, YouTube inside TuneMind, or local phone files). Call this IMMEDIATELY after the user confirms your suggestion (e.g. 'yes', 'yeah', 'sure', 'play it', 'okay') or when the user directly asks to play a specific named song — NEVER re-ask for confirmation after they already said yes.",
             statusLabel = "Launching track playback",
             parametersSchema = schemaObj(
                 props = mapOf(
@@ -336,7 +342,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         ),
         RealtimeToolDescriptor(
             name = "play_track_sequence",
-            description = "Play an ordered sequence of multiple songs back-to-back right now (plays #1 and queues #2..N seamlessly on Spotify or TuneMind Up Next). IMPORTANT: ALWAYS name the songs and ask the user for confirmation first before calling this tool, and execute ONLY after the user naturally approves in any casual way.",
+            description = "Play an ordered sequence of multiple songs back-to-back right now (plays #1 and queues #2..N seamlessly on Spotify or TuneMind Up Next). Call immediately once the user approves your proposed queue — never re-ask after approval.",
             statusLabel = "Queuing & playing track sequence",
             parametersSchema = JSONObject().apply {
                 put("type", "object")
@@ -363,7 +369,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         ),
         RealtimeToolDescriptor(
             name = "play_spotify_context",
-            description = "Play a full Spotify playlist, album, or artist context silently via Spotify Connect. IMPORTANT: Always ask the user to confirm before calling this tool.",
+            description = "Play a full Spotify playlist, album, or artist context silently via Spotify Connect. Call immediately once the user confirms your suggestion.",
             statusLabel = "Starting Spotify mix",
             parametersSchema = schemaObj(
                 props = mapOf(
@@ -572,10 +578,51 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 )
             ),
             executor = ::execNavigateOrTimer
+        ),
+        RealtimeToolDescriptor(
+            name = "search_local_audio",
+            description = "Search or list downloaded music and MP3/audio files saved directly on the user's phone storage.",
+            statusLabel = "Scanning phone audio files",
+            parametersSchema = schemaObj(
+                props = mapOf(
+                    "query" to prop("string", "Optional song title or artist filter; leave blank to list newest downloaded songs."),
+                    "limit" to prop("integer", "Maximum local files to return (1..30, default 15).")
+                )
+            ),
+            executor = ::execSearchLocalAudio
         )
     )
 
     // ─── Executors (100% Real Repo Data & Capabilities) ───────────────────────
+
+    private suspend fun execSearchLocalAudio(args: JSONObject): JSONObject {
+        val q = args.optString("query").trim()
+        val limit = args.optInt("limit", 15).coerceIn(1, 30)
+        if (!PermissionUtils.hasAudioStoragePermission(appContext)) {
+            return JSONObject().apply {
+                put("ok", false)
+                put("permission_missing", true)
+                put("error", "Phone audio permission is not granted yet. Ask the user to open Flow → Library → Phone Audio and tap Allow Audio Access.")
+            }
+        }
+        val matches = withContext(Dispatchers.IO) {
+            TuneMindInAppPlayer.queryLocalAudioLibrary(appContext, query = q, limit = limit)
+        }
+        val arr = JSONArray()
+        matches.forEach { m ->
+            arr.put(JSONObject().apply {
+                put("title", m.title)
+                if (m.artist.isNotBlank()) put("artist", m.artist)
+                put("duration_ms", m.durationMs)
+                put("source", "local_phone_audio")
+            })
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("count", arr.length())
+            put("tracks", arr)
+        }
+    }
 
     private suspend fun fetchLiveSpotifyPlayerState(): JSONObject? {
         if (!SpotifyPremiumConnectManager.isConnected(appContext)) return null
@@ -743,8 +790,15 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                     }
                 )
                 put("has_active_connect_device", (deviceCheck?.hasActiveDevice == true) || (spotifyDeviceObj != null))
-                put("active_device_name", spotifyDeviceObj?.optString("name")?.takeIf { it.isNotBlank() } ?: deviceCheck?.deviceName ?: spotifyStatus.lastDeviceName)
-                put("active_device_type", spotifyDeviceObj?.optString("type")?.takeIf { it.isNotBlank() } ?: deviceCheck?.deviceType ?: "")
+                val devName = spotifyDeviceObj?.optString("name")?.takeIf { it.isNotBlank() } ?: deviceCheck?.deviceName ?: spotifyStatus.lastDeviceName
+                val devType = spotifyDeviceObj?.optString("type")?.takeIf { it.isNotBlank() } ?: deviceCheck?.deviceType ?: ""
+                put("active_device_name", devName)
+                put("active_device_type", devType)
+                val playingOnOtherDevice = spotifyIsPlaying &&
+                    devType.isNotBlank() &&
+                    !devType.equals("Smartphone", ignoreCase = true) &&
+                    snap?.isPlaying != true
+                put("playing_on_other_device", playingOnOtherDevice)
             })
             put("billing_and_trial", JSONObject().apply {
                 put("tier", billing.tier.name)
@@ -760,6 +814,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 put("default_provider_name", registry.getProvider(defaultProviderId).displayName)
                 put("installed_players", installedArr)
             })
+            val mediaPct = if (audioSnap.maxVolume > 0) {
+                ((audioSnap.volumeIndex * 100.0) / audioSnap.maxVolume).toInt().coerceIn(0, 100)
+            } else 100
             put("audio_output", JSONObject().apply {
                 put("device", audioSnap.productName)
                 put("category", audioSnap.transducerCategory)
@@ -767,6 +824,8 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 put("safe_headroom_db", audioSnap.headroomDb.toDouble())
                 put("volume_index", audioSnap.volumeIndex)
                 put("max_volume", audioSnap.maxVolume)
+                put("media_volume_percent", mediaPct)
+                put("is_media_muted", audioSnap.volumeIndex == 0)
             })
             put("sleep_timer_remaining_minutes", host.getSleepTimerRemainingMinutes() ?: JSONObject.NULL)
             put("notification_listener_connected", TuneMindListenerService.isConnected)
@@ -875,6 +934,8 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         val spotifyConnected = SpotifyPremiumConnectManager.isConnected(appContext)
 
         val resolvedProviderId = when {
+            explicitPlayer.contains("local", true) || explicitPlayer.contains("phone", true) || explicitPlayer.contains("file", true) ->
+                LocalFilesAudioProvider.PROVIDER_ID
             explicitPlayer.contains("spotify", true) -> SpotifyMusicProvider.PROVIDER_ID
             explicitPlayer.contains("youtube", true) -> "youtube_music"
             explicitPlayer.contains("boomplay", true) -> "boomplay"
@@ -920,9 +981,30 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         // Strictly stay inside TuneMind ONLY for Spotify Premium (silent Connect) and YouTube Music (TuneMind built-in player).
         // Spotify Free, Boomplay, Audiomack, and other detected external apps open directly to play the track.
         val neverExternal = (isSpotifyTarget && spotifyPremium) || isYtmTarget
+        MusicPlayerAutoLauncher.recordDispatchedTrack(rawTitle)
         host.onTrackDispatched(rawTitle, rawArtist, targetPkg)
 
-        val launchResult: PlaybackLaunchResult = if (isSpotifyTarget && spotifyPremium) {
+        val launchResult: PlaybackLaunchResult = if (resolvedProviderId == LocalFilesAudioProvider.PROVIDER_ID) {
+            if (!PermissionUtils.hasAudioStoragePermission(appContext)) {
+                PlaybackLaunchResult.LaunchFailed(
+                    providerId = LocalFilesAudioProvider.PROVIDER_ID,
+                    reason = "Phone audio access isn't granted yet — open Library → Phone Audio (or Search → Local) and tap Allow Audio Access."
+                )
+            } else if (TuneMindInAppPlayer.playLocalMatch(appContext, rawTitle, rawArtist)) {
+                PlaybackLaunchResult.DirectPlaybackLaunched(
+                    providerId = TuneMindInAppProvider.PROVIDER_ID,
+                    providerDisplayName = "Phone Audio",
+                    trackTitle = rawTitle,
+                    destinationUri = TuneMindInAppPlayer.currentUriFlow.value ?: "local",
+                    message = "Playing '$rawTitle' from your phone storage inside TuneMind."
+                )
+            } else {
+                PlaybackLaunchResult.LaunchFailed(
+                    providerId = LocalFilesAudioProvider.PROVIDER_ID,
+                    reason = "Could not find '$rawTitle' in your downloaded phone audio files."
+                )
+            }
+        } else if (isSpotifyTarget && spotifyPremium) {
             var spRes = SpotifyPremiumConnectManager.playTrackSilently(
                 context = appContext,
                 title = rawTitle,
@@ -1241,10 +1323,15 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                     }
                 } else {
                     val first = finalTracks.first()
+                    MusicPlayerAutoLauncher.recordDispatchedTrack(first.title)
                     host.onTrackDispatched(first.title, first.artist, "com.spotify.music")
                 }
 
                 if (multiPlaySuccess) {
+                    finalTracks.firstOrNull()?.let { first ->
+                        MusicPlayerAutoLauncher.recordDispatchedTrack(first.title)
+                        host.onTrackDispatched(first.title, first.artist, "com.spotify.music")
+                    }
                     val arr = JSONArray()
                     finalTracks.forEachIndexed { idx, st ->
                         recordAgentServedTrack(st.title, st.artist)
@@ -1702,19 +1789,38 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 val key = ListeningPlayDeduplicator.canonicalTrackKey(t.title, t.artist)
                 if (key in excludedKeys || !seenFresh.add(key)) return@forEach
                 val tLogs = logsByKey[t.canonicalTrackKey].orEmpty()
-                val fatigue = RestingVaultEngine.evaluateTrackFatigue(
-                    playTimestampsMs = tLogs.map { it.playedAtMs },
-                    listenedRatios = tLogs.map { it.completionRatio },
-                    sensitivity = sensitivity,
-                    nowMs = nowMs
-                )
-                if (fatigue.freshnessPercent >= 70) {
+                val evs = tLogs.map { log ->
+                    val dur = log.trackDurationMs.takeIf { it > 20_000L }
+                    val lis = log.listenedMs.takeIf { it > 0L }
+                    DopamineVaultEngine.VaultListeningEvidence(
+                        eventId = log.playLogId,
+                        recordingId = t.trackId,
+                        observedAtMs = log.playedAtMs,
+                        listenedMs = lis,
+                        durationMs = dur,
+                        sourcePlatform = log.sourcePackage,
+                        wasSkipped = log.wasSkipped,
+                        evidenceQuality = if (lis != null && dur != null) DopamineVaultEngine.EvidenceQuality.DIRECT_TIMED else DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION
+                    )
+                }
+                val evalFreshness = DopamineVaultEngine.evaluateSong(
+                    DopamineVaultEngine.EvaluateSongInput(
+                        userId = "local",
+                        recordingId = t.trackId,
+                        title = t.title,
+                        artist = t.artist,
+                        evidence = evs,
+                        sensitivity = sensitivity,
+                        nowMs = nowMs
+                    )
+                ).state.freshnessScore
+                if (evalFreshness >= 70) {
                     freshCandidates.add(JSONObject().apply {
                         put("title", t.title)
                         put("artist", t.artist)
                         put("spotify_uri", MusicPlayerAutoLauncher.extractSpotifyTrackUri(t.trackId) ?: "")
                         put("source", "fresh_screen_library")
-                        put("freshness_percent", fatigue.freshnessPercent)
+                        put("freshness_percent", evalFreshness)
                         put("play_count", t.playCount)
                     })
                 }
@@ -1837,20 +1943,39 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             val plays = if (windowStartMs == 0L) maxOf(t.playCount, tLogs.count { !it.wasSkipped }) else tLogs.count { !it.wasSkipped }
             val skips = tLogs.count { it.wasSkipped }
             val avgComp = if (tLogs.isNotEmpty()) tLogs.map { it.completionRatio }.average().toFloat() else 1f
-            val fatigue = RestingVaultEngine.evaluateTrackFatigue(
-                playTimestampsMs = tLogs.map { it.playedAtMs },
-                listenedRatios = tLogs.map { it.completionRatio },
-                sensitivity = sensitivity,
-                nowMs = nowMs
-            )
+            val evs = tLogs.map { log ->
+                val dur = log.trackDurationMs.takeIf { it > 20_000L }
+                val lis = log.listenedMs.takeIf { it > 0L }
+                DopamineVaultEngine.VaultListeningEvidence(
+                    eventId = log.playLogId,
+                    recordingId = t.trackId,
+                    observedAtMs = log.playedAtMs,
+                    listenedMs = lis,
+                    durationMs = dur,
+                    sourcePlatform = log.sourcePackage,
+                    wasSkipped = log.wasSkipped,
+                    evidenceQuality = if (lis != null && dur != null) DopamineVaultEngine.EvidenceQuality.DIRECT_TIMED else DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION
+                )
+            }
+            val evalState = DopamineVaultEngine.evaluateSong(
+                DopamineVaultEngine.EvaluateSongInput(
+                    userId = "local",
+                    recordingId = t.trackId,
+                    title = t.title,
+                    artist = t.artist,
+                    evidence = evs,
+                    sensitivity = sensitivity,
+                    nowMs = nowMs
+                )
+            ).state
             val effRecent = latestLogMsByKey[t.canonicalTrackKey]?.takeIf { it > 0L } ?: t.lastPlayedAtMs
             TrackRow(
                 entity = t,
                 playsInWindow = plays,
                 skipsInWindow = skips,
                 avgCompletion = avgComp,
-                satietyPercent = fatigue.effectiveSatiety,
-                freshnessPercent = fatigue.freshnessPercent,
+                satietyPercent = (100 - evalState.freshnessScore).coerceIn(0, 99),
+                freshnessPercent = evalState.freshnessScore,
                 effectiveLastPlayedMs = effRecent
             )
         }

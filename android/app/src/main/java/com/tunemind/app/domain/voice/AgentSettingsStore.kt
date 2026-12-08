@@ -37,6 +37,7 @@ object AgentSettingsStore {
     private const val KEY_KIDS_MODE = "kids_mode_enabled"
     private const val KEY_SPOTIFY_FREE_OPEN_IN_SPOTIFY = "spotify_free_open_in_spotify"
     private const val KEY_AUTO_RETURN_SPOTIFY_WAKE = "auto_return_spotify_wake_enabled"
+    private const val KEY_VAULT_QUIET_HOURS = "vault_quiet_hours_enabled"
 
     @Volatile
     private var initialized = false
@@ -98,6 +99,9 @@ object AgentSettingsStore {
     private val _autoReturnAfterSpotifyWakeEnabled = MutableStateFlow(true)
     val autoReturnAfterSpotifyWakeEnabled: StateFlow<Boolean> = _autoReturnAfterSpotifyWakeEnabled.asStateFlow()
 
+    private val _vaultQuietHoursEnabled = MutableStateFlow(true)
+    val vaultQuietHoursEnabled: StateFlow<Boolean> = _vaultQuietHoursEnabled.asStateFlow()
+
     private fun prefs(context: Context): SharedPreferences {
         return com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(context, PREFS_NAME)
     }
@@ -131,6 +135,7 @@ object AgentSettingsStore {
             _kidsModeEnabled.value = p.getBoolean(KEY_KIDS_MODE, false)
             _spotifyFreeOpenInSpotify.value = p.getBoolean(KEY_SPOTIFY_FREE_OPEN_IN_SPOTIFY, true)
             _autoReturnAfterSpotifyWakeEnabled.value = p.getBoolean(KEY_AUTO_RETURN_SPOTIFY_WAKE, true)
+            _vaultQuietHoursEnabled.value = p.getBoolean(KEY_VAULT_QUIET_HOURS, true)
             initialized = true
         }
     }
@@ -343,5 +348,16 @@ object AgentSettingsStore {
         ensureLoaded(context)
         prefs(context).edit().putBoolean(KEY_AUTO_RETURN_SPOTIFY_WAKE, enabled).apply()
         _autoReturnAfterSpotifyWakeEnabled.value = enabled
+    }
+
+    fun isVaultQuietHoursEnabled(context: Context): Boolean {
+        ensureLoaded(context)
+        return _vaultQuietHoursEnabled.value
+    }
+
+    fun setVaultQuietHoursEnabled(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
+        prefs(context).edit().putBoolean(KEY_VAULT_QUIET_HOURS, enabled).apply()
+        _vaultQuietHoursEnabled.value = enabled
     }
 }

@@ -35,7 +35,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tunemind.app.provider.LocalAudioMatch
 import com.tunemind.app.provider.TuneMindInAppPlayer
-import com.tunemind.app.domain.vault.RestingVaultEngine
+import com.tunemind.app.domain.vault.DopamineVaultEngine
 import com.tunemind.app.ui.TuneMindViewModel
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
@@ -246,9 +246,28 @@ fun SearchScreen(
         }
 
         val nowMs = System.currentTimeMillis()
+        val cfg = DopamineVaultEngine.DEFAULT_CONFIG
         vaultTracks.forEach { vt ->
-            val rec = RestingVaultEngine.computeRecoveryState(vt.quarantinedAtMs, vt.totalDays, vt.satietyScore, nowMs)
-            val pct = (rec.recoveryProgress * 100).toInt().coerceIn(0, 100)
+            val entryFresh = (100 - vt.satietyScore.coerceIn(40, 99)).coerceIn(1, cfg.enterRestingFreshnessThreshold)
+            val entryExp = cfg.eMax * (1f - entryFresh / 100f)
+            val eExit = kotlin.math.max(0.05f, cfg.eMax * (1f - cfg.graduateToFreshFreshnessThreshold / 100f))
+            val safeTotal = vt.totalDays.coerceIn(0.5f, 14f)
+            val lambda = (kotlin.math.ln(kotlin.math.max(eExit + 0.1f, entryExp) / eExit) / safeTotal).coerceIn(0.08f, 1.5f)
+            val elapsedDays = kotlin.math.max(0L, nowMs - vt.quarantinedAtMs).toDouble() / DopamineVaultEngine.DAY_MS.toDouble()
+            val expNow = (entryExp * kotlin.math.exp(-lambda.toDouble() * elapsedDays)).toFloat()
+            val fresh = DopamineVaultEngine.computeFreshnessScore(expNow, cfg.eMax)
+            val progress = DopamineVaultEngine.computeRecoveryProgress(
+                fresh,
+                DopamineVaultEngine.VaultSongState.RESTING,
+                entryFresh,
+                cfg
+            )
+            val statusLabel = DopamineVaultEngine.computeStatusLabel(
+                DopamineVaultEngine.VaultSongState.RESTING,
+                fresh,
+                progress
+            )
+            val pct = (progress * 100f).toInt().coerceIn(0, 100)
             val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(vt.spotifyUri)
             val canonicalId = vt.resolvedCanonicalTrackId()
             list.add(
@@ -256,7 +275,7 @@ fun SearchScreen(
                     id = "vault_${vt.id}",
                     title = vt.title,
                     artist = vt.artist,
-                    subtitle = "Resting · ${rec.remainingLabel} · $pct% recovered",
+                    subtitle = "$statusLabel · $pct% recovered",
                     spotifyUri = cleanUri,
                     sourcePkg = vt.sourcePackage.ifBlank { selectedTargetPlayer },
                     origin = SearchOrigin.VAULT,

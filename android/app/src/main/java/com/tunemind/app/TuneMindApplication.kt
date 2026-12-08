@@ -53,7 +53,9 @@ class TuneMindApplication : Application(), ImageLoaderFactory {
             runCatching { Thread.sleep(1_500L) }
             runCatching {
                 com.tunemind.app.sync.WeeklyShareDropWorker.ensureChannel(applicationContext)
+                com.tunemind.app.sync.VaultRecoveryNotificationWorker.ensureChannel(applicationContext)
                 com.tunemind.app.sync.SyncScheduler.scheduleRecapDropReminders(applicationContext)
+                com.tunemind.app.sync.SyncScheduler.scheduleVaultDigest(applicationContext)
             }
             runCatching {
                 if (FirebaseApp.getApps(this).isNotEmpty()) {

@@ -42,26 +42,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tunemind.app.data.local.CrossAppPlayLogEntity
 import com.tunemind.app.data.local.CrossAppPlayRecorder
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.data.local.TuneMindPlaylistWithTracks
 import com.tunemind.app.domain.ai.ForYouLearningSummary
 import com.tunemind.app.domain.model.TrackMemoryEntry
 import com.tunemind.app.domain.recommendation.AiRecommendationEntity
-import com.tunemind.app.domain.vault.RestingVaultEngine
+import com.tunemind.app.domain.vault.DopamineVaultEngine
+import com.tunemind.app.domain.vault.VaultSongStateEntity
+import com.tunemind.app.domain.vault.VaultStateTransitionEntity
 import com.tunemind.app.ui.GraduatedVaultSummary
 import com.tunemind.app.ui.ManualFreshTrack
 import com.tunemind.app.ui.TrackVaultUiStatus
 import com.tunemind.app.ui.VaultTrack
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
-import com.tunemind.app.ui.components.NeuralTrackActionDialog
 import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.TuneMindTrackCard
+import com.tunemind.app.ui.components.VaultSongDetailSheet
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
 data class DopamineSongItem(
     val id: String,
@@ -74,15 +81,24 @@ data class DopamineSongItem(
     val isCoolingDown: Boolean,
     val isFromVault: Boolean = false,
     val trackId: String = "",
+    val canonicalTrackKey: String = "",
     val vaultId: String? = null,
     val cooldownRemainingLabel: String? = null,
     val recoveryPercent: Int? = null,
     val entryReason: String? = null,
     val albumArtUrl: String? = null,
-    val freshCategory: RestingVaultEngine.FreshCategory = RestingVaultEngine.FreshCategory.PEAK_FRESH,
+    val freshCategory: DopamineVaultEngine.FreshCategory = DopamineVaultEngine.FreshCategory.PEAK_FRESH,
     val freshReason: String? = null,
     val readinessScore: Int = freshnessPercent,
-    val isManualFresh: Boolean = false
+    val isManualFresh: Boolean = false,
+    val statusLabel: String = "Fresh",
+    val enteredAtMs: Long = 0L,
+    val progressFraction: Float = 1f,
+    val totalListeningMs: Long = 0L,
+    val recentListeningCount: Int = 0,
+    val sessionsSinceTransition: Int = 0,
+    val evidenceQuality: String = DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION.name,
+    val explanation: String = ""
 )
 
 @Composable
@@ -132,17 +148,24 @@ fun DopamineVaultScreen(
     onRemoveFromFresh: (title: String, artist: String, spotifyUri: String?, trackId: String?) -> Unit = { _, _, _, _ -> },
     hasProAccess: Boolean = true,
     onOpenProUpgrade: ((String?) -> Unit)? = null,
+    vaultSongStates: List<VaultSongStateEntity> = emptyList(),
+    vaultTransitions: List<VaultStateTransitionEntity> = emptyList(),
+    vaultPlayLogs: List<CrossAppPlayLogEntity> = emptyList(),
+    onMarkTransitionsSeen: () -> Unit = {},
     onOpenGuide: () -> Unit = {}
 ) {
     val theme = LocalAdaptiveTheme.current
     val repetitionSensitivity by com.tunemind.app.domain.voice.AgentSettingsStore.repetitionSensitivity.collectAsState()
     var selectedTab by remember { mutableStateOf(requestedSubTab?.takeIf { it in 0..2 } ?: 0) } // 0 = Fresh, 1 = Resting, 2 = For You
-    var freshFilter by remember { mutableStateOf(0) } // 0 = All, 1 = Comebacks, 2 = Library Gems, 3 = Played
+    var freshFilter by remember { mutableStateOf(0) } // 0 = All, 1 = Rediscover, 2 = Untouched, 3 = Active
     var activeSyncSong by remember { mutableStateOf<DopamineSongItem?>(null) }
     var showManualPickerSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedTab) {
         onTickVaultLifecycle()
+        if (selectedTab == 0 || selectedTab == 1) {
+            onMarkTransitionsSeen()
+        }
     }
 
     LaunchedEffect(requestedSubTab) {
@@ -163,6 +186,7 @@ fun DopamineVaultScreen(
         restoredAtMap,
         manualFreshTracks,
         freshExcludedKeys,
+        vaultSongStates,
         repetitionSensitivity
     ) {
         value = withContext(Dispatchers.Default) {
@@ -171,7 +195,15 @@ fun DopamineVaultScreen(
         val seenTitlesWithKnownArtist = mutableSetOf<String>()
         val seenIds = mutableSetOf<String>()
         val nowMs = System.currentTimeMillis()
-        val sevenDaysMs = 7L * RestingVaultEngine.DAY_MS
+        val sevenDaysMs = 7L * DopamineVaultEngine.DAY_MS
+
+        val roomStateById = vaultSongStates.associateBy { it.recordingId }
+        val roomStateByKey = vaultSongStates.associateBy { it.canonicalTrackKey }
+
+        fun findRoomState(title: String, artist: String, canonicalId: String): VaultSongStateEntity? {
+            return roomStateById[canonicalId]
+                ?: roomStateByKey[DopamineVaultEngine.normalizeTrackKey(title, artist)]
+        }
 
         fun claimTrackSlot(title: String, artist: String): Boolean {
             val cKey = com.tunemind.app.domain.memory.ListeningPlayDeduplicator.canonicalTrackKey(title, artist)
@@ -182,7 +214,6 @@ fun DopamineVaultScreen(
                 if (normTitle in seenTitlesWithKnownArtist) return false
             } else {
                 if ("$normTitle|" in seenKeys) {
-                    // Already added an Unknown Artist stub for this title; avoid duplicate row
                     return false
                 }
                 seenTitlesWithKnownArtist.add(normTitle)
@@ -192,12 +223,12 @@ fun DopamineVaultScreen(
 
         fun isFreshExcluded(title: String, artist: String, canonicalId: String?): Boolean {
             if (freshExcludedKeys.isEmpty()) return false
-            val nKey = RestingVaultEngine.normalizeTrackKey(title, artist)
+            val nKey = DopamineVaultEngine.normalizeTrackKey(title, artist)
             return freshExcludedKeys.contains(nKey) ||
                 (!canonicalId.isNullOrBlank() && freshExcludedKeys.contains(canonicalId))
         }
 
-        // 0. User Manual Fresh Additions (pinned at peak freshness by user)
+        // 0. User Manual Fresh Additions
         for (mf in manualFreshTracks) {
             val title = mf.title.trim().takeIf { it.isNotEmpty() } ?: continue
             val artist = mf.artist.trim().ifBlank { "Music" }
@@ -211,157 +242,252 @@ fun DopamineVaultScreen(
             )
             val vaultStatus = resolveTrackVaultStatus(title, artist, cleanUri, canonicalId)
             if (vaultStatus.isInVault || isFreshExcluded(title, artist, canonicalId)) continue
+            val roomSt = findRoomState(title, artist, canonicalId)
+            val freshScore = roomSt?.freshnessScore ?: 99
             val plays = resolvePlayCount(title, artist, cleanUri).coerceAtLeast(0)
+            val statusLbl = roomSt?.statusLabel ?: DopamineVaultEngine.computeStatusLabel(
+                DopamineVaultEngine.VaultSongState.FRESH, freshScore, 1f
+            )
             val safeId = "mf_${canonicalId}".let { if (seenIds.add(it)) it else "mf_${list.size}" }
             list.add(
                 DopamineSongItem(
                     id = safeId,
                     title = title,
                     artist = artist,
-                    freshnessPercent = 99,
+                    freshnessPercent = freshScore,
                     playCount = plays,
                     spotifyUri = cleanUri,
                     sourcePackage = mf.sourcePackage ?: "unknown_player",
                     isCoolingDown = false,
                     isFromVault = false,
                     trackId = canonicalId,
-                    albumArtUrl = mf.albumArtUrl,
-                    freshCategory = RestingVaultEngine.FreshCategory.UNPLAYED_GEM,
-                    freshReason = "Pinned to Fresh · Ready now",
-                    readinessScore = 99,
-                    isManualFresh = true
+                    canonicalTrackKey = DopamineVaultEngine.normalizeTrackKey(title, artist),
+                    albumArtUrl = mf.albumArtUrl ?: roomSt?.albumArtUrl,
+                    freshCategory = DopamineVaultEngine.FreshCategory.UNPLAYED_GEM,
+                    freshReason = roomSt?.let { "${it.listeningSinceTransitionCount} listens since recovery" } ?: "Added to Fresh",
+                    readinessScore = freshScore,
+                    isManualFresh = true,
+                    statusLabel = statusLbl,
+                    enteredAtMs = roomSt?.enteredCurrentStateAtMs ?: mf.addedAtMs,
+                    progressFraction = (freshScore / 100f).coerceIn(0f, 1f),
+                    totalListeningMs = roomSt?.totalListeningMs ?: 0L,
+                    recentListeningCount = roomSt?.recentListeningCount ?: plays,
+                    sessionsSinceTransition = roomSt?.listeningSinceTransitionCount ?: 0,
+                    evidenceQuality = roomSt?.lastEvidenceQuality ?: DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION.name,
+                    explanation = roomSt?.explanationSummary ?: "Pinned in Fresh and ready to listen anytime."
                 )
             )
         }
 
-        // 1. Active Resting Vault entries (live ease-out recovery curve & remaining cooldown)
+        // 1. Authoritative RESTING states (from Room VaultSongStateEntity + active Vault entries)
+        for (st in vaultSongStates.filter { it.currentState == DopamineVaultEngine.VaultSongState.RESTING.name }) {
+            if (!claimTrackSlot(st.title, st.artist)) continue
+            val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(st.spotifyUri)
+            val plays = resolvePlayCount(st.title, st.artist, cleanUri).coerceAtLeast(st.recentListeningCount)
+            val pct = (st.recoveryProgress * 100f).roundToInt().coerceIn(0, 100)
+            val matchingLegacy = vaultTracks.firstOrNull {
+                it.resolvedCanonicalTrackId() == st.recordingId ||
+                    DopamineVaultEngine.normalizeTrackKey(it.title, it.artist) == st.canonicalTrackKey
+            }
+            val safeId = "room_rest_${st.recordingId}".let { if (seenIds.add(it)) it else "room_rest_${list.size}" }
+            list.add(
+                DopamineSongItem(
+                    id = safeId,
+                    title = st.title,
+                    artist = st.artist,
+                    freshnessPercent = st.freshnessScore,
+                    playCount = plays,
+                    spotifyUri = cleanUri,
+                    sourcePackage = st.sourcePackage,
+                    isCoolingDown = true,
+                    isFromVault = true,
+                    trackId = st.recordingId,
+                    canonicalTrackKey = st.canonicalTrackKey,
+                    vaultId = matchingLegacy?.id ?: st.recordingId,
+                    cooldownRemainingLabel = st.statusLabel,
+                    recoveryPercent = pct,
+                    entryReason = "${st.recentListeningCount} recent sessions",
+                    albumArtUrl = st.albumArtUrl,
+                    readinessScore = st.freshnessScore,
+                    statusLabel = st.statusLabel,
+                    enteredAtMs = st.enteredCurrentStateAtMs,
+                    progressFraction = st.recoveryProgress.coerceIn(0f, 1f),
+                    totalListeningMs = st.totalListeningMs,
+                    recentListeningCount = st.recentListeningCount,
+                    sessionsSinceTransition = st.listeningSinceTransitionCount,
+                    evidenceQuality = st.lastEvidenceQuality,
+                    explanation = st.explanationSummary
+                )
+            )
+        }
+
         for (v in vaultTracks) {
             if (!claimTrackSlot(v.title, v.artist)) continue
-            val safeId = v.id.takeIf { it.isNotBlank() && seenIds.add(it) } ?: "vault_${list.size}"
-            seenIds.add(safeId)
-            val rec = RestingVaultEngine.computeRecoveryState(
-                quarantinedAtMs = v.quarantinedAtMs,
-                totalDays = v.totalDays,
-                baseSatietyScore = v.satietyScore,
-                nowMs = nowMs
-            )
-            if (rec.isGraduated) continue
             val canonicalId = v.resolvedCanonicalTrackId()
+            val cfg = DopamineVaultEngine.DEFAULT_CONFIG
+            val entryFresh = (100 - v.satietyScore.coerceIn(40, 99)).coerceIn(1, cfg.enterRestingFreshnessThreshold)
+            val entryExp = cfg.eMax * (1f - entryFresh / 100f)
+            val eExit = kotlin.math.max(0.05f, cfg.eMax * (1f - cfg.graduateToFreshFreshnessThreshold / 100f))
+            val safeTotal = v.totalDays.coerceIn(0.5f, 14f)
+            val lambda = (kotlin.math.ln(kotlin.math.max(eExit + 0.1f, entryExp) / eExit) / safeTotal).coerceIn(0.08f, 1.5f)
+            val elapsedDays = (nowMs - v.quarantinedAtMs).coerceAtLeast(0L).toDouble() / DopamineVaultEngine.DAY_MS.toDouble()
+            val curExp = (entryExp * kotlin.math.exp(-lambda.toDouble() * elapsedDays)).toFloat()
+            val freshness = DopamineVaultEngine.computeFreshnessScore(curExp, cfg.eMax)
+            val progress = DopamineVaultEngine.computeRecoveryProgress(
+                freshness, DopamineVaultEngine.VaultSongState.RESTING, entryFresh, cfg
+            )
+            if (freshness >= cfg.graduateToFreshFreshnessThreshold && (nowMs - v.quarantinedAtMs) >= cfg.minTransitionIntervalMs) continue
+            val statusLbl = DopamineVaultEngine.computeStatusLabel(DopamineVaultEngine.VaultSongState.RESTING, freshness, progress)
             val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(v.spotifyUri)
             val resolvedPlays = resolvePlayCount(v.title, v.artist, cleanUri).coerceAtLeast(0)
+            val safeId = v.id.takeIf { it.isNotBlank() && seenIds.add(it) } ?: "vault_${list.size}"
+            seenIds.add(safeId)
             list.add(
                 DopamineSongItem(
                     id = safeId,
                     title = v.title,
                     artist = v.artist,
-                    freshnessPercent = rec.freshnessPercent,
+                    freshnessPercent = freshness,
                     playCount = resolvedPlays,
                     spotifyUri = cleanUri,
                     sourcePackage = v.sourcePackage.ifBlank { "unknown_player" },
                     isCoolingDown = true,
                     isFromVault = true,
                     trackId = canonicalId,
+                    canonicalTrackKey = DopamineVaultEngine.normalizeTrackKey(v.title, v.artist),
                     vaultId = v.id,
-                    cooldownRemainingLabel = rec.remainingLabel,
-                    recoveryPercent = (rec.recoveryProgress * 100f).toInt().coerceIn(0, 100),
-                    entryReason = v.entryReason,
-                    readinessScore = rec.freshnessPercent
+                    cooldownRemainingLabel = statusLbl,
+                    recoveryPercent = (progress * 100f).toInt().coerceIn(0, 100),
+                    entryReason = v.entryReason.take(64),
+                    readinessScore = freshness,
+                    statusLabel = statusLbl,
+                    enteredAtMs = v.quarantinedAtMs,
+                    progressFraction = progress,
+                    recentListeningCount = resolvedPlays,
+                    explanation = v.entryReason
                 )
             )
         }
 
-        // 2. Graduated Vault Comebacks (completed full rest cleanly & ready to replay)
+        // 2. Graduated Vault Comebacks
         for (grad in graduatedTracks) {
             if (isFreshExcluded(grad.title, grad.artist, grad.trackId)) continue
             if (!claimTrackSlot(grad.title, grad.artist)) continue
+            val roomSt = findRoomState(grad.title, grad.artist, grad.trackId)
+            if (roomSt?.currentState == DopamineVaultEngine.VaultSongState.RESTING.name) continue
             val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(grad.spotifyUri)
             val resolvedPlays = resolvePlayCount(grad.title, grad.artist, cleanUri).coerceAtLeast(0)
-            val readiness = RestingVaultEngine.computeFreshReadiness(
-                baseFreshnessPercent = 96,
+            val freshScore = roomSt?.freshnessScore ?: 94
+            val readiness = DopamineVaultEngine.computeFreshReadiness(
+                freshnessScore = freshScore,
                 playCount = resolvedPlays,
-                isGraduatedComeback = true,
-                restedDays = grad.totalRestedDays,
+                wasRecentlyRecovered = true,
                 nowMs = nowMs
             )
+            val statusLbl = roomSt?.statusLabel ?: readiness.statusLabel
             val safeId = "comeback_${grad.id}".let { if (seenIds.add(it)) it else "comeback_${list.size}" }
             list.add(
                 DopamineSongItem(
                     id = safeId,
                     title = grad.title,
                     artist = grad.artist,
-                    freshnessPercent = readiness.readinessScore,
+                    freshnessPercent = freshScore,
                     playCount = resolvedPlays,
                     spotifyUri = cleanUri,
-                    sourcePackage = "unknown_player",
+                    sourcePackage = roomSt?.sourcePackage ?: "unknown_player",
                     isCoolingDown = false,
                     isFromVault = false,
                     trackId = grad.trackId,
-                    freshCategory = readiness.category,
-                    freshReason = readiness.freshReason,
-                    readinessScore = readiness.readinessScore
+                    canonicalTrackKey = DopamineVaultEngine.normalizeTrackKey(grad.title, grad.artist),
+                    albumArtUrl = roomSt?.albumArtUrl,
+                    freshCategory = DopamineVaultEngine.FreshCategory.COMEBACK,
+                    freshReason = roomSt?.let { "${it.listeningSinceTransitionCount} listens since recovery" } ?: "Recovered & ready",
+                    readinessScore = readiness.readinessScore,
+                    statusLabel = statusLbl,
+                    enteredAtMs = roomSt?.enteredCurrentStateAtMs ?: grad.graduatedAtMs,
+                    progressFraction = (freshScore / 100f).coerceIn(0f, 1f),
+                    totalListeningMs = roomSt?.totalListeningMs ?: 0L,
+                    recentListeningCount = roomSt?.recentListeningCount ?: resolvedPlays,
+                    sessionsSinceTransition = roomSt?.listeningSinceTransitionCount ?: 0,
+                    evidenceQuality = roomSt?.lastEvidenceQuality ?: DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION.name,
+                    explanation = roomSt?.explanationSummary ?: grad.entryReason
                 )
             )
         }
 
-        // 3. Recent Played Rotation (evaluated by temporal satiety & dormancy spacing)
+        // 3. Recent Played Rotation (Room authoritative state when available)
         for (t in recentTracks) {
             val title = t.title?.trim()?.takeIf { it.isNotEmpty() } ?: continue
             val artist = t.artist?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown Artist"
             if (!claimTrackSlot(title, artist)) continue
             val key = com.tunemind.app.domain.memory.ListeningPlayDeduplicator.canonicalTrackKey(title, artist)
-
             val safeId = t.entryId.takeIf { it.isNotBlank() && seenIds.add(it) }
                 ?: "track_${key.hashCode()}_${list.size}".also { seenIds.add(it) }
             val uri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(t.providerTrackId)
             val canonicalId = t.canonicalTrackId()
+            val normKey = DopamineVaultEngine.normalizeTrackKey(title, artist)
+            val roomSt = findRoomState(title, artist, canonicalId)
             val plays = resolvePlayCount(title, artist, uri).coerceAtLeast(0)
             val vaultStatus = resolveTrackVaultStatus(title, artist, uri, canonicalId)
-            val cooling = vaultStatus.isInVault || vaultStatus.isCoolingDown
-            if (!cooling && isFreshExcluded(title, artist, canonicalId)) continue
+            val isResting = roomSt?.currentState == DopamineVaultEngine.VaultSongState.RESTING.name || vaultStatus.isInVault
+            if (!isResting && isFreshExcluded(title, artist, canonicalId)) continue
+
             val lastPlayedMs = t.lastObservedAppearanceAtMs ?: 0L
-            val restoredAt = maxOf(
-                restoredAtMap[canonicalId] ?: 0L,
-                restoredAtMap[RestingVaultEngine.normalizeTrackKey(title, artist)] ?: 0L
-            )
+            val restoredAt = maxOf(restoredAtMap[canonicalId] ?: 0L, restoredAtMap[normKey] ?: 0L)
             val recentComeback = restoredAt > 0L && (nowMs - restoredAt) <= sevenDaysMs
-            val fallbackFresh = if (plays <= 0) 99 else RestingVaultEngine.evaluateTrackFatigue(
-                playTimestampsMs = listOfNotNull(lastPlayedMs.takeIf { it > 0L }),
-                sensitivity = repetitionSensitivity,
-                lastRestoredAtMs = restoredAt,
-                nowMs = nowMs
-            ).freshnessPercent
-            val baseFresh = if (vaultStatus.satietyScore > 0 || vaultStatus.isInVault) {
-                vaultStatus.freshnessPercent
-            } else {
-                fallbackFresh
-            }
-            val readiness = RestingVaultEngine.computeFreshReadiness(
-                baseFreshnessPercent = baseFresh,
+            val freshScore = roomSt?.freshnessScore ?: vaultStatus.freshnessPercent
+            val recProgress = roomSt?.recoveryProgress ?: ((vaultStatus.recoveryPercent / 100f).coerceIn(0f, 1f))
+            val statusLbl = roomSt?.statusLabel ?: DopamineVaultEngine.computeStatusLabel(
+                if (isResting) DopamineVaultEngine.VaultSongState.RESTING else DopamineVaultEngine.VaultSongState.FRESH,
+                freshScore,
+                recProgress
+            )
+            val readiness = DopamineVaultEngine.computeFreshReadiness(
+                freshnessScore = freshScore,
                 playCount = plays,
                 lastPlayedAtMs = lastPlayedMs,
-                isGraduatedComeback = !cooling && recentComeback,
+                wasRecentlyRecovered = !isResting && recentComeback,
                 nowMs = nowMs
             )
+            val sinceCnt = roomSt?.listeningSinceTransitionCount ?: plays
 
             list.add(
                 DopamineSongItem(
                     id = safeId,
                     title = title,
                     artist = artist,
-                    freshnessPercent = if (cooling) baseFresh else readiness.readinessScore,
+                    freshnessPercent = freshScore,
                     playCount = plays,
                     spotifyUri = uri,
                     sourcePackage = t.sourcePackage?.ifBlank { "unknown_player" } ?: "unknown_player",
-                    isCoolingDown = cooling,
-                    isFromVault = vaultStatus.isInVault,
+                    isCoolingDown = isResting,
+                    isFromVault = vaultStatus.isInVault || roomSt?.currentState == DopamineVaultEngine.VaultSongState.RESTING.name,
                     trackId = canonicalId,
+                    canonicalTrackKey = normKey,
+                    albumArtUrl = roomSt?.albumArtUrl,
                     vaultId = vaultStatus.vaultId,
-                    cooldownRemainingLabel = vaultStatus.cooldownRemainingLabel,
-                    recoveryPercent = vaultStatus.recoveryPercent.takeIf { vaultStatus.isInVault },
-                    entryReason = vaultStatus.entryReason,
+                    cooldownRemainingLabel = if (isResting) statusLbl else null,
+                    recoveryPercent = if (isResting) (recProgress * 100f).toInt().coerceIn(0, 100) else null,
+                    entryReason = if (isResting) "${roomSt?.recentListeningCount ?: plays} recent sessions" else null,
                     freshCategory = readiness.category,
-                    freshReason = readiness.freshReason,
-                    readinessScore = if (cooling) baseFresh else readiness.readinessScore
+                    freshReason = if (recentComeback) "$sinceCnt listens since recovery" else readiness.freshReason,
+                    readinessScore = if (isResting) freshScore else readiness.readinessScore,
+                    statusLabel = statusLbl,
+                    enteredAtMs = roomSt?.enteredCurrentStateAtMs ?: restoredAt.takeIf { it > 0L } ?: lastPlayedMs,
+                    progressFraction = if (isResting) recProgress else (freshScore / 100f).coerceIn(0f, 1f),
+                    totalListeningMs = roomSt?.totalListeningMs ?: 0L,
+                    recentListeningCount = roomSt?.recentListeningCount ?: plays,
+                    sessionsSinceTransition = sinceCnt,
+                    evidenceQuality = roomSt?.lastEvidenceQuality ?: DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION.name,
+                    explanation = roomSt?.explanationSummary ?: DopamineVaultEngine.buildPlainExplanation(
+                        if (isResting) DopamineVaultEngine.VaultSongState.RESTING else DopamineVaultEngine.VaultSongState.FRESH,
+                        statusLbl,
+                        plays,
+                        sinceCnt,
+                        freshScore,
+                        recProgress,
+                        DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION
+                    )
                 )
             )
         }
@@ -373,36 +499,44 @@ fun DopamineVaultScreen(
             if (!claimTrackSlot(title, artist)) continue
             val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
             val canonicalId = rec.resolvedCanonicalTrackId()
+            val roomSt = findRoomState(title, artist, canonicalId)
             val vaultStatus = resolveTrackVaultStatus(title, artist, cleanUri, canonicalId)
-            if (vaultStatus.isInVault || vaultStatus.isCoolingDown || isFreshExcluded(title, artist, canonicalId)) continue
+            if (vaultStatus.isInVault || roomSt?.currentState == DopamineVaultEngine.VaultSongState.RESTING.name || isFreshExcluded(title, artist, canonicalId)) continue
             val plays = resolvePlayCount(title, artist, cleanUri).coerceAtLeast(0)
-            val readiness = RestingVaultEngine.computeFreshReadiness(
-                baseFreshnessPercent = if (plays == 0) 99 else vaultStatus.freshnessPercent,
+            val freshScore = roomSt?.freshnessScore ?: if (plays == 0) 99 else vaultStatus.freshnessPercent
+            val readiness = DopamineVaultEngine.computeFreshReadiness(
+                freshnessScore = freshScore,
                 playCount = plays,
                 isLikedOrSaved = true,
                 sourceLabel = "Saved Pick",
                 nowMs = nowMs
             )
+            val statusLbl = roomSt?.statusLabel ?: readiness.statusLabel
             val safeId = "saved_${rec.id}".let { if (seenIds.add(it)) it else "saved_${list.size}" }
             list.add(
                 DopamineSongItem(
                     id = safeId,
                     title = title,
                     artist = artist,
-                    freshnessPercent = readiness.readinessScore,
+                    freshnessPercent = freshScore,
                     playCount = plays,
                     spotifyUri = cleanUri,
                     sourcePackage = "unknown_player",
                     isCoolingDown = false,
                     trackId = canonicalId,
+                    canonicalTrackKey = DopamineVaultEngine.normalizeTrackKey(title, artist),
                     freshCategory = readiness.category,
                     freshReason = readiness.freshReason,
-                    readinessScore = readiness.readinessScore
+                    readinessScore = readiness.readinessScore,
+                    statusLabel = statusLbl,
+                    enteredAtMs = roomSt?.enteredCurrentStateAtMs ?: rec.recommendedAtMs,
+                    progressFraction = (freshScore / 100f).coerceIn(0f, 1f),
+                    explanation = roomSt?.explanationSummary ?: "Saved from your discoveries and fresh in your library."
                 )
             )
         }
 
-        // 5. Liked & Cross-App Library Songs (permanent tracks from Boomplay, YTM, Spotify passive, Audiomack, etc.)
+        // 5. Liked & Cross-App Library Songs
         for (lib in crossAppLibraryTracks.take(100)) {
             val title = lib.title.trim().takeIf { it.isNotEmpty() } ?: continue
             val artist = lib.artist.trim().ifBlank { "Music" }
@@ -410,33 +544,46 @@ fun DopamineVaultScreen(
             val canonicalId = lib.trackId.ifBlank {
                 com.tunemind.app.domain.model.TrackIdentityResolver.buildDeterministicTrackId(title, artist)
             }
+            val roomSt = findRoomState(title, artist, canonicalId)
             val vaultStatus = resolveTrackVaultStatus(title, artist, null, canonicalId)
-            if (vaultStatus.isInVault || vaultStatus.isCoolingDown || isFreshExcluded(title, artist, canonicalId)) continue
+            if (vaultStatus.isInVault || roomSt?.currentState == DopamineVaultEngine.VaultSongState.RESTING.name || isFreshExcluded(title, artist, canonicalId)) continue
             val plays = resolvePlayCount(title, artist, null).coerceAtLeast(0)
+            val freshScore = roomSt?.freshnessScore ?: if (plays == 0) 99 else vaultStatus.freshnessPercent
             val appName = CrossAppPlayRecorder.resolveFriendlyPlayerName(lib.primarySourcePackage)
-            val readiness = RestingVaultEngine.computeFreshReadiness(
-                baseFreshnessPercent = if (plays == 0) 99 else vaultStatus.freshnessPercent,
+            val readiness = DopamineVaultEngine.computeFreshReadiness(
+                freshnessScore = freshScore,
                 playCount = plays,
                 isLikedOrSaved = lib.isLiked,
                 sourceLabel = if (lib.isLiked) "Liked in $appName" else "$appName Library",
                 nowMs = nowMs
             )
+            val statusLbl = roomSt?.statusLabel ?: readiness.statusLabel
             val safeId = "lib_${canonicalId}".let { if (seenIds.add(it)) it else "lib_${list.size}" }
             list.add(
                 DopamineSongItem(
                     id = safeId,
                     title = title,
                     artist = artist,
-                    freshnessPercent = readiness.readinessScore,
+                    freshnessPercent = freshScore,
                     playCount = plays,
                     spotifyUri = null,
                     sourcePackage = lib.primarySourcePackage.ifBlank { "unknown_player" },
                     isCoolingDown = false,
                     trackId = canonicalId,
-                    albumArtUrl = lib.albumArtUrl,
+                    canonicalTrackKey = lib.canonicalTrackKey.ifBlank { DopamineVaultEngine.normalizeTrackKey(title, artist) },
+                    albumArtUrl = lib.albumArtUrl ?: roomSt?.albumArtUrl,
                     freshCategory = readiness.category,
                     freshReason = readiness.freshReason,
-                    readinessScore = readiness.readinessScore
+                    readinessScore = readiness.readinessScore,
+                    statusLabel = statusLbl,
+                    enteredAtMs = roomSt?.enteredCurrentStateAtMs ?: lib.lastPlayedAtMs,
+                    progressFraction = (freshScore / 100f).coerceIn(0f, 1f),
+                    totalListeningMs = roomSt?.totalListeningMs ?: lib.totalListenedMs,
+                    recentListeningCount = roomSt?.recentListeningCount ?: plays,
+                    sessionsSinceTransition = roomSt?.listeningSinceTransitionCount ?: 0,
+                    explanation = roomSt?.explanationSummary ?: DopamineVaultEngine.buildPlainExplanation(
+                        DopamineVaultEngine.VaultSongState.FRESH, statusLbl, plays, 0, freshScore, 1f, DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION
+                    )
                 )
             )
         }
@@ -453,32 +600,39 @@ fun DopamineVaultScreen(
                 val canonicalId = tr.trackId.ifBlank {
                     com.tunemind.app.domain.model.TrackIdentityResolver.buildDeterministicTrackId(title, artist)
                 }
+                val roomSt = findRoomState(title, artist, canonicalId)
                 val vaultStatus = resolveTrackVaultStatus(title, artist, null, canonicalId)
-                if (vaultStatus.isInVault || vaultStatus.isCoolingDown) continue
+                if (vaultStatus.isInVault || roomSt?.currentState == DopamineVaultEngine.VaultSongState.RESTING.name) continue
                 val plays = resolvePlayCount(title, artist, null).coerceAtLeast(0)
-                val readiness = RestingVaultEngine.computeFreshReadiness(
-                    baseFreshnessPercent = if (plays == 0) 98 else vaultStatus.freshnessPercent,
+                val freshScore = roomSt?.freshnessScore ?: if (plays == 0) 98 else vaultStatus.freshnessPercent
+                val readiness = DopamineVaultEngine.computeFreshReadiness(
+                    freshnessScore = freshScore,
                     playCount = plays,
                     isLikedOrSaved = true,
                     sourceLabel = pl.playlist.name.take(18).ifBlank { "Playlist" },
                     nowMs = nowMs
                 )
+                val statusLbl = roomSt?.statusLabel ?: readiness.statusLabel
                 val safeId = "pl_${canonicalId}".let { if (seenIds.add(it)) it else "pl_${list.size}" }
                 list.add(
                     DopamineSongItem(
                         id = safeId,
                         title = title,
                         artist = artist,
-                        freshnessPercent = readiness.readinessScore,
+                        freshnessPercent = freshScore,
                         playCount = plays,
                         spotifyUri = null,
                         sourcePackage = tr.sourcePlayer.ifBlank { "unknown_player" },
                         isCoolingDown = false,
                         trackId = canonicalId,
-                        albumArtUrl = null,
+                        canonicalTrackKey = DopamineVaultEngine.normalizeTrackKey(title, artist),
                         freshCategory = readiness.category,
                         freshReason = readiness.freshReason,
-                        readinessScore = readiness.readinessScore
+                        readinessScore = readiness.readinessScore,
+                        statusLabel = statusLbl,
+                        enteredAtMs = roomSt?.enteredCurrentStateAtMs ?: 0L,
+                        progressFraction = (freshScore / 100f).coerceIn(0f, 1f),
+                        explanation = roomSt?.explanationSummary ?: "From your library playlist with high freshness."
                     )
                 )
                 playlistGemsAdded++
@@ -496,7 +650,7 @@ fun DopamineVaultScreen(
                 compareByDescending<DopamineSongItem> {
                     when {
                         it.isManualFresh -> 2
-                        it.freshCategory == RestingVaultEngine.FreshCategory.COMEBACK -> 1
+                        it.freshCategory == DopamineVaultEngine.FreshCategory.COMEBACK -> 1
                         else -> 0
                     }
                 }
@@ -507,32 +661,22 @@ fun DopamineVaultScreen(
 
     val filteredFreshSongs = remember(peakFreshSongs, freshFilter) {
         when (freshFilter) {
-            1 -> peakFreshSongs.filter { it.freshCategory == RestingVaultEngine.FreshCategory.COMEBACK }
-            2 -> peakFreshSongs.filter { it.freshCategory == RestingVaultEngine.FreshCategory.UNPLAYED_GEM || it.playCount == 0 }
+            1 -> peakFreshSongs.filter { it.freshCategory == DopamineVaultEngine.FreshCategory.COMEBACK || it.statusLabel == "Ready to rediscover" }
+            2 -> peakFreshSongs.filter { it.freshCategory == DopamineVaultEngine.FreshCategory.UNPLAYED_GEM || it.playCount == 0 }
             3 -> peakFreshSongs.filter { it.playCount > 0 }
             else -> peakFreshSongs
         }
     }
 
     val freshComebackCount = remember(peakFreshSongs) {
-        peakFreshSongs.count { it.freshCategory == RestingVaultEngine.FreshCategory.COMEBACK }
+        peakFreshSongs.count { it.freshCategory == DopamineVaultEngine.FreshCategory.COMEBACK }
     }
     val freshGemCount = remember(peakFreshSongs) {
-        peakFreshSongs.count { it.freshCategory == RestingVaultEngine.FreshCategory.UNPLAYED_GEM || it.playCount == 0 }
+        peakFreshSongs.count { it.freshCategory == DopamineVaultEngine.FreshCategory.UNPLAYED_GEM || it.playCount == 0 }
     }
 
     val coolingDownSongs = remember(allSongs) {
-        allSongs.filter { it.isCoolingDown }.sortedBy { it.recoveryPercent ?: (100 - it.freshnessPercent) }
-    }
-
-    val averageFreshness = remember(peakFreshSongs, coolingDownSongs, selectedTab) {
-        if (selectedTab == 1) {
-            if (coolingDownSongs.isEmpty()) 100
-            else coolingDownSongs.map { it.recoveryPercent ?: it.freshnessPercent }.average().toInt().coerceIn(0, 100)
-        } else {
-            if (peakFreshSongs.isEmpty()) 0
-            else peakFreshSongs.map { it.readinessScore }.average().toInt().coerceIn(20, 100)
-        }
+        allSongs.filter { it.isCoolingDown }.sortedByDescending { it.progressFraction }
     }
 
     val displayedSongs = if (selectedTab == 0) filteredFreshSongs else coolingDownSongs
@@ -541,6 +685,7 @@ fun DopamineVaultScreen(
         2 -> Color(0xFF38BDF8)
         else -> theme.primaryAccent
     }
+    val shortDateFmt = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
 
     StudioAmbientBackground(accentOverride = activeTabAccent) {
         Column(
@@ -573,7 +718,11 @@ fun DopamineVaultScreen(
                         )
                     }
                     Text(
-                        text = if (selectedTab == 2) "For You" else "Fresh",
+                        text = when (selectedTab) {
+                            1 -> "Resting"
+                            2 -> "For You"
+                            else -> "Fresh"
+                        },
                         color = Color(0xFFF8FAFC),
                         fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
@@ -588,7 +737,7 @@ fun DopamineVaultScreen(
                         text = if (selectedTab == 2) {
                             "Taste Match ${learningState.intelligenceScorePercent}%"
                         } else {
-                            "${peakFreshSongs.size} ready · ${coolingDownSongs.size} resting"
+                            "${peakFreshSongs.size} fresh · ${coolingDownSongs.size} resting"
                         },
                         color = if (selectedTab == 2) theme.primaryAccent else Color.White.copy(alpha = 0.56f),
                         fontSize = 12.sp,
@@ -642,50 +791,21 @@ fun DopamineVaultScreen(
                     contentPadding = PaddingValues(top = 2.dp, bottom = 124.dp)
                 ) {
                     if (currentTab != 2) {
-                        item(key = "fresh_readiness_strip") {
+                        item(key = "library_context_header") {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.size(54.dp)
-                                    ) {
-                                        Canvas(modifier = Modifier.fillMaxSize()) {
-                                            drawArc(
-                                                color = Color.White.copy(alpha = 0.10f),
-                                                startAngle = 135f,
-                                                sweepAngle = 270f,
-                                                useCenter = false,
-                                                style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
-                                            )
-                                            drawArc(
-                                                color = activeTabAccent,
-                                                startAngle = 135f,
-                                                sweepAngle = if (allSongs.isEmpty()) 0f else 270f * (averageFreshness / 100f),
-                                                useCenter = false,
-                                                style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
-                                            )
-                                        }
-                                        Text(
-                                            text = if (allSongs.isEmpty()) "--" else "$averageFreshness%",
-                                            color = Color(0xFFFAFAFA),
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-
                                     Column(modifier = Modifier.weight(1f)) {
-                                        val entryGate = RestingVaultEngine.computeEntryThreshold(repetitionSensitivity)
                                         Text(
-                                            text = when {
-                                                currentTab == 1 -> "${coolingDownSongs.size} resting · $averageFreshness% avg recovery"
-                                                peakFreshSongs.isEmpty() -> "No fresh tracks ready yet"
-                                                else -> "${peakFreshSongs.size} fresh · $averageFreshness% peak readiness"
+                                            text = if (currentTab == 1) {
+                                                if (coolingDownSongs.isEmpty()) "Everything has room to breathe" else "${coolingDownSongs.size} songs taking a break"
+                                            } else {
+                                                if (peakFreshSongs.isEmpty()) "Your Fresh library" else "${peakFreshSongs.size} songs ready to spin"
                                             },
                                             color = Color(0xFFFAFAFA),
                                             fontSize = 15.sp,
@@ -693,32 +813,17 @@ fun DopamineVaultScreen(
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = when {
-                                                currentTab == 1 -> "Auto-rests above $entryGate% satiety (2–7d) · Graduates cleanly at 100%"
-                                                peakFreshSongs.isEmpty() -> "Play music or connect Spotify to unlock Fresh rotation & gems."
-                                                else -> listOfNotNull(
-                                                    if (freshComebackCount > 0) "$freshComebackCount graduated" else null,
-                                                    if (freshGemCount > 0) "$freshGemCount library gems" else null,
-                                                    "Temporal freshness + dormancy ranked"
-                                                ).joinToString(" · ")
+                                            text = if (currentTab == 1) {
+                                                "Heavily played tracks rest here while recent exposure fades naturally toward rediscovery."
+                                            } else {
+                                                "Songs with high remaining freshness or completed recovery, adapting to your listening pace."
                                             },
                                             color = Color.White.copy(alpha = 0.62f),
                                             fontSize = 12.5.sp,
                                             lineHeight = 17.sp
                                         )
-                                        if (currentTab == 1 && graduatedTracks.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            val latestGrad = graduatedTracks.first()
-                                            Text(
-                                                text = "Graduated to Fresh: \"${latestGrad.title}\" (${latestGrad.totalRestedDays}d rest complete)",
-                                                color = Color(0xFF10B981),
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
                                     }
 
-                                    // Manual Add pill for Fresh (0) & Resting Vault (1)
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(100.dp))
@@ -754,9 +859,9 @@ fun DopamineVaultScreen(
                                 if (currentTab == 0 && peakFreshSongs.isNotEmpty()) {
                                     val filterLabels = listOf(
                                         "All (${peakFreshSongs.size})",
-                                        "Comebacks ($freshComebackCount)",
-                                        "Library Gems ($freshGemCount)",
-                                        "Played (${peakFreshSongs.count { it.playCount > 0 }})"
+                                        "Rediscover ($freshComebackCount)",
+                                        "Untouched ($freshGemCount)",
+                                        "Active (${peakFreshSongs.count { it.playCount > 0 }})"
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
                                     LazyRow(
@@ -870,18 +975,38 @@ fun DopamineVaultScreen(
                         ) { _, song ->
                             val isCurrentlyPlaying = isTrackCurrentlyPlaying(song.title, song.artist, song.spotifyUri)
                             val accurateCount = resolvePlayCount(song.title, song.artist, song.spotifyUri)
+                            val enteredLabel = remember(song.enteredAtMs, song.isCoolingDown) {
+                                if (song.enteredAtMs > 0L) {
+                                    val d = shortDateFmt.format(Date(song.enteredAtMs))
+                                    if (song.isCoolingDown) "Rested $d" else "Fresh since $d"
+                                } else null
+                            }
+                            val subInfo = if (currentTab == 1) {
+                                song.entryReason
+                            } else {
+                                song.freshReason
+                            }
+                            val progressTxt = if (currentTab == 1) {
+                                val pct = (song.progressFraction.coerceIn(0f, 1f) * 100f).toInt()
+                                "${song.statusLabel} · $pct%"
+                            } else {
+                                "${song.statusLabel} · ${song.freshnessPercent}%"
+                            }
 
                             TuneMindTrackCard(
                                 title = song.title,
                                 artist = song.artist,
-                                subtitle = if (currentTab == 1) song.entryReason else song.freshReason,
+                                subtitle = subInfo,
                                 playCount = accurateCount,
                                 showUnplayedLabel = true,
                                 isCurrentlyPlaying = isCurrentlyPlaying,
-                                freshnessPercent = if (currentTab == 0) song.readinessScore else song.freshnessPercent,
+                                freshnessPercent = song.freshnessPercent,
                                 isCoolingDown = song.isCoolingDown,
-                                cooldownRemainingLabel = song.cooldownRemainingLabel,
+                                cooldownRemainingLabel = song.statusLabel,
                                 recoveryPercent = song.recoveryPercent,
+                                progressFraction = song.progressFraction,
+                                progressLabel = progressTxt,
+                                enteredDateLabel = enteredLabel,
                                 accentColor = theme.primaryAccent,
                                 secondaryAccent = theme.secondaryAccent,
                                 spotifyUri = song.spotifyUri,
@@ -889,6 +1014,9 @@ fun DopamineVaultScreen(
                                 trackId = song.trackId,
                                 onPlayClick = {
                                     onPlayTrack(song.title, song.artist, song.spotifyUri, song.sourcePackage)
+                                },
+                                onCardClick = {
+                                    activeSyncSong = song.copy(playCount = accurateCount)
                                 },
                                 onSyncClick = {
                                     activeSyncSong = song.copy(playCount = accurateCount)
@@ -902,71 +1030,69 @@ fun DopamineVaultScreen(
     }
 
     activeSyncSong?.let { selectedSong ->
-        val selVaultStatus = resolveTrackVaultStatus(
-            selectedSong.title,
-            selectedSong.artist,
-            selectedSong.spotifyUri,
-            selectedSong.trackId
-        )
-        NeuralTrackActionDialog(
+        val matchingRoomState = vaultSongStates.firstOrNull {
+            it.recordingId == selectedSong.trackId ||
+                it.canonicalTrackKey == selectedSong.canonicalTrackKey.ifBlank {
+                    DopamineVaultEngine.normalizeTrackKey(selectedSong.title, selectedSong.artist)
+                }
+        }
+        val matchingLogs = remember(vaultPlayLogs, selectedSong) {
+            val nKey = selectedSong.canonicalTrackKey.ifBlank {
+                DopamineVaultEngine.normalizeTrackKey(selectedSong.title, selectedSong.artist)
+            }
+            vaultPlayLogs.filter {
+                it.trackId == selectedSong.trackId ||
+                    DopamineVaultEngine.normalizeTrackKey(it.title, it.artist) == nKey
+            }
+        }
+        val matchingTransitions = remember(vaultTransitions, selectedSong) {
+            vaultTransitions.filter {
+                it.recordingId == selectedSong.trackId ||
+                    DopamineVaultEngine.normalizeTrackKey(it.title, it.artist) == DopamineVaultEngine.normalizeTrackKey(selectedSong.title, selectedSong.artist)
+            }
+        }
+        VaultSongDetailSheet(
             title = selectedSong.title,
             artist = selectedSong.artist,
-            freshnessPercent = selectedSong.freshnessPercent,
-            playCount = selectedSong.playCount,
-            isCoolingDown = selectedSong.isCoolingDown,
-            isInFresh = selVaultStatus.isInFresh && !selectedSong.isCoolingDown,
             spotifyUri = selectedSong.spotifyUri,
-            trackId = selectedSong.trackId,
-            cooldownRemainingLabel = selectedSong.cooldownRemainingLabel,
-            recoveryPercent = selectedSong.recoveryPercent,
-            vaultReason = selectedSong.entryReason,
+            albumArtUrl = selectedSong.albumArtUrl,
+            recordingId = selectedSong.trackId,
+            isResting = selectedSong.isCoolingDown,
+            scorePercent = selectedSong.freshnessPercent,
+            progressFraction = selectedSong.progressFraction,
+            statusLabel = selectedSong.statusLabel,
+            enteredAtMs = selectedSong.enteredAtMs,
+            explanation = matchingRoomState?.explanationSummary
+                ?: selectedSong.explanation.ifBlank { "Tracked from your personal listening activity." },
+            totalListeningMs = matchingRoomState?.totalListeningMs ?: selectedSong.totalListeningMs,
+            recentSessionCount = matchingRoomState?.recentListeningCount ?: selectedSong.recentListeningCount,
+            sessionsSinceTransition = matchingRoomState?.listeningSinceTransitionCount ?: selectedSong.sessionsSinceTransition,
+            evidenceQualityLabel = matchingRoomState?.lastEvidenceQuality ?: selectedSong.evidenceQuality,
+            playLogs = matchingLogs,
+            transitions = matchingTransitions,
+            vaultStateEntity = matchingRoomState,
             onDismiss = { activeSyncSong = null },
             onPlayNow = {
                 onPlayTrack(selectedSong.title, selectedSong.artist, selectedSong.spotifyUri, selectedSong.sourcePackage)
             },
-            onAgentNeuralBreakdown = {
+            onToggleState = {
+                if (selectedSong.isFromVault || selectedSong.vaultId != null || selectedSong.isCoolingDown) {
+                    onRestoreVaultTrack(selectedSong.vaultId ?: selectedSong.trackId)
+                } else {
+                    onQuarantineTrack(selectedSong.title, selectedSong.artist)
+                    selectedTab = 1
+                }
+            },
+            onAddToQueue = {
+                onAddToQueue(selectedSong.title, selectedSong.artist, selectedSong.spotifyUri)
+            },
+            onAskCompanion = {
                 onAskAgentAboutTrack(
                     selectedSong.title,
                     selectedSong.artist,
                     selectedSong.freshnessPercent,
                     selectedSong.spotifyUri
                 )
-            },
-            onSyncAtmosphereToTrack = {
-                onSyncAtmosphereToTrack(selectedSong.title, selectedSong.artist)
-            },
-            onToggleCooldownVault = {
-                if (selectedSong.isFromVault || selectedSong.vaultId != null) {
-                    onRestoreVaultTrack(selectedSong.vaultId ?: selectedSong.id)
-                } else {
-                    onQuarantineTrack(selectedSong.title, selectedSong.artist)
-                    selectedTab = 1
-                }
-            },
-            onToggleFreshList = {
-                if (selVaultStatus.isInFresh && !selectedSong.isCoolingDown) {
-                    onRemoveFromFresh(
-                        selectedSong.title,
-                        selectedSong.artist,
-                        selectedSong.spotifyUri,
-                        selectedSong.trackId
-                    )
-                } else {
-                    onAddToFresh(
-                        selectedSong.title,
-                        selectedSong.artist,
-                        selectedSong.sourcePackage,
-                        selectedSong.spotifyUri,
-                        selectedSong.trackId,
-                        selectedSong.albumArtUrl
-                    )
-                }
-            },
-            onAddToQueue = {
-                onAddToQueue(selectedSong.title, selectedSong.artist, selectedSong.spotifyUri)
-            },
-            onSaveToLiked = {
-                onSaveToLiked(selectedSong.title, selectedSong.artist, selectedSong.spotifyUri)
             }
         )
     }

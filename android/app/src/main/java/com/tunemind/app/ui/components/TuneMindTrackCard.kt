@@ -142,6 +142,9 @@ fun TuneMindTrackCard(
     isCoolingDown: Boolean = false,
     cooldownRemainingLabel: String? = null,
     recoveryPercent: Int? = null,
+    progressFraction: Float? = null,
+    progressLabel: String? = null,
+    enteredDateLabel: String? = null,
     accentColor: Color = LocalAdaptiveTheme.current.primaryAccent,
     secondaryAccent: Color = LocalAdaptiveTheme.current.secondaryAccent,
     leadingIndex: Int? = null,
@@ -208,9 +211,10 @@ fun TuneMindTrackCard(
         }
         listOfNotNull(
             artist.ifBlank { "Unknown Artist" },
+            enteredDateLabel?.takeIf { it.isNotBlank() },
             subtitle?.takeIf { it.isNotBlank() },
             playSummary,
-            freshnessSummary,
+            if (progressFraction == null) freshnessSummary else null,
             appLabel?.takeIf { it.isNotBlank() }
         ).joinToString(" · ")
     }
@@ -307,6 +311,33 @@ fun TuneMindTrackCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (progressFraction != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { progressFraction.coerceIn(0.02f, 1f) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = effectiveAccent,
+                            trackColor = Color.White.copy(alpha = 0.10f)
+                        )
+                        if (!progressLabel.isNullOrBlank()) {
+                            Text(
+                                text = progressLabel,
+                                color = effectiveAccent.copy(alpha = 0.92f),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
             // Optional custom inline trailing actions (e.g. Promote/Swap in Up Next)

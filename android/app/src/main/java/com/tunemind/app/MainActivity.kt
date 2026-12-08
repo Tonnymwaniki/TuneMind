@@ -1637,6 +1637,10 @@ open class MainActivity : ComponentActivity() {
                                 onRemoveFromFresh = { title, artist, uri, tid ->
                                     vm.removeFromFresh(title, artist, uri, tid)
                                 },
+                                vaultSongStates = vm.dopamineVaultStates.collectAsState().value,
+                                vaultTransitions = vm.vaultTransitions.collectAsState().value,
+                                vaultPlayLogs = vm.vaultPlayLogs.collectAsState().value,
+                                onMarkTransitionsSeen = { vm.markVaultTransitionsSeen() },
                                 onOpenGuide = {
                                     openGuideSection(com.tunemind.app.ui.components.TuneMindGuideSection.VAULT_FRESH)
                                 }

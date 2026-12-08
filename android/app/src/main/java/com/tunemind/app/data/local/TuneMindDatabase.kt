@@ -33,6 +33,8 @@ import com.tunemind.app.domain.study.StudyEntity
  *   18 — Clean cross-app architecture: drop legacy spotify_* tables, purge synthetic
  *        spotify_web_api_ingestion queue noise, migrate tunemind_playlist_tracks.external_uri,
  *        and create permanent cross_app_track_library, cross_app_play_log, and universal visual caches.
+ *   19 — Dopamine Vault V1: persistent user_song_vault_states (vault_song_states),
+ *        auditable vault_state_transitions ledger, and versioned vault_model_configs.
  */
 @Database(
     entities = [
@@ -49,9 +51,12 @@ import com.tunemind.app.domain.study.StudyEntity
         TrackVisualCacheEntity::class,
         ArtistProfileCacheEntity::class,
         TuneMindPlaylistEntity::class,
-        TuneMindPlaylistTrackEntity::class
+        TuneMindPlaylistTrackEntity::class,
+        com.tunemind.app.domain.vault.VaultSongStateEntity::class,
+        com.tunemind.app.domain.vault.VaultStateTransitionEntity::class,
+        com.tunemind.app.domain.vault.VaultModelConfigEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = false,
 )
 abstract class TuneMindDatabase : RoomDatabase() {
@@ -64,6 +69,7 @@ abstract class TuneMindDatabase : RoomDatabase() {
     abstract fun aiRecommendationDao(): com.tunemind.app.domain.recommendation.AiRecommendationDao
     abstract fun crossAppLibraryDao(): CrossAppLibraryDao
     abstract fun tuneMindPlaylistDao(): TuneMindPlaylistDao
+    abstract fun dopamineVaultDao(): com.tunemind.app.domain.vault.DopamineVaultDao
 
     companion object {
         @Volatile
@@ -112,7 +118,8 @@ abstract class TuneMindDatabase : RoomDatabase() {
                         MIGRATION_15_16,
                         MIGRATION_16_17,
                         MIGRATION_15_17,
-                        MIGRATION_17_18
+                        MIGRATION_17_18,
+                        MIGRATION_18_19
                     )
                         .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                         .fallbackToDestructiveMigration()
@@ -705,6 +712,95 @@ abstract class TuneMindDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_universal_artist_profile_cache_artist_id` ON `universal_artist_profile_cache` (`artist_id`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_universal_artist_profile_cache_updated_at_ms` ON `universal_artist_profile_cache` (`updated_at_ms`)")
+            }
+        }
+
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_song_states` (
+                        `user_id` TEXT NOT NULL,
+                        `recording_id` TEXT NOT NULL,
+                        `canonical_track_key` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `spotify_uri` TEXT,
+                        `album_art_url` TEXT,
+                        `source_package` TEXT NOT NULL,
+                        `current_state` TEXT NOT NULL,
+                        `exposure_load` REAL NOT NULL,
+                        `manual_anchor_exposure` REAL NOT NULL,
+                        `freshness_score` INTEGER NOT NULL,
+                        `recovery_progress` REAL NOT NULL,
+                        `status_label` TEXT NOT NULL,
+                        `total_listening_ms` INTEGER NOT NULL,
+                        `recent_listening_count` INTEGER NOT NULL,
+                        `listening_since_transition_count` INTEGER NOT NULL,
+                        `last_played_at_ms` INTEGER NOT NULL,
+                        `entered_current_state_at_ms` INTEGER NOT NULL,
+                        `entry_freshness_score` INTEGER NOT NULL,
+                        `recovery_rate` REAL NOT NULL,
+                        `model_version` TEXT NOT NULL,
+                        `last_calculated_at_ms` INTEGER NOT NULL,
+                        `last_evidence_quality` TEXT NOT NULL,
+                        `explanation_summary` TEXT NOT NULL,
+                        `pinned_manual_fresh` INTEGER NOT NULL,
+                        PRIMARY KEY(`user_id`, `recording_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vault_song_states_user_id_current_state_freshness_score` ON `vault_song_states` (`user_id`, `current_state`, `freshness_score`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vault_song_states_user_id_last_calculated_at_ms` ON `vault_song_states` (`user_id`, `last_calculated_at_ms`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_state_transitions` (
+                        `transition_id` TEXT NOT NULL,
+                        `user_id` TEXT NOT NULL,
+                        `recording_id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `previous_state` TEXT,
+                        `new_state` TEXT NOT NULL,
+                        `transitioned_at_ms` INTEGER NOT NULL,
+                        `triggering_evidence` TEXT NOT NULL,
+                        `reason_code` TEXT NOT NULL,
+                        `model_version` TEXT NOT NULL,
+                        `exposure_at_transition` REAL NOT NULL,
+                        `freshness_at_transition` INTEGER NOT NULL,
+                        `seen_by_user` INTEGER NOT NULL,
+                        `notified_at_ms` INTEGER,
+                        PRIMARY KEY(`transition_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vault_state_transitions_user_id_transitioned_at_ms` ON `vault_state_transitions` (`user_id`, `transitioned_at_ms`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vault_state_transitions_user_id_recording_id_transitioned_at_ms` ON `vault_state_transitions` (`user_id`, `recording_id`, `transitioned_at_ms`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_model_configs` (
+                        `model_version` TEXT NOT NULL,
+                        `default_recovery_rate` REAL NOT NULL,
+                        `e_max` REAL NOT NULL,
+                        `enter_resting_freshness_threshold` INTEGER NOT NULL,
+                        `graduate_fresh_freshness_threshold` INTEGER NOT NULL,
+                        `min_transition_interval_ms` INTEGER NOT NULL,
+                        `config_json` TEXT NOT NULL,
+                        `created_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`model_version`)
+                    )
+                    """.trimIndent()
+                )
             }
         }
     }

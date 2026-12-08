@@ -7,10 +7,10 @@ import {
   resolveCanonicalTrackIdentity
 } from '../identity/trackIdentity';
 import {
+  DopamineVaultEngine,
   GraduatedVaultTrack,
-  RestingVaultEngine,
   VaultTrackPayload
-} from '../vault/RestingVaultEngine';
+} from '../vault/DopamineVaultEngine';
 
 export interface SupabaseConnectionOverride {
   supabaseUrl?: string;
@@ -228,7 +228,7 @@ export class SupabaseIntelligenceStore {
       this.inMemoryRestoredTrackTimestamps.set(cleanUserId, mergedRestored);
     }
     if (Array.isArray(options?.vaultTracks)) {
-      const res = RestingVaultEngine.reconcileVaultTracks(
+      const res = DopamineVaultEngine.reconcileLegacyVaultTracks(
         options.vaultTracks,
         Date.now(),
         this.inMemoryRestoredTrackTimestamps.get(cleanUserId)
@@ -240,7 +240,7 @@ export class SupabaseIntelligenceStore {
         this.inMemoryGraduatedVaultTracks.set(cleanUserId, graduatedVault);
       }
     } else if (reconciledVault.length > 0) {
-      const res = RestingVaultEngine.reconcileVaultTracks(
+      const res = DopamineVaultEngine.reconcileLegacyVaultTracks(
         reconciledVault,
         Date.now(),
         this.inMemoryRestoredTrackTimestamps.get(cleanUserId)
@@ -565,7 +565,7 @@ export class SupabaseIntelligenceStore {
             try {
               const parsedVault = JSON.parse(String(row.vault_tracks_json));
               if (Array.isArray(parsedVault)) {
-                const reconciled = RestingVaultEngine.reconcileVaultTracks(
+                const reconciled = DopamineVaultEngine.reconcileLegacyVaultTracks(
                   parsedVault,
                   Date.now(),
                   this.inMemoryRestoredTrackTimestamps.get(cleanUserId)
@@ -791,7 +791,7 @@ export class SupabaseIntelligenceStore {
     }
 
     const currentVaultRaw = this.inMemoryVaultTracks.get(cleanUserId) || [];
-    const currentVaultReconciled = RestingVaultEngine.reconcileVaultTracks(
+    const currentVaultReconciled = DopamineVaultEngine.reconcileLegacyVaultTracks(
       currentVaultRaw,
       Date.now(),
       this.inMemoryRestoredTrackTimestamps.get(cleanUserId)
