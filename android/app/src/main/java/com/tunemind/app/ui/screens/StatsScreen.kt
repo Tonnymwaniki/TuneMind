@@ -76,6 +76,7 @@ fun StatsScreen(
     var liveTickMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var inspectedTrack by remember { mutableStateOf<UnifiedTrackStats?>(null) }
     var listeningStudio by remember { mutableStateOf<ListeningStudioTab?>(null) }
+    var openWrapStory by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         vm.refreshLiveListeningStatsNow()
@@ -150,8 +151,17 @@ fun StatsScreen(
 
             item(key = "listening_studio_entry") {
                 SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Listening Studio", color = LocalAdaptiveTheme.current.primaryText, fontWeight = FontWeight.SemiBold)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Listening Studio", color = LocalAdaptiveTheme.current.primaryText, fontWeight = FontWeight.SemiBold)
+                            TextButton(onClick = { openWrapStory = true }) {
+                                Text("Sunday Wrap Story →", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold)
+                            }
+                        }
                         StudioChips {
                             listOf(ListeningStudioTab.ACTIVITY, ListeningStudioTab.RANKINGS, ListeningStudioTab.WRAPS,
                                 ListeningStudioTab.MEMORIES).forEach { entry ->
@@ -183,6 +193,13 @@ fun StatsScreen(
 
         listeningStudio?.let { entry ->
             ListeningStudio(entry, onClose = { listeningStudio = null }, vm = vm, onPlay = onPlayTrack)
+        }
+
+        if (openWrapStory) {
+            com.tunemind.app.ui.wrap.WrapStoryDialog(
+                initialPeriodType = com.tunemind.app.domain.wrap.WrapPeriodType.SUNDAY,
+                onDismiss = { openWrapStory = false }
+            )
         }
 
         inspectedTrack?.let { tr ->

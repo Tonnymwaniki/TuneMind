@@ -47,6 +47,8 @@ fun WeeklyReportScreen(
     var inspectedWeeklyTrack by remember { mutableStateOf<UnifiedTrackStats?>(null) }
     var showArchive by remember { mutableStateOf(false) }
 
+    var showWrapStory by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         vm.refreshLiveListeningStatsNow()
     }
@@ -106,8 +108,23 @@ fun WeeklyReportScreen(
                 )
             }
 
-            androidx.compose.material3.TextButton(onClick = { showArchive = true }) {
-                Text("Browse recap archive")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.Button(
+                    onClick = { showWrapStory = true },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFF59E0B),
+                        contentColor = Color.Black
+                    )
+                ) {
+                    Text("Play Sunday Wrap Story", fontWeight = FontWeight.Bold)
+                }
+                androidx.compose.material3.TextButton(onClick = { showArchive = true }) {
+                    Text("Browse archive")
+                }
             }
 
             // Single Hero Summary Card (includes 3 unboxed metric columns)
@@ -340,6 +357,13 @@ fun WeeklyReportScreen(
         }
 
         if (showArchive) ListeningStudio(ListeningStudioTab.WRAPS, onClose = { showArchive = false }, vm = vm, onPlay = onPlayTrack)
+
+        if (showWrapStory) {
+            com.tunemind.app.ui.wrap.WrapStoryDialog(
+                initialPeriodType = com.tunemind.app.domain.wrap.WrapPeriodType.SUNDAY,
+                onDismiss = { showWrapStory = false }
+            )
+        }
 
         inspectedWeeklyTrack?.let { tr ->
             val vStatus = vm.resolveTrackVaultStatus(tr.title, tr.artist, tr.spotifyUri, tr.trackId)

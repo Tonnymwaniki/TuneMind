@@ -11,6 +11,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,10 +46,14 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -256,7 +262,9 @@ fun LazyListScope.forYouDiscoveryItems(
                 { onExportPlaylist(activeRecs) }
             } else null
         )
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        ForYouDiscoveryModeStrip()
+        Spacer(modifier = Modifier.height(12.dp))
     }
 
     // Empty / Background Calibration State
@@ -1489,6 +1497,88 @@ private fun AiMemoryEvolutionCard(learningState: ForYouLearningSummary) {
                 color = Color.White.copy(alpha = 0.48f),
                 fontSize = 11.sp
             )
+        }
+    }
+}
+
+@Composable
+fun ForYouDiscoveryModeStrip() {
+    val context = LocalContext.current
+    val enabled = remember(context) {
+        com.tunemind.app.domain.retention.RetentionFeatureFlags.isEnabled(
+            context,
+            com.tunemind.app.domain.retention.RetentionFeatureFlags.KEY_DISCOVERY_PREFERENCES
+        )
+    }
+    if (!enabled) return
+    val scope = rememberCoroutineScope()
+    val currentMode by com.tunemind.app.domain.retention.DiscoveryPreferenceStore.modeFlow.collectAsState()
+    LaunchedEffect(Unit) {
+        com.tunemind.app.domain.retention.DiscoveryPreferenceStore.getMode(context)
+    }
+    val amber = Color(0xFFF59E0B)
+
+    SoftGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        accentTint = amber,
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "DISCOVERY MODE",
+                    color = amber,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
+                )
+                Text(
+                    text = currentMode.tagline,
+                    color = Color.White.copy(alpha = 0.62f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.tunemind.app.domain.retention.DiscoveryMode.entries.forEach { mode ->
+                    val selected = currentMode == mode
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) amber.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                        border = BorderStroke(1.dp, if (selected) amber else Color.White.copy(alpha = 0.12f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                com.tunemind.app.domain.retention.DiscoveryPreferenceStore.setMode(context, mode)
+                                scope.launch {
+                                    com.tunemind.app.domain.retention.RetentionAnalyticsClient.track(
+                                        context,
+                                        "discovery_preference_changed",
+                                        "for_you",
+                                        mode.wireValue
+                                    )
+                                }
+                            }
+                    ) {
+                        Text(
+                            text = mode.label,
+                            color = if (selected) amber else Color.White.copy(alpha = 0.8f),
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(vertical = 8.dp).wrapContentWidth(Alignment.CenterHorizontally)
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -98,6 +98,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="tunemind.co"
+                    android:pathPrefix="/w/" />
+            </intent-filter>
         </activity>
 
         <!-- Dedicated OAuth Callback Activity (Supabase Google + Spotify Premium Direct Connect PKCE) -->
@@ -168,6 +177,42 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/listening_home_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.TodayMusicWidget"
+            android:exported="false"
+            android:label="TuneMind · Today's Music">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_tunemind_amber_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.FreshRestingWidget"
+            android:exported="false"
+            android:label="TuneMind · Fresh &amp; Resting">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_tunemind_amber_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SundayWrapWidget"
+            android:exported="false"
+            android:label="TuneMind · Sunday Wrap">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_tunemind_amber_info" />
         </receiver>
 
     </application>

@@ -67,36 +67,73 @@ class WeeklyShareDropWorker(
         }
         if (owner != TuneMindAccountStorage.resolveActivePartitionKey(ctx)) return Result.success()
 
-        // 1. Sunday Weekly Drop (fires once every Sunday from 9 AM onward)
-        val weekKey = "$year-W$week"
+        // Respect local quiet hours (only notify between 8 AM and 9:59 PM)
+        if (hour !in 8..21) {
+            return Result.success()
+        }
+
+        val wrapRepo = com.tunemind.app.domain.wrap.WrapRepository(ctx)
+
+        // 1. Sunday Weekly Drop (pre-generates immutable snapshot, fires once per Sunday period)
+        val sundayPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedSundayWrap()
+        val weekKey = sundayPeriod.periodKey
         if (AgentSettingsStore.isWeeklyRecapAlertsEnabled(ctx) &&
             dayOfWeek == Calendar.SUNDAY &&
             hour >= 9 &&
             prefs.getString(KEY_LAST_SUNDAY_WEEK, "") != weekKey
         ) {
-            postDropNotification(
-                context = ctx,
-                notificationId = NOTIF_ID_SUNDAY_DROP,
-                title = "Your Sunday Music Roast is Ready",
-                body = "See your recorded plays, top songs, and player mix from the past week."
-            )
-            prefs.edit().putString(KEY_LAST_SUNDAY_WEEK, weekKey).apply()
+            val generated = runCatching { wrapRepo.getOrGenerateWrap(sundayPeriod) }.getOrNull()
+            if (generated != null) {
+                postDropNotification(
+                    context = ctx,
+                    notificationId = NOTIF_ID_SUNDAY_DROP,
+                    title = "Your musical week is ready",
+                    body = "Discover your Sunday Wrap (${sundayPeriod.dateRangeLabel})."
+                )
+                prefs.edit().putString(KEY_LAST_SUNDAY_WEEK, weekKey).apply()
+            }
         }
 
         // 2. Monthly Recap Drop (fires on the 1st of the month from 9 AM onward)
-        val monthKey = "$year-M$month"
+        val monthlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedMonthlyWrap()
+        val monthKey = monthlyPeriod.periodKey
         if (AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx) &&
             dayOfMonth == 1 &&
             hour >= 9 &&
             prefs.getString(KEY_LAST_MONTHLY_KEY, "") != monthKey
         ) {
-            postDropNotification(
-                context = ctx,
-                notificationId = NOTIF_ID_MONTHLY_DROP,
-                title = "Your Monthly Music DNA Receipt Dropped",
-                body = "Revisit your recorded listening and make a share card."
-            )
-            prefs.edit().putString(KEY_LAST_MONTHLY_KEY, monthKey).apply()
+            val generated = runCatching { wrapRepo.getOrGenerateWrap(monthlyPeriod) }.getOrNull()
+            if (generated != null) {
+                postDropNotification(
+                    context = ctx,
+                    notificationId = NOTIF_ID_MONTHLY_DROP,
+                    title = "${monthlyPeriod.label} is ready",
+                    body = "Explore your monthly listening story, Musical DNA, and Vault journey."
+                )
+                prefs.edit().putString(KEY_LAST_MONTHLY_KEY, monthKey).apply()
+            }
+        }
+
+        // 3. Yearly Wrap Drop (fires Jan 1 from 10 AM onward when prior year has listening data)
+        if (AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx) &&
+            month == Calendar.JANUARY &&
+            dayOfMonth == 1 &&
+            hour >= 10
+        ) {
+            val yearlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedYearlyWrap()
+            val yearKey = yearlyPeriod.periodKey
+            if (prefs.getString(KEY_LAST_YEARLY_KEY, "") != yearKey) {
+                val generated = runCatching { wrapRepo.getOrGenerateWrap(yearlyPeriod) }.getOrNull()
+                if (generated != null) {
+                    postDropNotification(
+                        context = ctx,
+                        notificationId = NOTIF_ID_YEARLY_DROP,
+                        title = "Your ${yearlyPeriod.label} has arrived",
+                        body = "Relive your entire year in sound — always free."
+                    )
+                    prefs.edit().putString(KEY_LAST_YEARLY_KEY, yearKey).apply()
+                }
+            }
         }
 
         return Result.success()
@@ -110,9 +147,11 @@ class WeeklyShareDropWorker(
         private const val PREFS_DROP_ALERTS = "tunemind_share_drop_alerts"
         private const val KEY_LAST_SUNDAY_WEEK = "last_sunday_week_key"
         private const val KEY_LAST_MONTHLY_KEY = "last_monthly_drop_key"
+        private const val KEY_LAST_YEARLY_KEY = "last_yearly_drop_key"
         private const val NOTIF_ID_SUNDAY_DROP = 4201
         private const val NOTIF_ID_MONTHLY_DROP = 4202
         private const val NOTIF_ID_TEST_DROP = 4203
+        private const val NOTIF_ID_YEARLY_DROP = 4204
         private const val KEY_MILESTONES_ENABLED = "listening_milestones_enabled"
         private const val KEY_MILESTONE_REACHED = "listening_milestone_reached"
         private val milestones = listOf(10, 25, 75, 200, 500, 1_500, 5_000, 12_000, 30_000)

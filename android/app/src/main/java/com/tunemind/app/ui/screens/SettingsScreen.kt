@@ -74,6 +74,7 @@ fun SettingsScreen(
         )
     }
     var showResetSheet by remember { mutableStateOf(false) }
+    var showListeningHealth by remember { mutableStateOf(false) }
 
     val isBatteryIgnored by vm.isBatteryOptimizationIgnored.collectAsState()
     val audioFocusBehavior by vm.audioFocusBehavior.collectAsState()
@@ -200,6 +201,63 @@ fun SettingsScreen(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            // Listening Health & Tracking Centre (100% Free)
+            if (com.tunemind.app.domain.retention.RetentionFeatureFlags.isEnabled(
+                    context,
+                    com.tunemind.app.domain.retention.RetentionFeatureFlags.KEY_LISTENING_HEALTH
+                )
+            ) {
+                val healthStatusColor = if (hasNotificationAccess && isBatteryIgnored) safeGreen else warnAmber
+                val healthStatusText = if (!hasNotificationAccess) {
+                    "Permission Missing · Tap to fix"
+                } else if (!isBatteryIgnored) {
+                    "Battery Restricted · Tap to inspect"
+                } else {
+                    "Healthy · Run Tracking Test & Diagnostics"
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF17110B),
+                    border = BorderStroke(1.dp, healthStatusColor.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showListeningHealth = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "LISTENING HEALTH CENTRE",
+                                color = healthStatusColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp
+                            )
+                            Text(
+                                text = "Tracking Diagnostics, Test & Coverage",
+                                color = Color(0xFFF8FAFC),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = healthStatusText,
+                                color = Color.White.copy(alpha = 0.68f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Open Listening Health",
+                            tint = healthStatusColor
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
 
             // 0. TuneMind Pro & Subscription Plan
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -896,6 +954,15 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(28.dp))
         }
+    }
+
+    if (showListeningHealth) {
+        com.tunemind.app.ui.health.ListeningHealthDialog(
+            onDismiss = {
+                showListeningHealth = false
+                refreshAllSystemStates()
+            }
+        )
     }
 
     if (showResetSheet) {

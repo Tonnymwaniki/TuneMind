@@ -57,10 +57,17 @@ import com.tunemind.app.domain.study.StudyEntity
         TuneMindPlaylistTrackEntity::class,
         com.tunemind.app.domain.vault.VaultSongStateEntity::class,
         com.tunemind.app.domain.vault.VaultStateTransitionEntity::class,
-        com.tunemind.app.domain.vault.VaultModelConfigEntity::class
+        com.tunemind.app.domain.vault.VaultModelConfigEntity::class,
+        com.tunemind.app.domain.wrap.WrapSnapshotEntity::class,
+        com.tunemind.app.domain.retention.DailyInsightHistoryEntity::class,
+        com.tunemind.app.domain.retention.FollowedArtistEntity::class,
+        com.tunemind.app.domain.retention.DiscoveryFeedbackEntity::class,
+        com.tunemind.app.domain.health.ObservationGapEntity::class,
+        com.tunemind.app.domain.health.MissingPlayReportEntity::class,
+        com.tunemind.app.domain.health.UniversalLinkCacheEntity::class
     ],
     views = [ListeningHistoryRow::class],
-    version = 22,
+    version = 25,
     exportSchema = false,
 )
 abstract class TuneMindDatabase : RoomDatabase() {
@@ -75,6 +82,9 @@ abstract class TuneMindDatabase : RoomDatabase() {
     abstract fun crossAppLibraryDao(): CrossAppLibraryDao
     abstract fun tuneMindPlaylistDao(): TuneMindPlaylistDao
     abstract fun dopamineVaultDao(): com.tunemind.app.domain.vault.DopamineVaultDao
+    abstract fun wrapSnapshotDao(): com.tunemind.app.domain.wrap.WrapSnapshotDao
+    abstract fun retentionDao(): com.tunemind.app.domain.retention.RetentionDao
+    abstract fun healthAndLinksDao(): com.tunemind.app.domain.health.HealthAndLinksDao
 
     companion object {
         @Volatile
@@ -127,6 +137,9 @@ abstract class TuneMindDatabase : RoomDatabase() {
                         MIGRATION_19_20,
                         MIGRATION_20_21,
                         MIGRATION_21_22,
+                        MIGRATION_22_23,
+                        MIGRATION_23_24,
+                        MIGRATION_24_25,
                     )
                         .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                         .build()
@@ -873,6 +886,146 @@ abstract class TuneMindDatabase : RoomDatabase() {
                     )
                 """.trimIndent())
                 db.execSQL("CREATE VIEW `listening_history` AS ${LISTENING_HISTORY_QUERY.trim()}")
+            }
+        }
+
+        val MIGRATION_22_23 = object : Migration(22, 23) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `wrap_snapshots` (
+                        `snapshot_id` TEXT NOT NULL,
+                        `user_id` TEXT NOT NULL,
+                        `period_type` TEXT NOT NULL,
+                        `period_key` TEXT NOT NULL,
+                        `template_version` INTEGER NOT NULL,
+                        `period_label` TEXT NOT NULL,
+                        `period_start_ms` INTEGER NOT NULL,
+                        `period_end_ms` INTEGER NOT NULL,
+                        `timezone_id` TEXT NOT NULL,
+                        `payload_json` TEXT NOT NULL,
+                        `dna_json` TEXT,
+                        `card_count` INTEGER NOT NULL,
+                        `generated_at_ms` INTEGER NOT NULL,
+                        `last_viewed_card_index` INTEGER NOT NULL DEFAULT 0,
+                        `completed_at_ms` INTEGER,
+                        `public_slug` TEXT,
+                        `public_revoke_token` TEXT,
+                        PRIMARY KEY(`snapshot_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_wrap_snapshots_user_id_period_type_period_key` ON `wrap_snapshots` (`user_id`, `period_type`, `period_key`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wrap_snapshots_user_id_generated_at_ms` ON `wrap_snapshots` (`user_id`, `generated_at_ms`)")
+            }
+        }
+
+        val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_insights_history` (
+                        `insight_id` TEXT NOT NULL,
+                        `user_id` TEXT NOT NULL,
+                        `day_key` TEXT NOT NULL,
+                        `template_id` TEXT NOT NULL,
+                        `headline` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `shown_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`insight_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_daily_insights_history_user_id_day_key_template_id` ON `daily_insights_history` (`user_id`, `day_key`, `template_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_daily_insights_history_user_id_shown_at_ms` ON `daily_insights_history` (`user_id`, `shown_at_ms`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `user_followed_artists` (
+                        `user_id` TEXT NOT NULL,
+                        `artist_key` TEXT NOT NULL,
+                        `artist_name` TEXT NOT NULL,
+                        `followed_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`user_id`, `artist_key`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_user_followed_artists_user_id_followed_at_ms` ON `user_followed_artists` (`user_id`, `followed_at_ms`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `discovery_feedback` (
+                        `feedback_id` TEXT NOT NULL,
+                        `user_id` TEXT NOT NULL,
+                        `recording_id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `feedback_type` TEXT NOT NULL,
+                        `discovery_mode` TEXT NOT NULL,
+                        `model_version` TEXT NOT NULL,
+                        `context_label` TEXT NOT NULL DEFAULT 'for_you',
+                        `created_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`feedback_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_discovery_feedback_user_id_recording_id` ON `discovery_feedback` (`user_id`, `recording_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_discovery_feedback_user_id_created_at_ms` ON `discovery_feedback` (`user_id`, `created_at_ms`)")
+            }
+        }
+
+        val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `observation_gaps` (
+                        `gap_id` TEXT NOT NULL,
+                        `start_ms` INTEGER NOT NULL,
+                        `end_ms` INTEGER,
+                        `category` TEXT NOT NULL,
+                        `evidence_source` TEXT NOT NULL,
+                        `confidence` TEXT NOT NULL DEFAULT 'CONFIRMED',
+                        `recovered` INTEGER NOT NULL DEFAULT 0,
+                        `note` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`gap_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_observation_gaps_start_ms` ON `observation_gaps` (`start_ms` DESC)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `missing_play_reports` (
+                        `report_id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `platform` TEXT NOT NULL,
+                        `approx_played_at_ms` INTEGER NOT NULL,
+                        `description` TEXT NOT NULL DEFAULT '',
+                        `converted_to_manual` INTEGER NOT NULL DEFAULT 0,
+                        `created_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`report_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_missing_play_reports_created_at_ms` ON `missing_play_reports` (`created_at_ms` DESC)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `universal_link_cache` (
+                        `recording_id` TEXT NOT NULL,
+                        `slug` TEXT NOT NULL,
+                        `public_url` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `album` TEXT NOT NULL DEFAULT '',
+                        `provider_links_json` TEXT NOT NULL DEFAULT '[]',
+                        `updated_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`recording_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_universal_link_cache_slug` ON `universal_link_cache` (`slug`)")
             }
         }
     }

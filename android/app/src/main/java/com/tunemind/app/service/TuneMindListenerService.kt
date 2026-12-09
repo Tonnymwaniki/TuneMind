@@ -56,6 +56,11 @@ class TuneMindListenerService : NotificationListenerService() {
 
                 audioDeviceObserver = localAudioObserver
                 ensureObserverRunning(applicationContext)?.refreshSessions(force = true)
+                runCatching {
+                    TuneMindDatabase.getInstance(applicationContext)
+                        .healthAndLinksDao()
+                        .closeOpenGaps(System.currentTimeMillis())
+                }
 
                 SyncScheduler.schedule(applicationContext)
                 Log.i(TAG, "Background observers started & sync work scheduled")
@@ -71,7 +76,30 @@ class TuneMindListenerService : NotificationListenerService() {
         audioDeviceObserver = null
         isConnected = false
         instance = null
-        if (!NotificationAccess.isEnabled(applicationContext)) {
+        val accessStillGranted = NotificationAccess.isEnabled(applicationContext)
+        com.tunemind.app.domain.health.ListeningPipelineDiagnostics.lastDisconnectAtMs.set(System.currentTimeMillis())
+        sharedScope.launch(Dispatchers.IO) {
+            runCatching {
+                val now = System.currentTimeMillis()
+                TuneMindDatabase.getInstance(applicationContext).healthAndLinksDao().upsertGap(
+                    com.tunemind.app.domain.health.ObservationGapEntity(
+                        gapId = "gap_${now}",
+                        startMs = now,
+                        endMs = null,
+                        category = if (accessStillGranted) "OBSERVER_DISCONNECTED" else "PERMISSION_REVOKED",
+                        evidenceSource = "TuneMindListenerService.onListenerDisconnected",
+                        confidence = "CONFIRMED",
+                        recovered = false,
+                        note = if (accessStillGranted) {
+                            "Notification listener temporarily unbound by Android; rebind requested."
+                        } else {
+                            "Notification access permission was revoked."
+                        }
+                    )
+                )
+            }
+        }
+        if (!accessStillGranted) {
             emitObservationStop()
             stopSharedObserver()
         } else {
@@ -79,7 +107,7 @@ class TuneMindListenerService : NotificationListenerService() {
             // (crucial on Xiaomi/HyperOS/Android 14 where the OS transiently unbinds listener services).
             requestRebindThrottled(applicationContext)
         }
-        Log.i(TAG, "Notification listener disconnected (accessStillGranted=${NotificationAccess.isEnabled(applicationContext)})")
+        Log.i(TAG, "Notification listener disconnected (accessStillGranted=$accessStillGranted)")
         super.onListenerDisconnected()
     }
 

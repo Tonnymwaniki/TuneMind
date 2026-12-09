@@ -58,6 +58,13 @@ import com.tunemind.app.domain.memory.ListeningPlayDeduplicator
 import com.tunemind.app.domain.memory.OverallListeningStats
 import com.tunemind.app.domain.memory.UnifiedPlayEvent
 import com.tunemind.app.domain.model.TrackIdentityResolver
+import com.tunemind.app.domain.retention.RetentionFeatureFlags
+import com.tunemind.app.domain.wrap.WrapPeriodType
+import com.tunemind.app.ui.retention.ArtistJourneyDialog
+import com.tunemind.app.ui.retention.ConnectionHubDialog
+import com.tunemind.app.ui.retention.DailyIntelligenceOverviewCard
+import com.tunemind.app.ui.retention.MusicTimeMachineDialog
+import com.tunemind.app.ui.wrap.WrapStoryDialog
 import com.tunemind.app.domain.model.TrackMemoryEntry
 import com.tunemind.app.ui.HearingInsightsState
 import com.tunemind.app.ui.TrackVaultUiStatus
@@ -251,6 +258,10 @@ fun RhythmDnaScreen(
     // 0 = Recently Played, 1 = Most Played, 2 = Top Artists, 3 = Daily Replay
     var historyFilterMode by rememberSaveable { mutableStateOf(0) }
     var selectedHistoryArtist by remember { mutableStateOf<ArtistListeningStats?>(null) }
+    var showTimeMachine by remember { mutableStateOf(false) }
+    var showConnectionHub by remember { mutableStateOf(false) }
+    var showOverviewWrapStory by remember { mutableStateOf(false) }
+    var artistJourneyTarget by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(requestedSubDeck) {
         if (requestedSubDeck != null && requestedSubDeck in 0..2) {
@@ -927,6 +938,15 @@ fun RhythmDnaScreen(
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 124.dp)
                         ) {
+                            // 0. Daily Music Intelligence + Time Machine & Compatibility launchers
+                            item(key = "overview_daily_intelligence") {
+                                DailyIntelligenceOverviewCard(
+                                    onOpenTimeMachine = { showTimeMachine = true },
+                                    onOpenConnectionHub = { showConnectionHub = true },
+                                    onOpenWrapStory = { showOverviewWrapStory = true },
+                                )
+                            }
+
                             // 1. Primary Hero Card: Daily Rhythm Ring
                             item(key = "overview_rhythm_ring") {
                                 SoftGlassCard(
@@ -1351,6 +1371,41 @@ fun RhythmDnaScreen(
                     }
                 }
 
+                if (RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_ARTIST_JOURNEY)) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val target = artistStat.artistName
+                                selectedHistoryArtist = null
+                                artistJourneyTarget = target
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "Artist Journey, Milestones & Follow",
+                                    color = Color(0xFFF59E0B),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
                 if (artistTracks.isEmpty()) {
                     Text(
                         text = "No individual track entries matched yet for ${artistStat.artistName}.",
@@ -1432,6 +1487,34 @@ fun RhythmDnaScreen(
                 Spacer(modifier = Modifier.height(10.dp))
             }
         }
+    }
+
+    if (showTimeMachine) {
+        MusicTimeMachineDialog(
+            onPlayTrack = { title, artist -> onPlayTrack(title, artist, null, "") },
+            onDismiss = { showTimeMachine = false },
+        )
+    }
+
+    if (showConnectionHub) {
+        ConnectionHubDialog(
+            onDismiss = { showConnectionHub = false },
+        )
+    }
+
+    artistJourneyTarget?.let { targetArtist ->
+        ArtistJourneyDialog(
+            artistName = targetArtist,
+            onPlayTrack = { title, artist -> onPlayTrack(title, artist, null, "") },
+            onDismiss = { artistJourneyTarget = null },
+        )
+    }
+
+    if (showOverviewWrapStory) {
+        WrapStoryDialog(
+            initialPeriodType = WrapPeriodType.SUNDAY,
+            onDismiss = { showOverviewWrapStory = false },
+        )
     }
 }
 

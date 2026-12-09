@@ -52,6 +52,7 @@ class TuneMindApplication : Application(), ImageLoaderFactory {
         Thread {
             runCatching {
                 com.tunemind.app.service.TuneMindListenerService.ensureObserverRunning(applicationContext)
+                com.tunemind.app.domain.wrap.WrapInstallReferrerTracker.checkOnceAsync(applicationContext)
             }
             runCatching { Thread.sleep(1_500L) }
             runCatching {

@@ -233,9 +233,13 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                     prev.activeDwellMs += minOf(gap, (prev.durationMs.takeIf { it > 0L } ?: 210_000L))
                 }
                 val estimatedListened = maxOf(prev.activeDwellMs, prev.maxPositionMs)
+                val isQuickSkip = prev.lastStateCode == PlaybackState.STATE_PLAYING &&
+                    estimatedListened in 5_000L..19_999L &&
+                    prev.durationMs >= 60_000L &&
+                    (estimatedListened.toFloat() / prev.durationMs.toFloat()) < 0.18f
                 if (!prev.flushedAsPlay && qualifiesAsVerifiedPlay(estimatedListened, prev.durationMs)) {
                     prev.flushedAsPlay = true
-                    persistVerifiedSessionAsync(prev, isCompletion = true)
+                    persistVerifiedSessionAsync(prev, isCompletion = true, wasSkipped = isQuickSkip)
                 } else if (prev.flushedAsPlay && estimatedListened > 8_000L) {
                     updateSessionDurationDeltaAsync(prev, estimatedListened)
                 }
@@ -370,7 +374,11 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         return false
     }
 
-    private fun persistVerifiedSessionAsync(session: ActiveSessionState, isCompletion: Boolean) {
+    private fun persistVerifiedSessionAsync(
+        session: ActiveSessionState,
+        isCompletion: Boolean,
+        wasSkipped: Boolean = false
+    ) {
         val nowMs = System.currentTimeMillis()
         val dedupeLookupKey = "${session.sourcePackage}::${session.canonicalKey}"
         val anyLookupKey = TrackIdentityResolver.normalizedTitleOnly(session.title)
@@ -414,7 +422,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                             listenedMs = minOf(listenedMs, durMs),
                             trackDurationMs = durMs,
                             completionRatio = (minOf(listenedMs, durMs).toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
-                            wasSkipped = false,
+                            wasSkipped = wasSkipped,
                             syncedToCloud = false,
                             measuredPlaybackMs = session.measuredMs.takeIf { it > 0 }
                         )
@@ -437,6 +445,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                 )
 
                 persistRecordingIdentityGraph(identity, session.album, durMs, session.sourcePackage, session.startedAtMs)
+                runCatching { com.tunemind.app.widget.TuneMindWidgetUpdater.requestThrottledRefresh(appContext) }
 
                 visualRepo.enqueueVisualEnrichment(listOf(session.title to session.artist))
                 com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.enqueueIfLocalAudioMatches(

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -87,6 +88,16 @@ fun UniversalSongMemoryProfileSheet(
     val theme = LocalAdaptiveTheme.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showListeningDetails by remember(target.recordingId, target.title) { mutableStateOf(false) }
+    var showUniversalShare by remember(target.recordingId, target.title) { mutableStateOf(false) }
+    if (showUniversalShare) {
+        com.tunemind.app.ui.links.UniversalShareSongDialog(
+            title = target.title,
+            artist = target.artist,
+            album = target.album.orEmpty(),
+            knownSpotifyUri = target.spotifyUri,
+            onDismiss = { showUniversalShare = false },
+        )
+    }
     if (showListeningDetails) {
         val key = target.recordingId.orEmpty().ifBlank { TrackIdentityResolver.buildNormalizedMatchKey(target.title, target.artist) }
         com.tunemind.app.ui.screens.ListeningStudio(
@@ -287,6 +298,24 @@ fun UniversalSongMemoryProfileSheet(
                             contentDescription = if (isSavedInLib) "Saved in Library" else "Save to TuneMind Library",
                             tint = if (isSavedInLib) Color(0xFFFB7185) else Color.White.copy(alpha = 0.72f),
                             modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                if (com.tunemind.app.domain.retention.RetentionFeatureFlags.isEnabled(
+                        context,
+                        com.tunemind.app.domain.retention.RetentionFeatureFlags.KEY_UNIVERSAL_LINKS
+                    )
+                ) {
+                    IconButton(
+                        onClick = { showUniversalShare = true },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share Universal Song Link",
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }

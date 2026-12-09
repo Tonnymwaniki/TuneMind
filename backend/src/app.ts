@@ -17,6 +17,9 @@ import trackCardsRouter from './api/v1/trackCards';
 import songsRouter, { userSongsRouter } from './api/v1/songs';
 import billingRouter from './api/v1/billing';
 import legalRouter from './api/v1/legalRoutes';
+import { createPublicWrapsRouter } from './api/v1/publicWraps';
+import { createConnectionRouter } from './api/v1/connection';
+import { createUniversalLinksRouter } from './api/v1/universalLinks';
 import waitlistRouter, { renderWaitlistClientScript, renderWaitlistLandingHtml } from './api/v1/waitlist';
 import { SupabaseIntelligenceStore } from './domain/storage/SupabaseIntelligenceStore';
 import { DEFAULT_VAULT_MODEL_CONFIG, DopamineVaultEngine, VaultListeningEvidence } from './domain/vault/DopamineVaultEngine';
@@ -79,8 +82,11 @@ export function createApp(): express.Express {
 
   app.use('/api/v1', optionalAuth, apiGlobalLimiter);
 
-  // ─── Public Legal & Mobile App Version Routes ──────────────────────────────
+  // ─── Public Legal, Viral Wrap Landing Pages & Mobile App Version Routes ────
   app.use('/', legalRouter);
+  app.use('/', createPublicWrapsRouter());
+  app.use('/', createConnectionRouter());
+  app.use('/', createUniversalLinksRouter());
 
   // ─── API v1 Routes ─────────────────────────────────────────────────────────
   app.use('/api/v1/waitlist', waitlistLimiter, waitlistRouter);

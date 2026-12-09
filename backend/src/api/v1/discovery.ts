@@ -148,6 +148,16 @@ router.post('/feedback', requireAuthInProduction, async (req: Request, res: Resp
       body.userId || body.user_id,
       body.userEmail || body.user_email
     );
+    const rawOutcome = String(body.outcome || 'PLAYED').toUpperCase();
+    const mappedOutcome: DiscoveryFeedbackEvent['outcome'] = (
+      rawOutcome === 'LIKE' || rawOutcome === 'MORE_LIKE_THIS' || rawOutcome === 'SAVE_FOR_LATER'
+        ? 'SAVED'
+        : rawOutcome === 'NOT_INTERESTED' || rawOutcome === 'LESS_LIKE_THIS'
+          ? 'DISMISSED'
+          : rawOutcome === 'ALREADY_KNOW'
+            ? 'COMPLETED'
+            : rawOutcome
+    ) as DiscoveryFeedbackEvent['outcome'];
     const event: DiscoveryFeedbackEvent = {
       userId: (req.authUser ? identity.userId : (body.userId || body.user_id)) || identity.userId,
       trackId: body.trackId || body.track_id,
@@ -156,7 +166,7 @@ router.post('/feedback', requireAuthInProduction, async (req: Request, res: Resp
       artist: String(body.artist || ''),
       genre: body.genre,
       subTier: body.subTier,
-      outcome: (body.outcome || 'PLAYED') as DiscoveryFeedbackEvent['outcome'],
+      outcome: mappedOutcome,
       listenedMs: Number(body.listenedMs || 0),
       durationMs: Number(body.durationMs || 0),
       volumeRatio: typeof body.volumeRatio === 'number' ? body.volumeRatio : undefined,

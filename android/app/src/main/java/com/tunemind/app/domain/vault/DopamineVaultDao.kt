@@ -34,6 +34,18 @@ interface DopamineVaultDao {
     fun observeTransitionsForUser(userId: String, limit: Int = 200): Flow<List<VaultStateTransitionEntity>>
 
     @Query(
+        "SELECT * FROM vault_state_transitions WHERE user_id = :userId " +
+            "AND transitioned_at_ms >= :startMs AND transitioned_at_ms <= :endMs " +
+            "ORDER BY transitioned_at_ms DESC LIMIT :limit"
+    )
+    suspend fun getTransitionsInWindow(
+        userId: String,
+        startMs: Long,
+        endMs: Long,
+        limit: Int = 500
+    ): List<VaultStateTransitionEntity>
+
+    @Query(
         "SELECT * FROM vault_state_transitions WHERE user_id = :userId AND recording_id = :recordingId " +
             "ORDER BY transitioned_at_ms DESC LIMIT :limit"
     )

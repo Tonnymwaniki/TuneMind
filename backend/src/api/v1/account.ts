@@ -81,7 +81,9 @@ router.delete('/', requireAuth, async (req: Request, res: Response) => {
         'track_play_events',
         'user_playlists',
         'track_cards',
-        'billing_entitlements'
+        'billing_entitlements',
+        'user_followed_artists',
+        'circle_members'
       ];
 
       for (const table of userIdTables) {
@@ -99,6 +101,16 @@ router.delete('/', requireAuth, async (req: Request, res: Response) => {
         } catch (err: any) {
           tableErrors.push({ table, error: err?.message || 'Unknown error' });
         }
+      }
+
+      // Clean up Retention & Connection V1 social tables (compatibility & owned circles)
+      try {
+        await dbClient.from('compatibility_invites').delete().in('inviter_user_id', identifiers);
+        await dbClient.from('compatibility_comparisons').delete().or(`user_a_id.eq.${user.id},user_b_id.eq.${user.id}`);
+        await dbClient.from('music_circles').delete().in('owner_user_id', identifiers);
+        wipedTables.push('compatibility_invites', 'compatibility_comparisons', 'music_circles');
+      } catch {
+        // Optional tables may not be migrated yet
       }
 
       // Delete UUID-keyed Spotify encrypted connection row

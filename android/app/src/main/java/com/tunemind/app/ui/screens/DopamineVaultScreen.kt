@@ -158,6 +158,18 @@ fun DopamineVaultScreen(
     onOpenGuide: () -> Unit = {}
 ) {
     val theme = LocalAdaptiveTheme.current
+    val vaultContext = androidx.compose.ui.platform.LocalContext.current
+    val activeDiscoveryMode by com.tunemind.app.domain.retention.DiscoveryPreferenceStore.modeFlow.collectAsState()
+    var discoveryFeedbackHistory by remember { mutableStateOf<List<com.tunemind.app.domain.retention.DiscoveryFeedbackEntity>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        com.tunemind.app.domain.retention.DiscoveryPreferenceStore.getMode(vaultContext)
+        val uid = runCatching { com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(vaultContext).sessionFlow.value.userId }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: "local_device_user"
+        discoveryFeedbackHistory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.tunemind.app.data.local.TuneMindDatabase.getInstance(vaultContext).retentionDao().listDiscoveryFeedback(uid) }
+                .getOrDefault(emptyList())
+        }
+    }
     val repetitionSensitivity by com.tunemind.app.domain.voice.AgentSettingsStore.repetitionSensitivity.collectAsState()
     var selectedTab by remember { mutableStateOf(requestedSubTab?.takeIf { it in 0..2 } ?: 0) } // 0 = Fresh, 1 = Resting, 2 = For You
     var freshFilter by remember { mutableStateOf(0) } // 0 = All, 1 = Rediscover, 2 = Untouched, 3 = Active
@@ -909,9 +921,14 @@ fun DopamineVaultScreen(
 
                     if (currentTab == 2) {
                         val todayKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
-                        val activeRecs = forYouPicks.filter {
+                        val rawActiveRecs = forYouPicks.filter {
                             !it.isDismissed && it.dropDateKey == todayKey
                         }
+                        val activeRecs = com.tunemind.app.domain.retention.DiscoveryPreferenceStore.rerankRecommendations(
+                            items = rawActiveRecs,
+                            mode = activeDiscoveryMode,
+                            feedbackHistory = discoveryFeedbackHistory
+                        )
                         val allWildcardsInCycle = forYouPicks.filter {
                             (it.isWildcard || it.subTier.equals("GLOBAL_WILDCARD", ignoreCase = true)) &&
                                 it.dropDateKey == todayKey
