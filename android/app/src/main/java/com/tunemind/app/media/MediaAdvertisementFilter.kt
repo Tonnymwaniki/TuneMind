@@ -20,15 +20,40 @@ object MediaAdvertisementFilter {
     }
 }
 
-/** Missing metadata preserves a previously known ad state until an explicit non-ad marker. */
+/**
+ * Tracks explicit advertisement markers without getting permanently stuck after an ad ends.
+ *
+ * Many players (including Spotify) set `METADATA_KEY_ADVERTISEMENT = 1` on ads, then omit the key
+ * completely (`null`) when the next normal song starts. Only preserve an active ad state across
+ * null/empty metadata frames or identical ad-title frames; reset immediately when a real track
+ * with a new title or artist arrives.
+ */
 class AdvertisementFilterState {
     private var explicitlyMarkedAdvertisement = false
+    private var lastAdTitle: String? = null
 
     fun shouldSuppress(metadata: MediaMetadata?): Boolean {
+        if (metadata == null) return explicitlyMarkedAdvertisement
+        val title = runCatching { metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim() }.getOrNull()
+        val artist = runCatching { metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim() }.getOrNull()
         when (MediaAdvertisementFilter.advertisementMarker(metadata)) {
-            true -> explicitlyMarkedAdvertisement = true
-            false -> explicitlyMarkedAdvertisement = false
-            null -> Unit
+            true -> {
+                explicitlyMarkedAdvertisement = true
+                lastAdTitle = title?.takeIf { it.isNotBlank() }
+            }
+            false -> {
+                explicitlyMarkedAdvertisement = false
+                lastAdTitle = null
+            }
+            null -> {
+                if (explicitlyMarkedAdvertisement && !title.isNullOrBlank()) {
+                    val isDifferentTrack = lastAdTitle == null || !title.equals(lastAdTitle, ignoreCase = true)
+                    if (isDifferentTrack || !artist.isNullOrBlank()) {
+                        explicitlyMarkedAdvertisement = false
+                        lastAdTitle = null
+                    }
+                }
+            }
         }
         return explicitlyMarkedAdvertisement
     }

@@ -1,10 +1,21 @@
 import { Router, Request, Response } from 'express';
-import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { enforceAiQuota } from './reasoning';
 import { getOpenAIApiKey } from '../../domain/reasoning/OpenAIAdapter';
 import { SupabaseIntelligenceStore } from '../../domain/storage/SupabaseIntelligenceStore';
 import { TrackCardStore } from '../../domain/storage/TrackCardStore';
 
 const router = Router();
+
+// Used by the verified Supabase realtime function before a provider token is minted.
+router.post('/admission', requireAuth, async (req: Request, res: Response) => {
+  try {
+    if (!(await enforceAiQuota(req, res))) return;
+    res.json({ allowed: true });
+  } catch {
+    res.status(503).json({ error: 'Voice admission is unavailable.' });
+  }
+});
 
 const OPENAI_CLIENT_SECRETS_URL = 'https://api.openai.com/v1/realtime/client_secrets';
 const OPENAI_SESSIONS_URL = 'https://api.openai.com/v1/realtime/sessions';
@@ -37,6 +48,7 @@ router.post('/session', requireAuthInProduction, async (req: Request, res: Respo
     if (!apiKey && !geminiApiKey) {
       return res.status(503).json({ error: 'Neither GEMINI_API_KEY nor OPENAI_API_KEY is configured on backend' });
     }
+    if (req.authUser && !(await enforceAiQuota(req, res))) return;
 
     const body = req.body || {};
     const identity = resolveEffectiveUserIdentity(req, body.user_id, body.user_email);

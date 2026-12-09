@@ -103,7 +103,9 @@ data class CrossAppTrackEntity(
         Index(value = ["played_at_ms"], orders = [Index.Order.DESC]),
         Index(value = ["source_package"]),
         Index(value = ["canonical_track_key"]),
-        Index(value = ["recording_id"])
+        Index(value = ["recording_id"]),
+        Index(value = ["played_at_ms", "play_log_id"], orders = [Index.Order.DESC, Index.Order.DESC]),
+        Index(value = ["import_batch_id"])
     ]
 )
 data class CrossAppPlayLogEntity(
@@ -151,7 +153,13 @@ data class CrossAppPlayLogEntity(
     val wasSkipped: Boolean = false,
 
     @ColumnInfo(name = "synced_to_cloud")
-    val syncedToCloud: Boolean = false
+    val syncedToCloud: Boolean = false,
+
+    @ColumnInfo(name = "import_batch_id")
+    val importBatchId: String? = null,
+
+    @ColumnInfo(name = "measured_playback_ms")
+    val measuredPlaybackMs: Long? = null
 )
 
 /**

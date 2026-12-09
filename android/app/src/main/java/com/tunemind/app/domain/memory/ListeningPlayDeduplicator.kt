@@ -5,6 +5,9 @@ import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.domain.model.PlaybackObservation
 import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.vault.DopamineVaultEngine
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Calendar
 import java.util.Locale
 
@@ -67,7 +70,7 @@ enum class StatsTimeWindow(val label: String) {
     TODAY("Today"),
     SEVEN_DAYS("7 Days"),
     THIRTY_DAYS("30 Days"),
-    ALL_TIME("All Time")
+    ALL_TIME("History")
 }
 
 data class DailyListeningBucket(
@@ -834,15 +837,12 @@ object ListeningPlayDeduplicator {
         }
 
         // 4. Compute Cross-App Stats & Habit Analytics
-        val calStartOfToday = Calendar.getInstance().apply {
-            timeInMillis = nowMs
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val sevenDaysStart = calStartOfToday - 6L * 86_400_000L
-        val thirtyDaysStart = calStartOfToday - 29L * 86_400_000L
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        fun dayStart(offset: Long) = today.plusDays(offset).atStartOfDay(zone).toInstant().toEpochMilli()
+        val calStartOfToday = dayStart(0)
+        val sevenDaysStart = dayStart(-6)
+        val thirtyDaysStart = dayStart(-29)
 
         val todayMs = finalTimeline.filter { it.playedAtMs >= calStartOfToday }.sumOf { it.listenedMs }
         val sevenDayMs = finalTimeline.filter { it.playedAtMs >= sevenDaysStart }.sumOf { it.listenedMs }
@@ -876,9 +876,9 @@ object ListeningPlayDeduplicator {
         val dayCal = Calendar.getInstance()
         val dayFmt = java.text.SimpleDateFormat("EEE", Locale.getDefault())
         for (offset in 6 downTo 0) {
-            dayCal.timeInMillis = calStartOfToday - offset * 86_400_000L
-            val dStart = dayCal.timeInMillis
-            val dEnd = dStart + 86_400_000L
+            val dStart = dayStart(-offset.toLong())
+            val dEnd = dayStart(1L - offset)
+            dayCal.timeInMillis = dStart
             val dayEvents = finalTimeline.filter { it.playedAtMs in dStart until dEnd }
             dailyBuckets += DailyListeningBucket(
                 label = if (offset == 0) "Today" else dayFmt.format(dayCal.time),
@@ -919,7 +919,7 @@ object ListeningPlayDeduplicator {
 
         val totalPlays = finalTimeline.size
         val totalAttempts = (totalPlays + skippedCount).coerceAtLeast(1)
-        val completionPct = if (totalPlays == 0) 0 else ((totalPlays.toFloat() / totalAttempts.toFloat()) * 100f).toInt().coerceIn(40, 100)
+        val completionPct = if (totalPlays == 0) 0 else ((totalPlays.toFloat() / totalAttempts.toFloat()) * 100f).toInt()
         val freshPlays = unifiedTracks.count { it.verifiedPlayCount <= 2 }
         val discoveryPct = if (unifiedTracks.isEmpty()) 0 else ((freshPlays.toFloat() / unifiedTracks.size) * 100f).toInt().coerceIn(10, 100)
 
@@ -964,43 +964,37 @@ object ListeningPlayDeduplicator {
         nowMs: Long = System.currentTimeMillis(),
         repetitionSensitivity: Float = 0.75f,
         restoredAtByKey: Map<String, Long> = emptyMap(),
-        activeVaultFreshnessByKey: Map<String, Int> = emptyMap()
+        activeVaultFreshnessByKey: Map<String, Int> = emptyMap(),
+        zone: ZoneId = ZoneId.systemDefault()
     ): WindowedListeningStats {
-        val calStartOfToday = Calendar.getInstance().apply {
-            timeInMillis = nowMs
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        val now = Instant.ofEpochMilli(nowMs).atZone(zone)
+        val today = now.toLocalDate()
+        fun dayStart(offset: Long) = today.plusDays(offset).atStartOfDay(zone).toInstant().toEpochMilli()
+        val calStartOfToday = dayStart(0)
+        val tomorrow = dayStart(1)
+        fun localHour(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).hour
 
         val cutoffMs = when (window) {
             StatsTimeWindow.TODAY -> calStartOfToday
-            StatsTimeWindow.SEVEN_DAYS -> calStartOfToday - 6L * 86_400_000L
-            StatsTimeWindow.THIRTY_DAYS -> calStartOfToday - 29L * 86_400_000L
-            StatsTimeWindow.ALL_TIME -> 0L
+            StatsTimeWindow.SEVEN_DAYS -> dayStart(-6)
+            StatsTimeWindow.THIRTY_DAYS -> dayStart(-29)
+            StatsTimeWindow.ALL_TIME -> Long.MIN_VALUE
         }
 
-        val filteredEvents = if (window == StatsTimeWindow.ALL_TIME) {
-            cleanPlayHistory
-        } else {
-            cleanPlayHistory.filter { it.playedAtMs >= cutoffMs }
-        }
+        val availableEvents = cleanPlayHistory.filter { it.playedAtMs <= nowMs }
+        val filteredEvents = availableEvents.filter { it.playedAtMs >= cutoffMs }
 
         val totalListenMs = filteredEvents.sumOf { it.listenedMs }
         val totalPlays = filteredEvents.size
         val windowSkips = if (window == StatsTimeWindow.ALL_TIME) {
             overallStats.skippedCount
         } else {
-            overallStats.skippedTimestampsMs.count { it >= cutoffMs }
+            overallStats.skippedTimestampsMs.count { it in cutoffMs..nowMs }
         }
 
         val hourlyCounts = IntArray(24)
-        val hrCal = Calendar.getInstance()
         for (ev in filteredEvents) {
-            hrCal.timeInMillis = ev.playedAtMs
-            val hr = hrCal.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23)
-            hourlyCounts[hr]++
+            hourlyCounts[localHour(ev.playedAtMs)]++
         }
         val hasHourlyActivity = hourlyCounts.any { it > 0 }
         val peakHour = if (hasHourlyActivity) {
@@ -1141,7 +1135,7 @@ object ListeningPlayDeduplicator {
             0
         } else {
             ((totalPlays.toFloat() / (totalPlays + windowSkips).coerceAtLeast(1).toFloat()) * 100f)
-                .toInt().coerceIn(25, 100)
+                .toInt()
         }
         val freshTracks = windowTracks.count { it.verifiedPlayCount <= 2 }
         val discoveryPct = if (windowTracks.isEmpty()) {
@@ -1155,11 +1149,9 @@ object ListeningPlayDeduplicator {
             StatsTimeWindow.TODAY -> {
                 chartTitle = "Today by Time"
                 val labels = listOf("12a", "4a", "8a", "12p", "4p", "8p")
-                val currentBlock = (Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY) / 4).coerceIn(0, 5)
+                val currentBlock = now.hour / 4
                 (0..5).map { idx ->
-                    val bStart = calStartOfToday + idx * 4L * 3_600_000L
-                    val bEnd = bStart + 4L * 3_600_000L
-                    val bEvents = filteredEvents.filter { it.playedAtMs in bStart until bEnd }
+                    val bEvents = filteredEvents.filter { localHour(it.playedAtMs) / 4 == idx }
                     ActivityChartBucket(
                         label = labels[idx],
                         listeningMs = bEvents.sumOf { it.listenedMs },
@@ -1172,11 +1164,13 @@ object ListeningPlayDeduplicator {
             StatsTimeWindow.SEVEN_DAYS -> {
                 chartTitle = "Last 7 Days"
                 val dayCal = Calendar.getInstance()
-                val dayFmt = java.text.SimpleDateFormat("EEE", Locale.getDefault())
+                val dayFmt = java.text.SimpleDateFormat("EEE", Locale.getDefault()).apply {
+                    timeZone = java.util.TimeZone.getTimeZone(zone.id)
+                }
                 (6 downTo 0).map { offset ->
-                    dayCal.timeInMillis = calStartOfToday - offset * 86_400_000L
-                    val dStart = dayCal.timeInMillis
-                    val dEnd = dStart + 86_400_000L
+                    val dStart = dayStart(-offset.toLong())
+                    val dEnd = dayStart(1L - offset)
+                    dayCal.timeInMillis = dStart
                     val dayEvents = filteredEvents.filter { it.playedAtMs in dStart until dEnd }
                     ActivityChartBucket(
                         label = if (offset == 0) "Today" else dayFmt.format(dayCal.time),
@@ -1189,16 +1183,13 @@ object ListeningPlayDeduplicator {
 
             StatsTimeWindow.THIRTY_DAYS -> {
                 chartTitle = "Last 30 Days"
-                val dateFmt = java.text.SimpleDateFormat("d MMM", Locale.US)
-                val start30 = calStartOfToday - 29L * 86_400_000L
+                val dateFmt = java.text.SimpleDateFormat("d MMM", Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone(zone.id)
+                }
                 val bucketCal = Calendar.getInstance()
                 (0..5).map { idx ->
-                    val bStart = start30 + idx * 5L * 86_400_000L
-                    val bEnd = if (idx == 5) {
-                        maxOf(calStartOfToday + 86_400_000L, nowMs + 60_000L)
-                    } else {
-                        start30 + (idx + 1) * 5L * 86_400_000L
-                    }
+                    val bStart = dayStart(-29L + idx * 5L)
+                    val bEnd = dayStart(-29L + (idx + 1) * 5L)
                     bucketCal.timeInMillis = bStart
                     val bEvents = filteredEvents.filter { it.playedAtMs >= bStart && it.playedAtMs < bEnd }
                     ActivityChartBucket(
@@ -1211,17 +1202,16 @@ object ListeningPlayDeduplicator {
             }
 
             StatsTimeWindow.ALL_TIME -> {
-                chartTitle = "All-Time Activity"
-                val endRange = maxOf(calStartOfToday + 86_400_000L, nowMs + 60_000L)
+                chartTitle = "Available History"
+                val endRange = tomorrow
                 val earliestEventMs = filteredEvents.minOfOrNull { it.playedAtMs } ?: calStartOfToday
-                val spanDays = ((endRange - earliestEventMs) / 86_400_000L).coerceAtLeast(1L)
+                val earliestDate = Instant.ofEpochMilli(earliestEventMs).atZone(zone).toLocalDate()
+                val spanDays = ChronoUnit.DAYS.between(earliestDate, today) + 1
                 if (spanDays <= 1L) {
                     val labels = listOf("12a", "4a", "8a", "12p", "4p", "8p")
-                    val currentBlock = (Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY) / 4).coerceIn(0, 5)
+                    val currentBlock = now.hour / 4
                     (0..5).map { idx ->
-                        val bStart = calStartOfToday + idx * 4L * 3_600_000L
-                        val bEnd = bStart + 4L * 3_600_000L
-                        val bEvents = filteredEvents.filter { it.playedAtMs in bStart until bEnd }
+                        val bEvents = filteredEvents.filter { localHour(it.playedAtMs) / 4 == idx }
                         ActivityChartBucket(
                             label = labels[idx],
                             listeningMs = bEvents.sumOf { it.listenedMs },
@@ -1230,16 +1220,12 @@ object ListeningPlayDeduplicator {
                         )
                     }
                 } else {
-                    val earliestDayStart = Calendar.getInstance().apply {
-                        timeInMillis = earliestEventMs
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
+                    val earliestDayStart = earliestDate.atStartOfDay(zone).toInstant().toEpochMilli()
                     val totalSpanMs = (endRange - earliestDayStart).coerceAtLeast(6L * 3_600_000L)
                     val stepMs = totalSpanMs / 6L
-                    val fmt = java.text.SimpleDateFormat(if (spanDays > 180L) "MMM yy" else "d MMM", Locale.US)
+                    val fmt = java.text.SimpleDateFormat(if (spanDays > 180L) "MMM yy" else "d MMM", Locale.US).apply {
+                        timeZone = java.util.TimeZone.getTimeZone(zone.id)
+                    }
                     val bucketCal = Calendar.getInstance()
                     (0..5).map { idx ->
                         val bStart = earliestDayStart + idx * stepMs
@@ -1257,31 +1243,29 @@ object ListeningPlayDeduplicator {
             }
         }
 
-        val allEarliestMs = cleanPlayHistory.minOfOrNull { it.playedAtMs }
-        val allLatestMs = cleanPlayHistory.maxOfOrNull { it.playedAtMs }
+        val allEarliestMs = availableEvents.minOfOrNull { it.playedAtMs }
+        val allLatestMs = availableEvents.maxOfOrNull { it.playedAtMs }
         val trackedSpanDays = if (allEarliestMs != null) {
-            val earliestDayStart = Calendar.getInstance().apply {
-                timeInMillis = allEarliestMs
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            (((calStartOfToday - earliestDayStart) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
+            val firstDate = Instant.ofEpochMilli(allEarliestMs).atZone(zone).toLocalDate()
+            ChronoUnit.DAYS.between(firstDate, today).toInt() + 1
         } else 0
-        val cutoff30Days = calStartOfToday - 29L * 86_400_000L
+        val cutoff30Days = dayStart(-29)
         val allTimeMatchesThirtyDays = allEarliestMs != null && allEarliestMs >= cutoff30Days
 
-        val shortDateFmt = java.text.SimpleDateFormat("d MMM", Locale.getDefault())
-        val monthYearFmt = java.text.SimpleDateFormat("d MMM yyyy", Locale.getDefault())
+        val shortDateFmt = java.text.SimpleDateFormat("d MMM", Locale.getDefault()).apply {
+            timeZone = java.util.TimeZone.getTimeZone(zone.id)
+        }
+        val monthYearFmt = java.text.SimpleDateFormat("d MMM yyyy", Locale.getDefault()).apply {
+            timeZone = java.util.TimeZone.getTimeZone(zone.id)
+        }
         val windowRangeLabel = when (window) {
             StatsTimeWindow.TODAY -> "Today · ${shortDateFmt.format(java.util.Date(nowMs))}"
-            StatsTimeWindow.SEVEN_DAYS -> "${shortDateFmt.format(java.util.Date(calStartOfToday - 6L * 86_400_000L))} – Today"
+            StatsTimeWindow.SEVEN_DAYS -> "${shortDateFmt.format(java.util.Date(dayStart(-6)))} – Today"
             StatsTimeWindow.THIRTY_DAYS -> "${shortDateFmt.format(java.util.Date(cutoff30Days))} – Today"
             StatsTimeWindow.ALL_TIME -> if (allEarliestMs != null) {
-                "Tracked since ${monthYearFmt.format(java.util.Date(allEarliestMs))} (${trackedSpanDays}d)"
+                "Available since ${monthYearFmt.format(java.util.Date(allEarliestMs))}"
             } else {
-                "All recorded history"
+                "No available history"
             }
         }
 

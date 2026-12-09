@@ -48,6 +48,7 @@ import com.tunemind.app.domain.study.StudyEntity
         com.tunemind.app.domain.recommendation.AiRecommendationEntity::class,
         CrossAppTrackEntity::class,
         CrossAppPlayLogEntity::class,
+        ListeningCorrection::class,
         TrackVisualCacheEntity::class,
         ArtistProfileCacheEntity::class,
         RecordingIdentityEntity::class,
@@ -58,12 +59,14 @@ import com.tunemind.app.domain.study.StudyEntity
         com.tunemind.app.domain.vault.VaultStateTransitionEntity::class,
         com.tunemind.app.domain.vault.VaultModelConfigEntity::class
     ],
-    version = 20,
+    views = [ListeningHistoryRow::class],
+    version = 22,
     exportSchema = false,
 )
 abstract class TuneMindDatabase : RoomDatabase() {
 
     abstract fun eventQueueDao(): EventQueueDao
+    abstract fun listeningHistoryDao(): ListeningHistoryDao
     abstract fun studyDao(): StudyDao
     abstract fun experimentDao(): ExperimentDao
     abstract fun audioDeviceDao(): AudioDeviceDao
@@ -96,12 +99,11 @@ abstract class TuneMindDatabase : RoomDatabase() {
                     runCatching { syncedExisting.close() }
                     INSTANCE = null
                 }
-                val built = try {
-                    Room.databaseBuilder(
-                        appCtx,
-                        TuneMindDatabase::class.java,
-                        targetDbName,
-                    ).addMigrations(
+                val built = Room.databaseBuilder(
+                    appCtx,
+                    TuneMindDatabase::class.java,
+                    targetDbName,
+                ).addMigrations(
                         MIGRATION_1_2,
                         MIGRATION_2_3,
                         MIGRATION_3_4,
@@ -122,40 +124,27 @@ abstract class TuneMindDatabase : RoomDatabase() {
                         MIGRATION_15_17,
                         MIGRATION_17_18,
                         MIGRATION_18_19,
-                        MIGRATION_19_20
+                        MIGRATION_19_20,
+                        MIGRATION_20_21,
+                        MIGRATION_21_22,
                     )
                         .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                        .fallbackToDestructiveMigration()
                         .build()
-                } catch (e: Throwable) {
-                    android.util.Log.e("TuneMindDB", "Database initialization fallback triggered: ${e.message}")
-                    Room.databaseBuilder(
-                        appCtx,
-                        TuneMindDatabase::class.java,
-                        targetDbName,
-                    )
-                        .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                        .fallbackToDestructiveMigration()
-                        .build()
-                }
                 currentDatabaseName = targetDbName
                 INSTANCE = built
                 built
             }
         }
 
-        fun resetDatabase(context: Context) {
+        fun closeDatabase() {
             try {
-                val appCtx = context.applicationContext
-                val dbName = com.tunemind.app.data.auth.TuneMindAccountStorage.resolveDatabaseName(appCtx)
                 synchronized(this) {
                     INSTANCE?.close()
                     INSTANCE = null
                     currentDatabaseName = null
-                    appCtx.deleteDatabase(dbName)
                 }
             } catch (e: Exception) {
-                android.util.Log.e("TuneMindDB", "Error resetting database", e)
+                android.util.Log.e("TuneMindDB", "Error closing database", e)
             }
         }
 
@@ -862,6 +851,28 @@ abstract class TuneMindDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_recording_platform_identities_recording_id` ON `recording_platform_identities` (`recording_id`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_recording_platform_identities_platform_external_track_id` ON `recording_platform_identities` (`platform`, `external_track_id`)")
+            }
+        }
+
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE event_queue ADD COLUMN sync_rejected INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cross_app_play_log ADD COLUMN import_batch_id TEXT")
+                db.execSQL("ALTER TABLE cross_app_play_log ADD COLUMN measured_playback_ms INTEGER")
+                db.execSQL("CREATE INDEX index_cross_app_play_log_played_at_ms_play_log_id ON cross_app_play_log (played_at_ms DESC, play_log_id DESC)")
+                db.execSQL("CREATE INDEX index_cross_app_play_log_import_batch_id ON cross_app_play_log (import_batch_id)")
+                db.execSQL("""
+                    CREATE TABLE listening_corrections (
+                        play_log_id TEXT NOT NULL PRIMARY KEY,
+                        title TEXT, artist TEXT, album TEXT, hidden INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE VIEW `listening_history` AS ${LISTENING_HISTORY_QUERY.trim()}")
             }
         }
     }

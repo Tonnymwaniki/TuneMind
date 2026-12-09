@@ -48,8 +48,11 @@ class TuneMindApplication : Application(), ImageLoaderFactory {
             }
         }
 
-        // Bind user ID + pre-warm Render instance + schedule Sunday/Monthly drop reminders off the main thread
+        // Bind user ID + ensure media observer is alive + pre-warm Render instance off the main thread
         Thread {
+            runCatching {
+                com.tunemind.app.service.TuneMindListenerService.ensureObserverRunning(applicationContext)
+            }
             runCatching { Thread.sleep(1_500L) }
             runCatching {
                 com.tunemind.app.sync.WeeklyShareDropWorker.ensureChannel(applicationContext)

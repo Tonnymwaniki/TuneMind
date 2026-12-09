@@ -1,177 +1,147 @@
 package com.tunemind.app.sync
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.tunemind.app.data.local.EventBufferRepository
+import com.tunemind.app.BuildConfig
+import com.tunemind.app.data.auth.TuneMindAccountStorage
+import com.tunemind.app.data.auth.TuneMindAuthSessionManager
+import com.tunemind.app.data.local.PlaybackObservationCodec
 import com.tunemind.app.data.local.TuneMindDatabase
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
+import com.tunemind.app.domain.network.BackendEndpointManager
+import com.tunemind.app.domain.voice.AgentSettingsStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
-/**
- * CoroutineWorker that delivers unsynced observations to the backend.
- *
- * Protocol:
- * 1. Read up to 100 unsynced rows from Room (by local sequence order).
- * 2. Map each local PlaybackObservation to the backend ListeningEvent schema.
- * 3. POST the batch to /api/v1/events.
- * 4. Parse the JSON response for "accepted" eventIds.
- * 5. Mark only explicitly acknowledged eventIds as synced.
- *
- * Events are NEVER marked synced on network error, timeout, server error,
- * malformed response, or persistence failure. Rejected eventIds remain unsynced.
- */
+/** Delivers pending rows for the current account and keeps permanent rejections local. */
 class EventSyncWorker(
     appContext: Context,
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result {
-        Log.i(TAG, "doWork() entered")
-        val dao: com.tunemind.app.data.local.EventQueueDao
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val auth = TuneMindAuthSessionManager.getInstance(applicationContext)
+        val session = auth.sessionFlow.value
+        if (!session.isSupabaseAuthenticated || session.userId.isBlank()) return@withContext Result.success()
+
+        val partition = TuneMindAccountStorage.computePartitionKey(session.userId, session.email)
+        val databaseName = "tunemind_${partition}.db"
+        fun canSync(): Boolean = auth.sessionFlow.value.userId == session.userId &&
+            auth.sessionFlow.value.isSupabaseAuthenticated &&
+            auth.activePartitionKeyFlow.value == partition &&
+            TuneMindAccountStorage.resolveActivePartitionKey(applicationContext) == partition &&
+            !AgentSettingsStore.isPrivateSessionEnabled(applicationContext)
+        if (!canSync()) return@withContext Result.success()
+
         try {
-            dao = TuneMindDatabase.getInstance(applicationContext).eventQueueDao()
-            Log.i(TAG, "Room DAO obtained")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to get Room DAO", e)
-            return Result.retry()
-        }
+            val database = TuneMindDatabase.getInstance(applicationContext)
+            if (database.openHelper.databaseName != databaseName || !canSync()) return@withContext Result.success()
+            val dao = database.eventQueueDao()
+            repeat(MAX_BATCHES_PER_RUN) {
+                if (!canSync()) return@withContext Result.success()
+                val pending = dao.getUnsynced(limit = BATCH_SIZE)
+                if (pending.isEmpty()) return@withContext Result.success()
 
-        val unsynced: List<com.tunemind.app.data.local.EventQueueEntity>
-        try {
-            unsynced = dao.getUnsynced(limit = BATCH_SIZE)
-            Log.i(TAG, "Unsynced query returned ${unsynced.size} rows")
-        } catch (e: Exception) {
-            Log.e(TAG, "Unsynced query failed", e)
-            return Result.retry()
-        }
+                val undecodable = mutableListOf<String>()
+                val observations = pending.mapNotNull { row ->
+                    val observation = runCatching {
+                        PlaybackObservationCodec.decode(row.payloadJson, legacySavedAtMs = row.savedAtMs)
+                    }.getOrNull()
+                    if (observation?.eventId == row.eventId) observation
+                    else {
+                        undecodable.add(row.eventId)
+                        null
+                    }
+                }
+                if (undecodable.isNotEmpty()) dao.markRejected(undecodable)
+                if (observations.isEmpty()) return@repeat
 
-        if (unsynced.isEmpty()) {
-            Log.i(TAG, "No unsynced events to deliver")
-            return Result.success()
-        }
-
-        val observations = unsynced.mapNotNull { row ->
-            runCatching {
-                com.tunemind.app.data.local.PlaybackObservationCodec.decode(
-                    row.payloadJson,
-                    legacySavedAtMs = row.savedAtMs,
+                if (!canSync()) return@withContext Result.success()
+                val token = auth.getAccessToken()
+                if (tokenSubject(token) != session.userId) return@withContext Result.retry()
+                if (!canSync()) return@withContext Result.success()
+                val body = ListeningEventMapper.toRequestBody(observations, userId = session.userId)
+                val result = parseAcknowledgements(
+                    httpPost(eventsUrl(), body, token),
+                    observations.mapTo(mutableSetOf()) { it.eventId },
                 )
-            }.getOrNull()
-        }
-        Log.i(TAG, "Decoded ${observations.size}/${unsynced.size} observations")
-        if (observations.isEmpty()) {
-            Log.w(TAG, "All ${unsynced.size} unsynced rows failed to decode")
-            return Result.success()
-        }
-
-        val requestBody = ListeningEventMapper.toRequestBody(observations)
-        val baseUrl = SyncConfig.baseUrl(applicationContext)
-        Log.i(TAG, "Backend URL resolved to: $baseUrl")
-        val url = URL("$baseUrl/api/v1/events")
-        val accessToken = runCatching {
-            com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(applicationContext).getAccessToken()
-        }.getOrDefault("")
-        if (accessToken.isBlank()) {
-            Log.d(TAG, "Deferring event sync until user auth token is available")
-            return Result.retry()
-        }
-
-        val responseJson: String
-        try {
-            Log.i(TAG, "POSTing ${observations.size} events to $url")
-            responseJson = httpPost(url, requestBody, accessToken)
-            Log.i(TAG, "HTTP response received (${responseJson.length} chars)")
+                if (!canSync()) return@withContext Result.success()
+                if (result.accepted.isNotEmpty()) dao.markSynced(result.accepted)
+                if (result.rejected.isNotEmpty()) dao.markRejected(result.rejected)
+                if (result.accepted.size + result.rejected.size < observations.size) {
+                    return@withContext Result.retry()
+                }
+            }
+            if (dao.unsyncedCount() == 0) Result.success() else Result.retry()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Network error delivering ${observations.size} events", e)
-            return Result.retry()
+            Log.w(TAG, "Event sync will retry (${e.javaClass.simpleName})")
+            Result.retry()
         }
-
-        val acceptedIds: List<String>
-        try {
-            acceptedIds = parseAcceptedIds(responseJson)
-            Log.i(TAG, "Parsed ${acceptedIds.size} accepted eventIds from response")
-        } catch (e: Exception) {
-            Log.e(TAG, "Malformed server response: ${responseJson.take(200)}", e)
-            return Result.retry()
-        }
-
-        if (acceptedIds.isNotEmpty()) {
-            dao.markSynced(acceptedIds)
-            Log.i(TAG, "Marked ${acceptedIds.size} events as synced (batch of ${observations.size})")
-        } else {
-            Log.i(TAG, "No events were accepted by the server")
-        }
-
-        return Result.success()
     }
 
-    private fun httpPost(url: URL, body: String, accessToken: String = ""): String {
+    private fun eventsUrl(): URL {
+        val production = BackendEndpointManager.PRIMARY_PRODUCTION_URL
+        val configured = BackendEndpointManager.getActiveHttpBaseUrl(applicationContext).toHttpUrlOrNull()
+        val loopback = configured?.takeIf {
+            BuildConfig.DEBUG && it.scheme == "http" && it.host in setOf("localhost", "127.0.0.1") &&
+                it.username.isEmpty() && it.password.isEmpty()
+        }
+        return URL("${loopback?.toString()?.trimEnd('/') ?: production}/api/v1/events")
+    }
+
+    private fun tokenSubject(token: String): String? = runCatching {
+        val payload = Base64.decode(token.split('.')[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        JSONObject(String(payload, Charsets.UTF_8)).getString("sub")
+    }.getOrNull()
+
+    private fun httpPost(url: URL, body: String, accessToken: String): String {
         val conn = url.openConnection() as HttpURLConnection
         try {
+            conn.instanceFollowRedirects = false
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
-            if (accessToken.isNotBlank()) {
-                conn.setRequestProperty("Authorization", "Bearer $accessToken")
-            }
+            conn.setRequestProperty("Authorization", "Bearer $accessToken")
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = READ_TIMEOUT_MS
             conn.doOutput = true
-
-            OutputStreamWriter(conn.outputStream).use { writer ->
-                writer.write(body)
-                writer.flush()
-            }
+            conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body) }
 
             val responseCode = conn.responseCode
-            if (responseCode !in 200..299) {
-                val errorBody = try {
-                    BufferedReader(InputStreamReader(conn.errorStream)).readText()
-                } catch (_: Exception) { "" }
-                throw SyncHttpException(responseCode, errorBody)
-            }
-
-            return BufferedReader(InputStreamReader(conn.inputStream)).readText()
+            if (responseCode !in 200..299) throw IOException("Event sync HTTP $responseCode")
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             conn.disconnect()
         }
     }
 
-    /** Parses the server response and returns the list of acknowledged eventIds. */
-    internal fun parseAcceptedIds(responseJson: String): List<String> {
-        val obj = org.json.JSONObject(responseJson)
-        val accepted = obj.optJSONArray("accepted") ?: return emptyList()
-        return (0 until accepted.length()).map { accepted.getString(it) }
-    }
-
     companion object {
         private const val TAG = "TuneMindSync"
         private const val BATCH_SIZE = 100
+        private const val MAX_BATCHES_PER_RUN = 5
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
 
-        private class SyncHttpException(val code: Int, body: String) :
-            Exception("HTTP $code: $body")
-
-        /**
-         * Enqueue a one-time sync attempt. Call this from the scheduler;
-         * WorkManager handles retry with exponential backoff.
-         */
         fun enqueue(context: Context) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
-
             val request = OneTimeWorkRequestBuilder<EventSyncWorker>()
                 .setConstraints(constraints)
                 .setBackoffCriteria(
@@ -181,11 +151,25 @@ class EventSyncWorker(
                 )
                 .addTag(WORK_TAG)
                 .build()
-
-            WorkManager.getInstance(context)
-                .enqueue(request)
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_TAG, ExistingWorkPolicy.KEEP, request)
         }
     }
+}
+
+internal data class EventAcknowledgements(val accepted: List<String>, val rejected: List<String>)
+
+internal fun parseAcknowledgements(responseBody: String, submitted: Set<String>): EventAcknowledgements {
+    val reply = JSONObject(responseBody)
+    val acceptedItems = reply.getJSONArray("accepted")
+    val accepted = (0 until acceptedItems.length()).map { acceptedItems.getString(it) }
+        .filter { it in submitted }.distinct()
+    val rejectedItems = reply.optJSONArray("rejected")
+    val rejected = (0 until (rejectedItems?.length() ?: 0)).mapNotNull { index ->
+        val item = rejectedItems?.optJSONObject(index) ?: return@mapNotNull null
+        val id = item.opt("eventId") as? String ?: return@mapNotNull null
+        id.takeIf { item.opt("retryable") == false && it in submitted && it !in accepted }
+    }.distinct()
+    return EventAcknowledgements(accepted, rejected)
 }
 
 /** Configuration constants for the sync worker. */

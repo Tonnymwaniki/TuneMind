@@ -59,6 +59,39 @@ describe('EventIngestionService', () => {
     expect(store.count()).toBe(1);
   });
 
+  test('uses the verified account, scopes duplicate IDs, and preserves legacy listener boundaries', async () => {
+    const event = validEvent({
+      userId: 'another-account',
+      mediaSource: '',
+      eventType: 'OBSERVATION_STOPPED',
+      receivedAt: '2000-01-01T00:00:00.000Z'
+    });
+    expect((await service.ingestBatch([event], 'account-a')).accepted).toHaveLength(1);
+    expect((await service.ingestBatch([event], 'account-b')).accepted).toHaveLength(1);
+    expect((await service.ingestBatch([event], 'account-a')).accepted).toHaveLength(1);
+    expect(store.count()).toBe(2);
+    const saved = store.listAll().find(row => row.user_id === 'account-a');
+    expect(saved?.media_source).toBe('unknown');
+    expect(JSON.parse(saved!.payload_json)).toMatchObject({ userId: 'account-a', receivedAt: saved!.received_at });
+    expect(saved!.received_at).not.toBe(event.receivedAt);
+    expect(store.deleteByUserIds(['account-a'])).toBe(1);
+    expect(store.listAll().map(row => row.user_id)).toEqual(['account-b']);
+  });
+
+  test('keeps malformed rows separate and does not acknowledge a failed write', async () => {
+    const spy = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('simulated write failure'); });
+    try {
+      const first = await service.ingestBatch([null, validEvent()]);
+      expect(first.accepted).toEqual([]);
+      expect(first.rejected.map(row => row.retryable)).toEqual([false, true]);
+      expect(store.count()).toBe(0);
+      expect((await service.ingestBatch([validEvent()])).accepted).toHaveLength(1);
+      expect(store.count()).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('accepts and persists multiple valid events', async () => {
     const events = [
       validEvent({ eventId: 'a0000000-e29b-41d4-a716-446655440001' }),

@@ -10,6 +10,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ListeningEventMapperTest {
+    @Test
+    fun onlySubmittedAcknowledgementsStopRetries() {
+        val result = parseAcknowledgements(
+            """{"accepted":["accepted","wrong-account","accepted"],"rejected":[
+                 {"eventId":"invalid","retryable":false},
+                 {"eventId":"accepted","retryable":false},
+                 {"eventId":"retry","retryable":true},
+                 {"eventId":"legacy"}]}""",
+            setOf("accepted", "invalid", "retry", "legacy")
+        )
+
+        assertEquals(listOf("accepted"), result.accepted)
+        assertEquals(listOf("invalid"), result.rejected)
+    }
+
 
     @Test
     fun `maps minimal observation to valid backend payload`() {
@@ -160,7 +175,7 @@ class ListeningEventMapperTest {
         val event = JSONObject(ListeningEventMapper.toRequestBody(listOf(obs)))
             .getJSONArray("events").getJSONObject(0)
 
-        assertEquals("", event.getString("mediaSource"))
+        assertEquals("unknown", event.getString("mediaSource"))
 
         val playback = event.getJSONObject("playback")
         assertTrue("positionMs should be null", playback.isNull("positionMs"))

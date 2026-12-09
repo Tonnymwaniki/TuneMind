@@ -1,5 +1,7 @@
 package com.tunemind.app.data.local
 
+import com.tunemind.app.domain.memory.SupportedPlayback
+
 import android.content.Context
 import android.media.session.PlaybackState
 import android.util.Log
@@ -52,7 +54,10 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         var durationMs: Long,
         var activeDwellMs: Long,
         var lastStateCode: Int?,
-        var flushedAsPlay: Boolean = false
+        var flushedAsPlay: Boolean = false,
+        val playLogId: String = UUID.randomUUID().toString(),
+        var measurement: PlaybackObservation? = null,
+        var measuredMs: Long = 0L
     )
 
     private val activeByPackage = ConcurrentHashMap<String, ActiveSessionState>()
@@ -97,6 +102,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                 trackAlbum = snap.album,
                 playbackStateCode = snap.playbackStateCode,
                 positionMs = snap.positionMs,
+                positionUpdateElapsedRealtimeMs = snap.updatedAtElapsedMs,
                 durationMs = snap.durationMs
             )
         )
@@ -185,6 +191,10 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
             if (wasPlaying && delta > 0L) {
                 prev.activeDwellMs += delta
             }
+            prev.measuredMs += SupportedPlayback.between(prev.measurement, obs)
+            if (prev.measurement?.eventTimeMs?.let { obs.eventTimeMs >= it } != false) {
+                prev.measurement = obs
+            }
             if ((prev.artist.equals("Unknown Artist", ignoreCase = true) || prev.canonicalKey.endsWith("|")) &&
                 !artist.equals("Unknown Artist", ignoreCase = true)
             ) {
@@ -244,7 +254,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                 durationMs = dur,
                 activeDwellMs = pos.coerceAtMost(MIN_VERIFIED_PLAY_MS),
                 lastStateCode = stateCode,
-                flushedAsPlay = false
+                flushedAsPlay = false,
+                measurement = obs
             )
             activeByPackage[pkg] = nextSession
             if (qualifiesAsVerifiedPlay(maxOf(nextSession.activeDwellMs, nextSession.maxPositionMs), nextSession.durationMs)) {
@@ -384,12 +395,13 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
             album = session.album
         )
 
+        val recordingDao = dao
         scope.launch {
             runCatching {
                 if (shouldIncrementCount) {
-                    dao.insertPlayLog(
+                    recordingDao.insertPlayLog(
                         CrossAppPlayLogEntity(
-                            playLogId = UUID.randomUUID().toString(),
+                            playLogId = session.playLogId,
                             canonicalTrackKey = session.canonicalKey,
                             trackId = identity.trackId,
                             recordingId = identity.recordingId,
@@ -403,7 +415,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                             trackDurationMs = durMs,
                             completionRatio = (minOf(listenedMs, durMs).toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
                             wasSkipped = false,
-                            syncedToCloud = false
+                            syncedToCloud = false,
+                            measuredPlaybackMs = session.measuredMs.takeIf { it > 0 }
                         )
                     )
                 }
@@ -444,10 +457,13 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
     }
 
     private fun updateSessionDurationDeltaAsync(session: ActiveSessionState, totalListenedMs: Long) {
+        val recordingDao = dao
+        val measuredMs = session.measuredMs
         scope.launch {
             runCatching {
-                val existing = dao.getTrackByKey(session.canonicalKey) ?: return@launch
-                dao.upsertLibraryTrack(
+                if (measuredMs > 0) recordingDao.updateMeasuredPlayback(session.playLogId, measuredMs)
+                val existing = recordingDao.getTrackByKey(session.canonicalKey) ?: return@launch
+                recordingDao.upsertLibraryTrack(
                     existing.copy(
                         totalListenedMs = maxOf(existing.totalListenedMs, totalListenedMs),
                         lastPlayedAtMs = maxOf(existing.lastPlayedAtMs, session.lastEventAtMs),

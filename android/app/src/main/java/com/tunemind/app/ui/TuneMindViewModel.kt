@@ -527,7 +527,9 @@ class TuneMindViewModel : ViewModel() {
     fun syncLiveMediaObserverNow() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions(force = true)
+                com.tunemind.app.service.TuneMindListenerService
+                    .activeObserver(AppHolder.context)
+                    ?.refreshSessions(force = true)
                 publishAuthoritativeNowPlayingNow()
             }
         }
@@ -604,7 +606,12 @@ class TuneMindViewModel : ViewModel() {
             )
         } else null
 
-        val serviceSnap = com.tunemind.app.service.TuneMindListenerService.instance?.getActivePlaybackSnapshot()
+        val serviceSnap = com.tunemind.app.service.TuneMindListenerService.getActivePlaybackSnapshot(AppHolder.context)
+        if (serviceSnap != null && serviceSnap.isPlaying && serviceSnap.title.isNotBlank()) {
+            AppHolder.context?.let { ctx ->
+                CrossAppPlayRecorder.getInstance(ctx).onLiveSnapshotHeartbeat(serviceSnap)
+            }
+        }
         val cachedSnap = latestLiveSnapshot?.takeIf { (nowMs - latestLiveSnapshotWallMs) < 12 * 60 * 1000L }
         val activeSnap = when {
             serviceSnap != null && serviceSnap.title.isNotBlank() -> serviceSnap
@@ -3290,7 +3297,7 @@ class TuneMindViewModel : ViewModel() {
         runCatching { com.tunemind.app.provider.TuneMindInAppPlayer.pause() }
         runCatching { com.tunemind.app.provider.TuneMindYouTubeEmbedController.pause() }
         runCatching {
-            com.tunemind.app.service.TuneMindListenerService.instance?.pause(targetPkg) ?: false
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(AppHolder.context)?.pause(targetPkg) ?: false
         }
         dispatchOsMediaKey(context, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
     }
@@ -3298,10 +3305,10 @@ class TuneMindViewModel : ViewModel() {
     private fun scheduleMediaSessionResync(targetPkg: String?) {
         viewModelScope.launch {
             kotlinx.coroutines.delay(400L)
-            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions(force = true)
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(AppHolder.context)?.refreshSessions(force = true)
             publishAuthoritativeNowPlayingNow()
             kotlinx.coroutines.delay(950L)
-            com.tunemind.app.service.TuneMindListenerService.instance?.observerOrNull()?.refreshSessions(force = true)
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(AppHolder.context)?.refreshSessions(force = true)
             publishAuthoritativeNowPlayingNow()
         }
     }
@@ -3322,7 +3329,7 @@ class TuneMindViewModel : ViewModel() {
         }
         val targetPkg = resolveActiveMediaPackage()
         val controllerPaused = runCatching {
-            com.tunemind.app.service.TuneMindListenerService.instance?.pause(targetPkg) ?: false
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(ctx)?.pause(targetPkg) ?: false
         }.getOrDefault(false)
         val keyDispatched = if (ctx != null) {
             dispatchOsMediaKey(ctx, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
@@ -3356,7 +3363,7 @@ class TuneMindViewModel : ViewModel() {
             }
         }
         val activeNowPlaying = _homeState.value.nowPlaying
-        val snapNow = com.tunemind.app.service.TuneMindListenerService.instance?.getActivePlaybackSnapshot()
+        val snapNow = com.tunemind.app.service.TuneMindListenerService.getActivePlaybackSnapshot(ctx)
         val hasActiveTrack = !activeNowPlaying?.title.isNullOrBlank() ||
             !(snapNow?.title.isNullOrBlank())
         if (!hasActiveTrack) {
@@ -3367,7 +3374,7 @@ class TuneMindViewModel : ViewModel() {
         }
         val targetPkg = resolveActiveMediaPackage()
         val controllerResumed = runCatching {
-            com.tunemind.app.service.TuneMindListenerService.instance?.play(targetPkg) ?: false
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(ctx)?.play(targetPkg) ?: false
         }.getOrDefault(false)
         val keyDispatched = if (!controllerResumed && ctx != null) {
             dispatchOsMediaKey(ctx, android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -3388,7 +3395,7 @@ class TuneMindViewModel : ViewModel() {
         } else if (isInAppPlayerCurrent()) {
             com.tunemind.app.provider.TuneMindInAppPlayer.isPlaying()
         } else {
-            val snap = com.tunemind.app.service.TuneMindListenerService.instance?.getActivePlaybackSnapshot()
+            val snap = com.tunemind.app.service.TuneMindListenerService.getActivePlaybackSnapshot(AppHolder.context)
             _homeState.value.nowPlaying?.isPlaying ?: snap?.isPlaying ?: false
         }
         if (currentlyPlaying) {
@@ -3407,7 +3414,7 @@ class TuneMindViewModel : ViewModel() {
 
         val targetPkg = resolveActiveMediaPackage()
         val controllerSkipped = runCatching {
-            com.tunemind.app.service.TuneMindListenerService.instance?.skipNext(targetPkg) ?: false
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(ctx)?.skipNext(targetPkg) ?: false
         }.getOrDefault(false)
         val keyDispatched = if (!controllerSkipped && ctx != null) {
             dispatchOsMediaKey(ctx, android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
@@ -3443,7 +3450,7 @@ class TuneMindViewModel : ViewModel() {
         }
         val targetPkg = resolveActiveMediaPackage()
         val controllerPrev = runCatching {
-            com.tunemind.app.service.TuneMindListenerService.instance?.skipPrev(targetPkg) ?: false
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(ctx)?.skipPrev(targetPkg) ?: false
         }.getOrDefault(false)
         val keyDispatched = if (!controllerPrev && ctx != null) {
             dispatchOsMediaKey(ctx, android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
@@ -3471,7 +3478,7 @@ class TuneMindViewModel : ViewModel() {
         }
         val targetPkg = resolveActiveMediaPackage()
         runCatching {
-            com.tunemind.app.service.TuneMindListenerService.instance?.seekTo(targetPkg, clamped) ?: false
+            com.tunemind.app.service.TuneMindListenerService.activeObserver(AppHolder.context)?.seekTo(targetPkg, clamped) ?: false
         }
 
         val cur = _homeState.value.nowPlaying

@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -74,6 +75,7 @@ fun StatsScreen(
     var selectedWindow by rememberSaveable { mutableStateOf(StatsTimeWindow.SEVEN_DAYS) }
     var liveTickMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var inspectedTrack by remember { mutableStateOf<UnifiedTrackStats?>(null) }
+    var listeningStudio by remember { mutableStateOf<ListeningStudioTab?>(null) }
 
     LaunchedEffect(Unit) {
         vm.refreshLiveListeningStatsNow()
@@ -146,6 +148,20 @@ fun StatsScreen(
                 }
             }
 
+            item(key = "listening_studio_entry") {
+                SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Listening Studio", color = LocalAdaptiveTheme.current.primaryText, fontWeight = FontWeight.SemiBold)
+                        StudioChips {
+                            listOf(ListeningStudioTab.ACTIVITY, ListeningStudioTab.RANKINGS, ListeningStudioTab.WRAPS,
+                                ListeningStudioTab.MEMORIES).forEach { entry ->
+                                TextButton(onClick = { listeningStudio = entry }) { Text(entry.label) }
+                            }
+                        }
+                    }
+                }
+            }
+
             val _vt = vaultTracks
             statsDashboardItems(
                 windowStats = windowStats,
@@ -163,6 +179,10 @@ fun StatsScreen(
                 resolveTrackVaultStatus = { t, a, uri, id -> vm.resolveTrackVaultStatus(t, a, uri, id) },
                 onInspectTrack = { inspectedTrack = it }
             )
+        }
+
+        listeningStudio?.let { entry ->
+            ListeningStudio(entry, onClose = { listeningStudio = null }, vm = vm, onPlay = onPlayTrack)
         }
 
         inspectedTrack?.let { tr ->
@@ -225,8 +245,7 @@ fun StatsDashboardContent(
     onSyncAtmosphereToTrack: ((title: String, artist: String) -> Unit)? = null
 ) {
     var internalWindow by rememberSaveable { mutableStateOf(selectedWindow) }
-    val rawWindow = if (onSelectWindow != null) selectedWindow else internalWindow
-    val activeWindow = if (rawWindow == StatsTimeWindow.ALL_TIME) StatsTimeWindow.THIRTY_DAYS else rawWindow
+    val activeWindow = if (onSelectWindow != null) selectedWindow else internalWindow
     val handleWindowSelect: (StatsTimeWindow) -> Unit = onSelectWindow ?: { internalWindow = it }
     var inspectedTrack by remember { mutableStateOf<UnifiedTrackStats?>(null) }
 
@@ -316,12 +335,13 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
     // 1. Unified Listening Hero Card (Time horizons live neatly inside the card — no stacked top bar)
     item(key = "stats_hero_card") {
         val theme = LocalAdaptiveTheme.current
-        val activeDurationText = formatListeningDuration(windowStats.totalListeningMs)
+        val activeDurationText = windowStats.totalListeningMs.takeIf { it > 0L }?.let(::formatListeningDuration) ?: "—"
         val horizonOptions = remember {
             listOf(
                 StatsTimeWindow.TODAY to "Today",
                 StatsTimeWindow.SEVEN_DAYS to "7 Days",
-                StatsTimeWindow.THIRTY_DAYS to "30 Days"
+                StatsTimeWindow.THIRTY_DAYS to "30 Days",
+                StatsTimeWindow.ALL_TIME to "History"
             )
         }
 
@@ -336,7 +356,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = windowStats.windowRangeLabel.ifBlank { "Listening Time (${selectedWindow.label})" },
+                        text = windowStats.windowRangeLabel.ifBlank { selectedWindow.label },
                         color = Color.White.copy(alpha = 0.62f),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
@@ -363,8 +383,14 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.6).sp
                 )
+                Text(
+                    text = if (selectedWindow == StatsTimeWindow.ALL_TIME)
+                        "Estimated playback time from the history this screen has loaded."
+                    else "Estimated playback time",
+                    color = Color.White.copy(alpha = 0.62f),
+                    fontSize = 12.sp
+                )
 
-                // 3-Option Interactive Time Horizon Strip placed inside the hero card
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -386,7 +412,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 9.dp, horizontal = 8.dp),
+                                    .padding(vertical = 9.dp, horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -402,7 +428,9 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                                 Text(
                                     text = label,
                                     color = if (isSelected) Color(0xFFF8FAFC) else Color.White.copy(alpha = 0.66f),
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
@@ -417,7 +445,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     MetricMiniColumn(
-                        label = "Verified Plays",
+                        label = "Counted Plays",
                         value = "${windowStats.totalVerifiedPlays}",
                         accent = theme.primaryAccent,
                         modifier = Modifier.weight(1f)
@@ -456,7 +484,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Completion Rate",
+                    text = "Counted Play Share",
                     color = Color.White.copy(alpha = 0.62f),
                     fontSize = 12.sp
                 )
@@ -478,8 +506,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                 Text(
                     text = when {
                         windowStats.totalVerifiedPlays == 0 -> "No plays in window"
-                        windowStats.skippedCount == 0 -> "Low skip rate"
-                        else -> "${windowStats.skippedCount} quick skips filtered"
+                        else -> "Counted plays out of plays and estimated skips"
                     },
                     color = Color.White.copy(alpha = 0.54f),
                     fontSize = 11.sp

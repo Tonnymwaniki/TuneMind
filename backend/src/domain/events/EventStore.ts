@@ -8,6 +8,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 import {
   buildNormalizedMatchKey,
   coerceNonNegativePlayCount,
@@ -32,6 +33,7 @@ interface StoreBucket {
   events: StoredEvent[];
   eventIdSet: Set<string>;
   initialized: boolean;
+  initializationError?: unknown;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -60,13 +62,12 @@ export class EventStore {
     }
   }
 
+  private eventKey(userId: string, eventId: string): string {
+    return JSON.stringify([userId, eventId.toLowerCase()]);
+  }
+
   private static isLegacySeedEvent(eventId: string): boolean {
-    return (
-      eventId.startsWith('evt-play-') ||
-      eventId.startsWith('evt-meta-') ||
-      eventId.startsWith('evt-sc-') ||
-      eventId.startsWith('evt-stop-')
-    );
+    return ['evt-play-', 'evt-meta-', 'evt-sc-', 'evt-stop-'].some(prefix => eventId.startsWith(prefix));
   }
 
   private initStorage(): void {
@@ -79,48 +80,58 @@ export class EventStore {
       if (fs.existsSync(this.dbPath)) {
         const raw = fs.readFileSync(this.dbPath, 'utf-8');
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const cleansed = parsed.filter((e: StoredEvent) => {
-            if (!e || EventStore.isLegacySeedEvent(e.event_id || '')) return false;
-            const p = e.payload_json || '';
-            return (
-              !p.includes('The Neon Hearts') &&
-              !p.includes('Solar Pulse') &&
-              !p.includes('Vektor Drift') &&
-              !p.includes('Luna Rivers') &&
-              !p.includes('Komorebi')
-            );
-          });
-
-          if (cleansed.length !== parsed.length) {
-            console.log(
-              `[EventStore] Purged ${parsed.length - cleansed.length} legacy seeded events from ${this.dbPath}.`
-            );
-          }
-
-          this.bucket.events = cleansed;
-          this.bucket.eventIdSet = new Set(cleansed.map(e => e.event_id));
-          if (cleansed.length !== parsed.length) {
-            this.persistToDisk();
-          }
-          if (cleansed.length > 0) {
-            console.log(`[EventStore] Restored ${cleansed.length} persistent events from ${this.dbPath}`);
-          }
-          return;
+        if (!Array.isArray(parsed) || parsed.some(e =>
+          !e || typeof e.event_id !== 'string' || typeof e.user_id !== 'string')) {
+          throw new Error('Event store file does not match the stored event format');
         }
+        this.bucket.events = parsed;
+        this.bucket.eventIdSet = new Set(this.bucket.events.map(e => this.eventKey(e.user_id, e.event_id)));
       }
     } catch (err) {
+      this.bucket.initializationError = err;
       console.warn('[EventStore] Could not load persisted data:', err);
+    }
+  }
+
+  private writeEvents(events: StoredEvent[]): void {
+    if (this.bucket.initializationError) {
+      throw new Error('Cannot replace an event store that failed to load');
+    }
+    const tmp = `${this.dbPath}.${randomUUID()}.tmp`;
+    try {
+      const dir = path.dirname(this.dbPath);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(tmp, JSON.stringify(events, null, 2), { encoding: 'utf-8', flag: 'wx', mode: 0o600 });
+      this.replaceFile(tmp);
+    } catch (error) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // Preserve the original write error.
+      }
+      throw error;
+    }
+  }
+
+  private replaceFile(tmp: string): void {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, this.dbPath);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // Windows can briefly hold a handle to a newly written file.
+        if (process.platform !== 'win32' || attempt >= 3 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) {
+          throw error;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 3 ** attempt);
+      }
     }
   }
 
   private persistToDisk(): void {
     try {
-      const dir = path.dirname(this.dbPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(this.dbPath, JSON.stringify(this.bucket.events, null, 2), 'utf-8');
+      this.writeEvents(this.bucket.events);
     } catch (err) {
       console.error('[EventStore] Error persisting events to disk:', err);
     }
@@ -138,7 +149,8 @@ export class EventStore {
     mediaSource: string,
     payloadJson: string
   ): boolean {
-    if (this.bucket.eventIdSet.has(eventId)) {
+    const key = this.eventKey(userId, eventId);
+    if (this.bucket.eventIdSet.has(key)) {
       return false; // Idempotent duplicate
     }
 
@@ -156,9 +168,10 @@ export class EventStore {
       ingested_at: new Date().toISOString()
     };
 
-    this.bucket.eventIdSet.add(eventId);
-    this.bucket.events.push(event);
-    this.persistToDisk();
+    const events = [...this.bucket.events, event];
+    this.writeEvents(events);
+    this.bucket.events = events;
+    this.bucket.eventIdSet.add(key);
     return true;
   }
 
@@ -220,8 +233,9 @@ export class EventStore {
         }
       });
 
-      if (!this.bucket.eventIdSet.has(eventId)) {
-        this.bucket.eventIdSet.add(eventId);
+      const key = this.eventKey(cleanUserId, eventId);
+      if (!this.bucket.eventIdSet.has(key)) {
+        this.bucket.eventIdSet.add(key);
         this.bucket.events.push({
           event_id: eventId,
           user_id: cleanUserId,
@@ -237,7 +251,7 @@ export class EventStore {
         });
         changed++;
       } else {
-        const existingEvt = this.bucket.events.find(e => e.event_id === eventId);
+        const existingEvt = this.bucket.events.find(e => e.user_id === cleanUserId && e.event_id === eventId);
         if (existingEvt) {
           try {
             const parsed = JSON.parse(existingEvt.payload_json);
@@ -460,9 +474,9 @@ export class EventStore {
   }
 
   clear(): void {
+    this.writeEvents([]);
     this.bucket.events = [];
     this.bucket.eventIdSet.clear();
-    this.persistToDisk();
   }
 
   deleteByUserIds(userIds: string[]): number {
@@ -470,13 +484,14 @@ export class EventStore {
     if (targets.size === 0) return 0;
 
     const before = this.bucket.events.length;
-    this.bucket.events = this.bucket.events.filter(
+    const kept = this.bucket.events.filter(
       e => !targets.has((e.user_id || '').trim().toLowerCase())
     );
-    const removed = before - this.bucket.events.length;
+    const removed = before - kept.length;
     if (removed > 0) {
-      this.bucket.eventIdSet = new Set(this.bucket.events.map(e => e.event_id));
-      this.persistToDisk();
+      this.writeEvents(kept);
+      this.bucket.events = kept;
+      this.bucket.eventIdSet = new Set(kept.map(e => this.eventKey(e.user_id, e.event_id)));
     }
     return removed;
   }

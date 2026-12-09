@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import com.tunemind.app.MainActivity
 import com.tunemind.app.R
 import com.tunemind.app.data.local.TuneMindDatabase
+import com.tunemind.app.data.auth.TuneMindAccountStorage
 import com.tunemind.app.domain.voice.AgentSettingsStore
 import java.util.Calendar
 
@@ -40,7 +41,19 @@ class WeeklyShareDropWorker(
         val month = cal.get(Calendar.MONTH) + 1
         val hour = cal.get(Calendar.HOUR_OF_DAY)
 
-        val prefs = com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(ctx, PREFS_DROP_ALERTS)
+        val owner = TuneMindAccountStorage.resolveActivePartitionKey(ctx)
+        val prefs = TuneMindAccountStorage.getUserPrefs(ctx, PREFS_DROP_ALERTS)
+        if (hasNotificationPermission(ctx) && prefs.getBoolean(KEY_MILESTONES_ENABLED, false)) {
+            val current = runCatching {
+                latestMilestone(TuneMindDatabase.getInstance(ctx).listeningHistoryDao().countedPlays())
+            }.getOrDefault(0)
+            if (current > prefs.getInt(KEY_MILESTONE_REACHED, 0) &&
+                owner == TuneMindAccountStorage.resolveActivePartitionKey(ctx)) {
+                postDropNotification(ctx, 4204, "You reached $current recorded plays",
+                    "Open Listening Studio to see your listening records.")
+                prefs.edit().putInt(KEY_MILESTONE_REACHED, current).apply()
+            }
+        }
 
         // Check if user actually has tracked listening history so notifications feel real & earned
         val recentCount = runCatching {
@@ -52,6 +65,7 @@ class WeeklyShareDropWorker(
         if (recentCount <= 0) {
             return Result.success()
         }
+        if (owner != TuneMindAccountStorage.resolveActivePartitionKey(ctx)) return Result.success()
 
         // 1. Sunday Weekly Drop (fires once every Sunday from 9 AM onward)
         val weekKey = "$year-W$week"
@@ -64,7 +78,7 @@ class WeeklyShareDropWorker(
                 context = ctx,
                 notificationId = NOTIF_ID_SUNDAY_DROP,
                 title = "Your Sunday Music Roast is Ready",
-                body = "7-day completion %, top obsession & cross-app split just dropped. Ready for WhatsApp Status, IG & TikTok!"
+                body = "See your recorded plays, top songs, and player mix from the past week."
             )
             prefs.edit().putString(KEY_LAST_SUNDAY_WEEK, weekKey).apply()
         }
@@ -80,7 +94,7 @@ class WeeklyShareDropWorker(
                 context = ctx,
                 notificationId = NOTIF_ID_MONTHLY_DROP,
                 title = "Your Monthly Music DNA Receipt Dropped",
-                body = "30 days of plays, skips & obsessions verified across your music apps. Tap to grab your share cards!"
+                body = "Revisit your recorded listening and make a share card."
             )
             prefs.edit().putString(KEY_LAST_MONTHLY_KEY, monthKey).apply()
         }
@@ -99,6 +113,20 @@ class WeeklyShareDropWorker(
         private const val NOTIF_ID_SUNDAY_DROP = 4201
         private const val NOTIF_ID_MONTHLY_DROP = 4202
         private const val NOTIF_ID_TEST_DROP = 4203
+        private const val KEY_MILESTONES_ENABLED = "listening_milestones_enabled"
+        private const val KEY_MILESTONE_REACHED = "listening_milestone_reached"
+        private val milestones = listOf(10, 25, 75, 200, 500, 1_500, 5_000, 12_000, 30_000)
+
+        fun latestMilestone(plays: Long): Int = milestones.lastOrNull { it <= plays } ?: 0
+
+        fun milestonesEnabled(context: Context): Boolean =
+            TuneMindAccountStorage.getUserPrefs(context, PREFS_DROP_ALERTS).getBoolean(KEY_MILESTONES_ENABLED, false)
+
+        fun setMilestonesEnabled(context: Context, enabled: Boolean, plays: Long) {
+            TuneMindAccountStorage.getUserPrefs(context, PREFS_DROP_ALERTS).edit()
+                .putBoolean(KEY_MILESTONES_ENABLED, enabled)
+                .putInt(KEY_MILESTONE_REACHED, latestMilestone(plays)).apply()
+        }
 
         fun hasNotificationPermission(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

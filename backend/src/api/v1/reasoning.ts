@@ -20,7 +20,7 @@ export const chatPerIpRateLimiter = createRateLimiter({
   message: 'Chat rate limit exceeded (20 requests/minute). Please slow down and try again shortly.'
 });
 
-async function enforceAiQuota(
+export async function enforceAiQuota(
   req: Request,
   res: Response,
   feature: 'agent' | 'for_you' = 'agent'
@@ -371,10 +371,14 @@ router.post('/tts', requireAuthInProduction, async (req: Request, res: Response)
     if (!text) {
       return res.status(400).json({ error: 'Missing text to synthesize' });
     }
+    if (text.length > 4_096) {
+      return res.status(400).json({ error: 'Speech text is limited to 4096 characters' });
+    }
     const { generateOpenAISpeechBase64, isOpenAIActive } = await import('../../domain/reasoning/OpenAIAdapter');
     if (!isOpenAIActive()) {
       return res.status(503).json({ error: 'OpenAI TTS not configured' });
     }
+    if (req.authUser && !(await enforceAiQuota(req, res))) return;
     const base64Audio = await generateOpenAISpeechBase64(text);
     return res.json({
       status: 'ok',

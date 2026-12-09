@@ -1,5 +1,9 @@
 package com.tunemind.app.service
 
+import android.content.ComponentName
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.util.Log
 import com.tunemind.app.data.local.EventBufferRepository
@@ -17,14 +21,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** System-bound observer; active media access is available only with Notification Access. */
 class TuneMindListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile
-    private var observer: MediaSessionObserver? = null
     @Volatile
     private var audioDeviceObserver: com.tunemind.app.domain.audio.AudioDeviceObserver? = null
     @Volatile
@@ -37,7 +38,7 @@ class TuneMindListenerService : NotificationListenerService() {
         stopEmitted.set(false)
         isConnected = true
         instance = this
-        Log.i(TAG, "Notification listener connected; scheduling background observer init")
+        Log.i(TAG, "Notification listener connected; ensuring shared media observer is active")
 
         serviceScope.launch(Dispatchers.IO) {
             if (!listenerConnectedFlag) return@launch
@@ -45,38 +46,8 @@ class TuneMindListenerService : NotificationListenerService() {
                 val localAudioObserver = com.tunemind.app.domain.audio.AudioDeviceObserver(
                     this@TuneMindListenerService,
                     serviceScope,
-                    db.audioDeviceDao()
+                    TuneMindDatabase.getInstance(applicationContext).audioDeviceDao()
                 ).also { it.start() }
-
-                val localMediaObserver = MediaSessionObserver(this@TuneMindListenerService, serviceScope) { observation ->
-                    if (com.tunemind.app.domain.voice.AgentSettingsStore.isPrivateSessionEnabled(this@TuneMindListenerService)) {
-                        return@MediaSessionObserver
-                    }
-                    repository.record(observation)
-                    com.tunemind.app.data.local.CrossAppPlayRecorder.getInstance(this@TuneMindListenerService)
-                        .onObservation(observation)
-                    serviceScope.launch {
-                        SyncScheduler.schedule(this@TuneMindListenerService)
-                    }
-                    // Ensure 7-day study is active and store observation with zero loss
-                    serviceScope.launch {
-                        try {
-                            var exp = experimentRepo.getExperiment()
-                            if (exp == null || exp.status == ExperimentStatus.NOT_STARTED.name) {
-                                exp = experimentRepo.start(this@TuneMindListenerService)
-                                Log.i(TAG, "Auto-started 7-day listening study from today: ${exp.experimentId}")
-                            }
-                            if (exp.status == ExperimentStatus.ACTIVE.name) {
-                                val windowEnd = exp.endDateMs ?: (System.currentTimeMillis() + 7L * 86_400_000L)
-                                if (observation.eventTimeMs > 0L && observation.eventTimeMs <= windowEnd) {
-                                    experimentRepo.recordObservation(observation, exp.experimentId)
-                                }
-                            }
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "Experiment tracking error: ${t.message}")
-                        }
-                    }
-                }
 
                 if (!listenerConnectedFlag) {
                     localAudioObserver.stop()
@@ -84,10 +55,9 @@ class TuneMindListenerService : NotificationListenerService() {
                 }
 
                 audioDeviceObserver = localAudioObserver
-                observer = localMediaObserver
-                localMediaObserver.start()
+                ensureObserverRunning(applicationContext)?.refreshSessions(force = true)
 
-                SyncScheduler.schedule(this@TuneMindListenerService)
+                SyncScheduler.schedule(applicationContext)
                 Log.i(TAG, "Background observers started & sync work scheduled")
             } catch (t: Throwable) {
                 Log.e(TAG, "Error in background onListenerConnected: ${t.message}", t)
@@ -97,46 +67,36 @@ class TuneMindListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         listenerConnectedFlag = false
-        emitObservationStop()
         audioDeviceObserver?.stop()
         audioDeviceObserver = null
-        observer?.stop()
-        observer = null
         isConnected = false
         instance = null
-        Log.i(TAG, "Notification listener disconnected")
+        if (!NotificationAccess.isEnabled(applicationContext)) {
+            emitObservationStop()
+            stopSharedObserver()
+        } else {
+            // Keep shared process-level MediaSessionObserver running while asking Android to rebind
+            // (crucial on Xiaomi/HyperOS/Android 14 where the OS transiently unbinds listener services).
+            requestRebindThrottled(applicationContext)
+        }
+        Log.i(TAG, "Notification listener disconnected (accessStillGranted=${NotificationAccess.isEnabled(applicationContext)})")
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
         listenerConnectedFlag = false
-        emitObservationStop()
         audioDeviceObserver?.stop()
         audioDeviceObserver = null
-        observer?.stop()
-        observer = null
         isConnected = false
         instance = null
+        if (!NotificationAccess.isEnabled(applicationContext)) {
+            emitObservationStop()
+            stopSharedObserver()
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    /**
-     * Best-effort emission of OBSERVATION_STOPPED.
-     *
-     * Uses [AtomicBoolean] to prevent duplicate emission for the same observer session.
-     *
-     * The stop event is persisted on [Dispatchers.IO] with [NonCancellable] context so
-     * that it is not cancelled by [serviceScope.cancel] in [onDestroy]. The calling
-     * thread (the main thread, for both lifecycle callbacks) is never blocked — the
-     * persistence runs asynchronously on an IO thread.
-     *
-     * Limitations:
-     * - Android may kill the process without calling onDestroy() or
-     *   onListenerDisconnected(). In that case, this event is never emitted.
-     * - The IO thread may not execute the Room write before the process ends.
-     * - The backend must not depend on this event for correctness.
-     */
     private fun emitObservationStop() {
         if (!stopEmitted.compareAndSet(false, true)) return
         val sessionId = observerOrNull()?.observerSessionId ?: run {
@@ -150,10 +110,9 @@ class TuneMindListenerService : NotificationListenerService() {
             eventTimeMs = System.currentTimeMillis(),
             sourcePackage = null,
         )
-        // Launch on IO with NonCancellable so the write survives serviceScope.cancel().
-        serviceScope.launch(Dispatchers.IO + NonCancellable) {
+        sharedScope.launch(Dispatchers.IO + NonCancellable) {
             try {
-                repository.record(stopEvent)
+                getRepository(applicationContext).record(stopEvent)
                 Log.i(TAG, "OBSERVATION_STOPPED persisted for session $sessionId")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to persist OBSERVATION_STOPPED", e)
@@ -161,40 +120,7 @@ class TuneMindListenerService : NotificationListenerService() {
         }
     }
 
-    @Volatile
-    private var cachedDbInstance: TuneMindDatabase? = null
-    @Volatile
-    private var cachedRepo: EventBufferRepository? = null
-    @Volatile
-    private var cachedExpRepo: ExperimentRepository? = null
-
-    private val db: TuneMindDatabase
-        get() = TuneMindDatabase.getInstance(this)
-
-    private val repository: EventBufferRepository
-        get() {
-            val active = db
-            val existing = cachedRepo
-            if (existing != null && cachedDbInstance === active) return existing
-            return synchronized(this) {
-                val syncedDb = db
-                if (cachedRepo != null && cachedDbInstance === syncedDb) {
-                    cachedRepo!!
-                } else {
-                    cachedDbInstance = syncedDb
-                    cachedExpRepo = ExperimentRepository(syncedDb)
-                    EventBufferRepository(syncedDb.eventQueueDao()).also { cachedRepo = it }
-                }
-            }
-        }
-
-    private val experimentRepo: ExperimentRepository
-        get() {
-            repository
-            return cachedExpRepo ?: ExperimentRepository(db).also { cachedExpRepo = it }
-        }
-
-    fun observerOrNull(): MediaSessionObserver? = observer
+    fun observerOrNull(): MediaSessionObserver? = sharedObserver
 
     fun isPlaying(targetPackage: String? = null): Boolean = observerOrNull()?.isPlaying(targetPackage) ?: false
 
@@ -242,6 +168,25 @@ class TuneMindListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "TuneMindListener"
+        private const val REBIND_COOLDOWN_MS = 15_000L
+
+        private val sharedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val observerLock = Any()
+
+        @Volatile
+        private var sharedObserver: MediaSessionObserver? = null
+
+        @Volatile
+        private var lastRebindAttemptElapsedMs: Long = 0L
+
+        @Volatile
+        private var cachedDbInstance: TuneMindDatabase? = null
+
+        @Volatile
+        private var cachedRepo: EventBufferRepository? = null
+
+        @Volatile
+        private var cachedExpRepo: ExperimentRepository? = null
 
         @Volatile
         var isConnected: Boolean = false
@@ -259,6 +204,125 @@ class TuneMindListenerService : NotificationListenerService() {
         var onPlaybackSnapshotUpdated: ((com.tunemind.app.media.ActivePlaybackSnapshot) -> Unit)? = null
 
         private val snapshotListeners = java.util.concurrent.CopyOnWriteArraySet<(com.tunemind.app.media.ActivePlaybackSnapshot) -> Unit>()
+
+        private fun getRepository(appContext: Context): EventBufferRepository {
+            val active = TuneMindDatabase.getInstance(appContext)
+            val existing = cachedRepo
+            if (existing != null && cachedDbInstance === active) return existing
+            return synchronized(observerLock) {
+                val syncedDb = TuneMindDatabase.getInstance(appContext)
+                if (cachedRepo != null && cachedDbInstance === syncedDb) {
+                    cachedRepo!!
+                } else {
+                    cachedDbInstance = syncedDb
+                    cachedExpRepo = ExperimentRepository(syncedDb)
+                    EventBufferRepository(syncedDb.eventQueueDao()).also { cachedRepo = it }
+                }
+            }
+        }
+
+        private fun getExperimentRepo(appContext: Context): ExperimentRepository {
+            getRepository(appContext)
+            return cachedExpRepo ?: ExperimentRepository(TuneMindDatabase.getInstance(appContext)).also {
+                cachedExpRepo = it
+            }
+        }
+
+        private suspend fun persistObservation(appContext: Context, observation: PlaybackObservation) {
+            if (com.tunemind.app.domain.voice.AgentSettingsStore.isPrivateSessionEnabled(appContext)) {
+                return
+            }
+            getRepository(appContext).record(observation)
+            com.tunemind.app.data.local.CrossAppPlayRecorder.getInstance(appContext)
+                .onObservation(observation)
+            sharedScope.launch {
+                SyncScheduler.schedule(appContext)
+            }
+            sharedScope.launch {
+                try {
+                    val experimentRepo = getExperimentRepo(appContext)
+                    var exp = experimentRepo.getExperiment()
+                    if (exp == null || exp.status == ExperimentStatus.NOT_STARTED.name) {
+                        exp = experimentRepo.start(appContext)
+                        Log.i(TAG, "Auto-started 7-day listening study from today: ${exp.experimentId}")
+                    }
+                    if (exp.status == ExperimentStatus.ACTIVE.name) {
+                        val windowEnd = exp.endDateMs ?: (System.currentTimeMillis() + 7L * 86_400_000L)
+                        if (observation.eventTimeMs > 0L && observation.eventTimeMs <= windowEnd) {
+                            experimentRepo.recordObservation(observation, exp.experimentId)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Experiment tracking error: ${t.message}")
+                }
+            }
+        }
+
+        fun requestRebindThrottled(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+            val appCtx = context.applicationContext
+            if (!NotificationAccess.isEnabled(appCtx)) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastRebindAttemptElapsedMs < REBIND_COOLDOWN_MS) return
+            lastRebindAttemptElapsedMs = now
+            runCatching {
+                requestRebind(ComponentName(appCtx, TuneMindListenerService::class.java))
+                Log.i(TAG, "Requested NotificationListenerService rebind from Android")
+            }.onFailure { err ->
+                Log.w(TAG, "requestRebind failed: ${err.message}")
+            }
+        }
+
+        /**
+         * Ensures a live MediaSessionObserver is running whenever Notification Access is granted,
+         * even if the OS has temporarily unbound [TuneMindListenerService].
+         */
+        fun ensureObserverRunning(context: Context): MediaSessionObserver? {
+            val appCtx = context.applicationContext
+            if (!NotificationAccess.isEnabled(appCtx)) {
+                stopSharedObserver()
+                return null
+            }
+            if (!isConnected || instance == null) {
+                requestRebindThrottled(appCtx)
+            }
+            val current = sharedObserver
+            if (current != null && current.isStarted) return current
+            return synchronized(observerLock) {
+                val recheck = sharedObserver
+                if (recheck != null && recheck.isStarted) {
+                    recheck
+                } else {
+                    val obs = recheck ?: MediaSessionObserver(appCtx, sharedScope) { observation ->
+                        persistObservation(appCtx, observation)
+                    }.also { sharedObserver = it }
+                    obs.start()
+                    obs
+                }
+            }
+        }
+
+        private fun stopSharedObserver() {
+            synchronized(observerLock) {
+                sharedObserver?.stop()
+                sharedObserver = null
+            }
+        }
+
+        fun activeObserver(context: Context? = null): MediaSessionObserver? {
+            val ctx = context ?: instance?.applicationContext ?: com.tunemind.app.ui.AppHolder.context
+            if (ctx != null) {
+                return ensureObserverRunning(ctx)
+            }
+            return sharedObserver
+        }
+
+        fun getActivePlaybackSnapshot(
+            context: Context? = null,
+            targetPackage: String? = null
+        ): com.tunemind.app.media.ActivePlaybackSnapshot? {
+            return activeObserver(context)?.getActivePlaybackSnapshot(targetPackage)
+        }
 
         fun addPlaybackSnapshotListener(listener: (com.tunemind.app.media.ActivePlaybackSnapshot) -> Unit) {
             snapshotListeners.add(listener)

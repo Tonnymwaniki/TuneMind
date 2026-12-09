@@ -1,5 +1,6 @@
 import request from 'supertest';
 import express from 'express';
+import { createHmac, randomUUID } from 'node:crypto';
 import { createApp } from '../../app';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import { clearAuthCacheForTests } from '../../middleware/authMiddleware';
@@ -93,6 +94,75 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
     const devRes = await request(app).delete('/api/v1/events');
     expect(devRes.status).toBe(200);
     expect(devRes.body.status).toBe('ok');
+  });
+
+  test('production chat and voice admission require sign-in and reject Free AI requests', async () => {
+    const originalSecret = process.env.SUPABASE_JWT_SECRET;
+    const originalPaywall = process.env.ENFORCE_PRO_PAYWALL;
+    const secret = 'test-ai-admission-key';
+    process.env.NODE_ENV = 'production';
+    process.env.SUPABASE_JWT_SECRET = secret;
+    process.env.ENFORCE_PRO_PAYWALL = 'true';
+    try {
+      const app = createApp();
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify({
+        sub: randomUUID(), exp: Math.floor(Date.now() / 1000) + 60
+      })).toString('base64url');
+      const signed = `${header}.${payload}`;
+      const token = `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
+      for (const path of ['/api/chat', '/api/v1/realtime/admission']) {
+        await request(app).post(path).send({ message: 'Hello' }).expect(401);
+        const denied = await request(app).post(path).set('Authorization', `Bearer ${token}`)
+          .send({ message: 'Hello' }).expect(402);
+        expect(denied.body.code).toBe('PRO_TRIAL_REQUIRED');
+      }
+    } finally {
+      if (originalSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
+      else process.env.SUPABASE_JWT_SECRET = originalSecret;
+      if (originalPaywall === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
+      else process.env.ENFORCE_PRO_PAYWALL = originalPaywall;
+    }
+  });
+
+  test('authenticated raw events stay with their verified account on upload and deletion', async () => {
+    const originalSecret = process.env.SUPABASE_JWT_SECRET;
+    const secret = 'event-ownership-test-key';
+    process.env.SUPABASE_JWT_SECRET = secret;
+    process.env.NODE_ENV = 'production';
+    const ownerA = randomUUID();
+    const ownerB = randomUUID();
+    function session(owner: string): string {
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify({
+        sub: owner, exp: Math.floor(Date.now() / 1000) + 60
+      })).toString('base64url');
+      const signed = `${header}.${payload}`;
+      return `Bearer ${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
+    }
+    try {
+      const app = createApp();
+      const event = {
+        eventId: randomUUID(), sessionId: 'session-1', deviceId: 'device-1',
+        schemaVersion: '1.0', eventType: 'PLAYBACK_STATE_CHANGED', userId: ownerB,
+        occurredAt: '2026-10-17T09:00:00Z', mediaSource: 'com.example.player',
+        playback: { isPlaying: true, positionMs: 0 }
+      };
+      for (const owner of [ownerA, ownerB]) {
+        const response = await request(app).post('/api/v1/events').set('Authorization', session(owner))
+          .send({ events: [event] }).expect(200);
+        expect(response.body.accepted).toEqual([event.eventId]);
+      }
+      const own = await request(app).get('/api/v1/events').query({ userId: ownerB })
+        .set('Authorization', session(ownerA)).expect(200);
+      expect(own.body.events.map((row: { user_id: string }) => row.user_id)).toEqual([ownerA]);
+      await request(app).delete('/api/v1/events').set('Authorization', session(ownerA)).expect(200);
+      const another = await request(app).get('/api/v1/events').set('Authorization', session(ownerB)).expect(200);
+      expect(another.body.events.map((row: { user_id: string }) => row.user_id)).toEqual([ownerB]);
+    } finally {
+      if (originalSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
+      else process.env.SUPABASE_JWT_SECRET = originalSecret;
+    }
   });
 
   test('createRateLimiter blocks requests past threshold with 429 and Retry-After', async () => {

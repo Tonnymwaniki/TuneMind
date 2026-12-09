@@ -45,6 +45,7 @@ fun WeeklyReportScreen(
     val homeState by vm.homeState.collectAsState()
     val theme = LocalAdaptiveTheme.current
     var inspectedWeeklyTrack by remember { mutableStateOf<UnifiedTrackStats?>(null) }
+    var showArchive by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         vm.refreshLiveListeningStatsNow()
@@ -105,6 +106,10 @@ fun WeeklyReportScreen(
                 )
             }
 
+            androidx.compose.material3.TextButton(onClick = { showArchive = true }) {
+                Text("Browse recap archive")
+            }
+
             // Single Hero Summary Card (includes 3 unboxed metric columns)
             SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -115,7 +120,7 @@ fun WeeklyReportScreen(
                             color = Color.White.copy(alpha = 0.56f)
                         )
                         Text(
-                            text = "$sevenDayDuration across $totalPlays ${if (totalPlays == 1) "play" else "plays"}",
+                            text = "$sevenDayDuration estimated across $totalPlays ${if (totalPlays == 1) "play" else "plays"}",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFF8FAFC)
@@ -124,7 +129,7 @@ fun WeeklyReportScreen(
                             text = if (weekStats.appBreakdown.isEmpty()) {
                                 "Play music in Boomplay, YouTube Music, Spotify, Audiomack, or phone audio to populate your 7-day recap."
                             } else {
-                                "Built from your verified 7-day plays across ${weekStats.appBreakdown.size} music ${if (weekStats.appBreakdown.size == 1) "app" else "apps"}, tracking repeat habits and fresh discoveries."
+                                "Based on available plays from ${weekStats.appBreakdown.size} music ${if (weekStats.appBreakdown.size == 1) "app" else "apps"} in this period."
                             },
                             fontSize = 13.sp,
                             color = Color.White.copy(alpha = 0.62f),
@@ -157,9 +162,9 @@ fun WeeklyReportScreen(
                             modifier = Modifier.weight(1f)
                         )
                         RecapMetricColumn(
-                            label = "Completion",
+                            label = "Play Share",
                             value = if (weekStats.totalVerifiedPlays > 0) "${weekStats.completionRatePercent}%" else "--",
-                            note = "Full listens",
+                            note = "Plays vs. est. skips",
                             accent = theme.secondaryAccent,
                             modifier = Modifier.weight(1f)
                         )
@@ -333,6 +338,8 @@ fun WeeklyReportScreen(
 
             Spacer(Modifier.height(24.dp))
         }
+
+        if (showArchive) ListeningStudio(ListeningStudioTab.WRAPS, onClose = { showArchive = false }, vm = vm, onPlay = onPlayTrack)
 
         inspectedWeeklyTrack?.let { tr ->
             val vStatus = vm.resolveTrackVaultStatus(tr.title, tr.artist, tr.spotifyUri, tr.trackId)

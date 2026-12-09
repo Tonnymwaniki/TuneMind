@@ -86,6 +86,17 @@ fun UniversalSongMemoryProfileSheet(
     val context = LocalContext.current
     val theme = LocalAdaptiveTheme.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showListeningDetails by remember(target.recordingId, target.title) { mutableStateOf(false) }
+    if (showListeningDetails) {
+        val key = target.recordingId.orEmpty().ifBlank { TrackIdentityResolver.buildNormalizedMatchKey(target.title, target.artist) }
+        com.tunemind.app.ui.screens.ListeningStudio(
+            initialTab = com.tunemind.app.ui.screens.ListeningStudioTab.ACTIVITY,
+            onClose = { showListeningDetails = false },
+            vm = vm,
+            recording = key,
+            recordingLabel = target.title
+        )
+    }
 
     var profile by remember(target.recordingId, target.title, target.artist, target.spotifyUri) {
         mutableStateOf<UniversalSongMemoryProfile?>(null)
@@ -402,6 +413,10 @@ fun UniversalSongMemoryProfileSheet(
                                 )
                             }
                         }
+                    }
+
+                    androidx.compose.material3.TextButton(onClick = { showListeningDetails = true }) {
+                        Text("Explore song stats and history")
                     }
 
                     if (loaded.timeline.isNotEmpty()) {

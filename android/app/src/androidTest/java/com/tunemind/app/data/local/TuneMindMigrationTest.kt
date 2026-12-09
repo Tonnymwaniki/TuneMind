@@ -14,6 +14,85 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class TuneMindMigrationTest {
     @Test
+    fun migratesV20ToV22WithoutDroppingQueueOrListeningHistory() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "migration-v20-22-test.db"
+        context.deleteDatabase(name)
+
+        val fixture = Room.databaseBuilder(context, TuneMindDatabase::class.java, name).build()
+        fixture.openHelper.writableDatabase.apply {
+            // Recreate the two changed tables in their v20 shape.
+            val legacyHistoryTables = query("""
+                SELECT sql FROM sqlite_master WHERE tbl_name = 'cross_app_play_log'
+                    AND name NOT IN ('index_cross_app_play_log_played_at_ms_play_log_id',
+                                     'index_cross_app_play_log_import_batch_id')
+                    AND sql IS NOT NULL
+                ORDER BY type DESC
+            """.trimIndent()).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(cursor.getString(0)
+                        .replace(", `import_batch_id` TEXT, `measured_playback_ms` INTEGER", ""))
+                }
+            }
+            execSQL("DROP VIEW listening_history")
+            execSQL("DROP TABLE listening_corrections")
+            execSQL("DROP TABLE cross_app_play_log")
+            legacyHistoryTables.forEach { execSQL(it) }
+            execSQL("""
+                INSERT INTO cross_app_play_log VALUES (
+                    'play-1', 'song|artist', 'track-1', 'recording-1', 'Song', 'Artist', 'Album',
+                    'test.player', 'Player', 5000, 15000, 120000, 0.125, 0, 1
+                )
+            """.trimIndent())
+            execSQL("DROP TABLE event_queue")
+            execSQL("""CREATE TABLE event_queue (
+                sequence_number INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                event_id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                synced INTEGER NOT NULL,
+                event_time_ms INTEGER NOT NULL,
+                saved_at_ms INTEGER NOT NULL
+            )""")
+            execSQL("CREATE UNIQUE INDEX index_event_queue_event_id ON event_queue (event_id)")
+            execSQL("INSERT INTO event_queue VALUES (1, 'pending', '{}', 0, 10, 11)")
+            execSQL("INSERT INTO event_queue VALUES (2, 'synced', '{}', 1, 12, 13)")
+            version = 20
+        }
+        fixture.close()
+
+        val migrated = Room.databaseBuilder(context, TuneMindDatabase::class.java, name)
+            .addMigrations(TuneMindDatabase.MIGRATION_20_21, TuneMindDatabase.MIGRATION_21_22)
+            .build()
+        try {
+            val dao = migrated.eventQueueDao()
+            assertEquals(listOf("pending"), dao.getUnsynced().map { it.eventId })
+            assertEquals(listOf("synced", "pending"), dao.getRecentEvents().map { it.eventId })
+            dao.markRejected(listOf("pending"))
+            assertEquals(emptyList<EventQueueEntity>(), dao.getUnsynced())
+            val retained = dao.getRecentEvents().single { it.eventId == "pending" }
+            assertEquals(true, retained.syncRejected)
+            assertEquals(false, retained.synced)
+            assertEquals("{}", retained.payloadJson)
+            val history = migrated.listeningHistoryDao()
+            val sql = migrated.openHelper.writableDatabase
+            sql.query("SELECT title, measured_playback_ms, synced_to_cloud FROM listening_history").use {
+                assertEquals(true, it.moveToFirst())
+                assertEquals("Song", it.getString(0))
+                assertEquals(true, it.isNull(1))
+                assertEquals(1, it.getInt(2))
+            }
+            assertEquals(1L, history.countedPlays())
+            history.correct(ListeningCorrection("play-1", null, null, null, hidden = true))
+            assertEquals(0L, history.countedPlays())
+            history.restore("play-1")
+            assertEquals(1L, history.countedPlays())
+        } finally {
+            migrated.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun migratesV1RowsAndPreservesPayloadAndOrdering() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "migration-v1-test.db"

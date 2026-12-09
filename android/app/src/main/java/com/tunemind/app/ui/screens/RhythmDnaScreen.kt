@@ -129,6 +129,10 @@ fun RhythmDnaScreen(
     val theme = LocalAdaptiveTheme.current
     val context = LocalContext.current
     var clockEpochMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var openListeningHistory by remember { mutableStateOf(false) }
+    if (openListeningHistory) ListeningStudio(
+        ListeningStudioTab.HISTORY, onClose = { openListeningHistory = false }, onPlay = onPlayTrack
+    )
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(30_000L)
@@ -784,6 +788,11 @@ fun RhythmDnaScreen(
                                             }
                                         }
                                     }
+                                    item(key = "explore_listening_history") {
+                                        androidx.compose.material3.TextButton(onClick = { openListeningHistory = true }) {
+                                            Text("Search and manage listening history")
+                                        }
+                                    }
                                     if (dayGroups.isEmpty()) {
                                         item(key = "history_days_empty") {
                                             SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -797,7 +806,7 @@ fun RhythmDnaScreen(
                                     } else {
                                         dayGroups.forEach { (dayTitle, dayEvents) ->
                                             item(key = "day_hdr_$dayTitle") {
-                                                val totalDayMs = dayEvents.sumOf { it.listenedMs.coerceAtLeast(it.durationMs.coerceAtMost(210_000L)) }
+                                                val totalDayMs = dayEvents.sumOf { it.listenedMs.coerceAtLeast(0L) }
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()

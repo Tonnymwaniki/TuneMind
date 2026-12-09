@@ -40,7 +40,7 @@ object ListeningEventMapper {
             put("elapsedRealtimeMs", obs.positionUpdateElapsedRealtimeMs ?: JSONObject.NULL)
             put("isPlaying", obs.playbackStateCode == 3)
             put("playbackStateCode", obs.playbackStateCode ?: JSONObject.NULL)
-            put("playbackSpeed", obs.playbackSpeed?.toDouble() ?: JSONObject.NULL)
+            put("playbackSpeed", obs.playbackSpeed?.takeIf { it.isFinite() && it >= 0f }?.toDouble() ?: JSONObject.NULL)
         }
 
         val track: JSONObject? = if (obs.trackId != null || obs.trackTitle != null || obs.trackArtist != null || obs.trackAlbum != null || obs.durationMs != null) {
@@ -63,7 +63,7 @@ object ListeningEventMapper {
             put("schemaVersion", "1.0")
             put("eventType", obs.eventType.name)
             put("occurredAt", occurredAt)
-            put("mediaSource", obs.sourcePackage ?: "")
+            put("mediaSource", obs.sourcePackage?.takeIf { it.isNotBlank() } ?: "unknown")
             put("playback", playback)
             put("track", track ?: JSONObject.NULL)
             put("previousTrack", JSONObject.NULL)

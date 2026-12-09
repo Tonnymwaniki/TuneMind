@@ -82,6 +82,29 @@ Deno.serve(async (req: Request) => {
     }
 
     const user = userData.user;
+    const admissionUrl = new URL(
+      '/api/v1/realtime/admission',
+      Deno.env.get('TUNEMIND_REALTIME_BACKEND_URL') || 'https://tunemind.co'
+    );
+    if (admissionUrl.protocol !== 'https:' || admissionUrl.username || admissionUrl.password) {
+      return new Response(JSON.stringify({ error: 'Voice admission is unavailable.' }), {
+        status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+    const admission = await fetch(admissionUrl, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(8_000)
+    }).catch(() => null);
+    if (!admission?.ok || !(await admission.json().catch(() => null))?.allowed) {
+      const status = admission?.status === 402 || admission?.status === 429 ? admission.status : 503;
+      return new Response(JSON.stringify({
+        error: status === 402 ? 'Realtime voice requires TuneMind Pro or a trial.'
+          : status === 429 ? 'The voice allowance has been reached.'
+          : 'Voice admission is unavailable.'
+      }), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
     const userId = user.id;
     const userEmail = (user.email ?? '').trim().toLowerCase();
     const userFilter = userEmail

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -15,7 +16,7 @@ interface CrossAppLibraryDao {
     @Query("SELECT * FROM cross_app_track_library WHERE is_liked = 1 ORDER BY last_played_at_ms DESC")
     fun observeLikedLibraryTracks(): Flow<List<CrossAppTrackEntity>>
 
-    @Query("SELECT * FROM cross_app_play_log ORDER BY played_at_ms DESC LIMIT :limit")
+    @Query("SELECT * FROM listening_history ORDER BY played_at_ms DESC LIMIT :limit")
     fun observePlayLogs(limit: Int = 500): Flow<List<CrossAppPlayLogEntity>>
 
     @Query("SELECT * FROM cross_app_track_library ORDER BY last_played_at_ms DESC")
@@ -27,7 +28,7 @@ interface CrossAppLibraryDao {
     @Query("SELECT * FROM cross_app_track_library WHERE recording_id = :recordingId LIMIT 1")
     suspend fun getTrackByRecordingId(recordingId: String): CrossAppTrackEntity?
 
-    @Query("SELECT * FROM cross_app_play_log WHERE canonical_track_key = :canonicalTrackKey OR (recording_id != '' AND recording_id = :recordingId) ORDER BY played_at_ms DESC LIMIT :limit")
+    @Query("SELECT * FROM listening_history WHERE canonical_track_key = :canonicalTrackKey OR (recording_id != '' AND recording_id = :recordingId) ORDER BY played_at_ms DESC LIMIT :limit")
     suspend fun getPlayLogsForRecording(canonicalTrackKey: String, recordingId: String, limit: Int = 100): List<CrossAppPlayLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -42,8 +43,15 @@ interface CrossAppLibraryDao {
     @Query("SELECT * FROM recording_platform_identities WHERE recording_id = :recordingId ORDER BY matching_confidence DESC, last_observed_at_ms DESC")
     suspend fun getPlatformIdentitiesForRecording(recordingId: String): List<RecordingPlatformIdentityEntity>
 
-    @Query("SELECT * FROM cross_app_play_log ORDER BY played_at_ms DESC LIMIT :limit")
+    @Query("SELECT * FROM listening_history ORDER BY played_at_ms DESC LIMIT :limit")
     suspend fun getPlayLogsOnce(limit: Int = 500): List<CrossAppPlayLogEntity>
+
+    @Query("""
+        SELECT * FROM cross_app_play_log p WHERE p.import_batch_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM listening_corrections c WHERE c.play_log_id = p.play_log_id)
+        ORDER BY played_at_ms DESC LIMIT :limit
+    """)
+    suspend fun getSyncablePlayLogs(limit: Int): List<CrossAppPlayLogEntity>
 
     @Query("SELECT COUNT(*) FROM cross_app_track_library")
     suspend fun getTotalLibraryTrackCount(): Int
@@ -66,7 +74,7 @@ interface CrossAppLibraryDao {
     @Query("UPDATE cross_app_track_library SET play_count = :playCount, updated_at_ms = :updatedAtMs WHERE canonical_track_key = :canonicalTrackKey")
     suspend fun updateVerifiedPlayCount(canonicalTrackKey: String, playCount: Int, updatedAtMs: Long = System.currentTimeMillis())
 
-    @Query("SELECT COUNT(*) FROM cross_app_play_log WHERE canonical_track_key = :canonicalTrackKey AND was_skipped = 0")
+    @Query("SELECT COUNT(*) FROM listening_history WHERE canonical_track_key = :canonicalTrackKey AND was_skipped = 0")
     suspend fun getPlayLogCountForTrack(canonicalTrackKey: String): Int
 
     @Query(
@@ -96,8 +104,20 @@ interface CrossAppLibraryDao {
     @Query("DELETE FROM cross_app_track_library")
     suspend fun clearLibraryTracks()
 
+    @Query("DELETE FROM listening_corrections")
+    suspend fun clearPlayCorrections()
+
     @Query("DELETE FROM cross_app_play_log")
-    suspend fun clearPlayLogs()
+    suspend fun deletePlayRows()
+
+    @Transaction
+    suspend fun clearPlayLogs() {
+        clearPlayCorrections()
+        deletePlayRows()
+    }
+
+    @Query("UPDATE cross_app_play_log SET measured_playback_ms = MAX(COALESCE(measured_playback_ms, 0), :durationMs) WHERE play_log_id = :id")
+    suspend fun updateMeasuredPlayback(id: String, durationMs: Long)
 
     // ── Universal Visual & Open Catalog Caches ──────────────────────────────────
 

@@ -163,6 +163,13 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <receiver android:name=".widget.ListeningWidget" android:exported="false" android:label="@string/listening_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/listening_home_widget_info" />
+        </receiver>
+
     </application>
 
 </manifest>

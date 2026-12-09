@@ -606,7 +606,7 @@ object SupabaseIntelligenceSyncManager {
             val playlistDao = db.tuneMindPlaylistDao()
 
             val allTracks = crossAppDao.getAllLibraryTracksOnce()
-            val playLogs = crossAppDao.getPlayLogsOnce(limit = 500)
+            val playLogs = crossAppDao.getSyncablePlayLogs(limit = 500)
             val allPlaylists = playlistDao.getAllPlaylistsOnce()
 
             if (allTracks.isEmpty() && playLogs.isEmpty() && allPlaylists.isEmpty()) return@withContext

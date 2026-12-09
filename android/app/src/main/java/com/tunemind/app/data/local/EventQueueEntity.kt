@@ -21,7 +21,6 @@ data class EventQueueEntity(
     @ColumnInfo(name = "payload_json")
     val payloadJson: String,
 
-    /** Retained for compatibility with the old queue design; this milestone never syncs. */
     @ColumnInfo(name = "synced")
     val synced: Boolean = false,
 
@@ -30,4 +29,8 @@ data class EventQueueEntity(
 
     @ColumnInfo(name = "saved_at_ms")
     val savedAtMs: Long,
+
+    /** Invalid upload records remain available to local observation readers. */
+    @ColumnInfo(name = "sync_rejected", defaultValue = "0")
+    val syncRejected: Boolean = false,
 )

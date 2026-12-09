@@ -125,11 +125,10 @@ open class MainActivity : ComponentActivity() {
                 if (interceptedError != null) {
                     CrashDiagnosticsScreen(
                         error = interceptedError!!,
-                        onReset = {
+                        onRestart = {
                             interceptedError = null
-                            try {
-                                com.tunemind.app.data.local.TuneMindDatabase.resetDatabase(applicationContext)
-                            } catch (_: Exception) {}
+                            startupError = null
+                            com.tunemind.app.data.local.TuneMindDatabase.closeDatabase()
                             recreate()
                         }
                     )
@@ -249,10 +248,9 @@ open class MainActivity : ComponentActivity() {
             setContent {
                 CrashDiagnosticsScreen(
                     error = t,
-                    onReset = {
-                        try {
-                            com.tunemind.app.data.local.TuneMindDatabase.resetDatabase(applicationContext)
-                        } catch (_: Exception) {}
+                    onRestart = {
+                        startupError = null
+                        com.tunemind.app.data.local.TuneMindDatabase.closeDatabase()
                         recreate()
                     }
                 )
@@ -2522,7 +2520,7 @@ open class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CrashDiagnosticsScreen(error: Throwable, onReset: () -> Unit) {
+private fun CrashDiagnosticsScreen(error: Throwable, onRestart: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -2563,7 +2561,7 @@ private fun CrashDiagnosticsScreen(error: Throwable, onReset: () -> Unit) {
                 )
             }
             Button(
-                onClick = onReset,
+                onClick = onRestart,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF00E5FF),
                     contentColor = Color.Black

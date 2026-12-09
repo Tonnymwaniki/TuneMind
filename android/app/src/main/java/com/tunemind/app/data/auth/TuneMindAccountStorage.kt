@@ -94,12 +94,14 @@ object TuneMindAccountStorage {
 
     fun activateAccount(context: Context, userId: String?, email: String?): String {
         val appCtx = context.applicationContext
+        val previous = resolveActivePartitionKey(appCtx)
         val key = computePartitionKey(userId, email)
         if (key != SIGNED_OUT_PARTITION) {
             claimLegacyDataIfFirstAccount(appCtx, key)
         }
         cachedPartitionKey = key
         metaPrefs(appCtx).edit().putString(KEY_ACTIVE_PARTITION, key).apply()
+        if (key != previous) runCatching { com.tunemind.app.widget.ListeningWidget.hideForAccountChange(appCtx) }
         return key
     }
 
@@ -107,6 +109,7 @@ object TuneMindAccountStorage {
         val appCtx = context.applicationContext
         cachedPartitionKey = SIGNED_OUT_PARTITION
         metaPrefs(appCtx).edit().putString(KEY_ACTIVE_PARTITION, SIGNED_OUT_PARTITION).apply()
+        runCatching { com.tunemind.app.widget.ListeningWidget.hideForAccountChange(appCtx) }
         return SIGNED_OUT_PARTITION
     }
 

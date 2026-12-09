@@ -1,6 +1,7 @@
 package com.tunemind.app.media
 
 import android.content.ComponentName
+import android.content.Context
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
@@ -9,7 +10,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
-import android.service.notification.NotificationListenerService
 import android.util.Log
 import com.tunemind.app.domain.event.ObservationEventType
 import com.tunemind.app.domain.model.PlaybackObservation
@@ -17,7 +17,11 @@ import com.tunemind.app.media.adapters.GenericMediaAdapter
 import com.tunemind.app.service.TuneMindListenerService
 import com.tunemind.app.service.NotificationAccess
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 data class ActivePlaybackSnapshot(
     val packageName: String,
@@ -32,13 +36,15 @@ data class ActivePlaybackSnapshot(
     val speed: Float = 1.0f
 )
 
-/** Manages active MediaController callbacks while the notification listener is connected. */
+/** Manages active MediaController callbacks whenever Notification Access is granted. */
 class MediaSessionObserver(
-    private val service: NotificationListenerService,
+    context: Context,
     private val scope: CoroutineScope,
     private val onObservation: suspend (PlaybackObservation) -> Unit,
 ) {
-    private val manager = service.getSystemService(MediaSessionManager::class.java)
+    private val appContext: Context = context.applicationContext
+    private val listenerComponent = ComponentName(appContext, TuneMindListenerService::class.java)
+    private val manager = appContext.getSystemService(MediaSessionManager::class.java)
     private val handlerLock = Any()
     @Volatile
     private var callbackThread: HandlerThread? = null
@@ -55,6 +61,11 @@ class MediaSessionObserver(
     private var started = false
     @Volatile
     private var lastRefreshElapsedMs = 0L
+    @Volatile
+    private var watchdogJob: Job? = null
+    @Volatile
+    private var lastDispatchedSnapshotKey: String? = null
+    private val lastObservedStateByToken = ConcurrentHashMap<MediaSession.Token, String>()
 
     private fun ensureCallbackHandler(): Handler {
         val existing = callbackHandler
@@ -121,14 +132,15 @@ class MediaSessionObserver(
             val bgHandler = ensureCallbackHandler()
             mgr.addOnActiveSessionsChangedListener(
                 activeSessionsListener,
-                ComponentName(service, TuneMindListenerService::class.java),
+                listenerComponent,
                 bgHandler,
             )
-            val active = mgr.getActiveSessions(ComponentName(service, TuneMindListenerService::class.java)).orEmpty()
+            val active = mgr.getActiveSessions(listenerComponent).orEmpty()
             lastRefreshElapsedMs = SystemClock.elapsedRealtime()
             diagnosticStatus = "Watching ${active.size} active media session(s)"
             Log.i(TAG, "Observer started with ${active.size} active media sessions")
             reconcile(active)
+            startWatchdog()
             started
         } catch (_: SecurityException) {
             diagnosticStatus = "Observer blocked: Android denied media-session access"
@@ -471,6 +483,18 @@ class MediaSessionObserver(
         }
     }
 
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
+            while (isActive && started) {
+                val intervalMs = if (isPlayingOrBuffering()) WATCHDOG_ACTIVE_MS else WATCHDOG_IDLE_MS
+                delay(intervalMs)
+                if (!started) break
+                runCatching { refreshSessions(force = true) }
+            }
+        }
+    }
+
     fun refreshSessions(force: Boolean = false) {
         if (!started) {
             start()
@@ -482,7 +506,7 @@ class MediaSessionObserver(
         }
         lastRefreshElapsedMs = now
         try {
-            val active = manager?.getActiveSessions(ComponentName(service, TuneMindListenerService::class.java)).orEmpty()
+            val active = manager?.getActiveSessions(listenerComponent).orEmpty()
             reconcile(active)
         } catch (e: Exception) {
             Log.w(TAG, "refreshSessions error: ${e.message}")
@@ -490,12 +514,16 @@ class MediaSessionObserver(
     }
 
     fun stop() {
+        watchdogJob?.cancel()
+        watchdogJob = null
         val entriesToUnregister = synchronized(controllersLock) {
             if (!started && controllers.isEmpty()) return
             started = false
             val copy = controllers.values.toList()
             controllers.clear()
             orderedTokens = emptyList()
+            lastObservedStateByToken.clear()
+            lastDispatchedSnapshotKey = null
             copy
         }
         diagnosticStatus = "Observer stopped"
@@ -510,7 +538,7 @@ class MediaSessionObserver(
         }
     }
 
-    private fun hasNotificationAccess(): Boolean = NotificationAccess.isEnabled(service)
+    private fun hasNotificationAccess(): Boolean = NotificationAccess.isEnabled(appContext)
 
     private fun reconcile(activeControllers: List<MediaController>) {
         if (!started || !hasNotificationAccess()) {
@@ -532,16 +560,19 @@ class MediaSessionObserver(
 
         val removedEntries = mutableListOf<Entry>()
         val newlyRegisteredEntries = mutableListOf<Entry>()
+        val driftedEntries = mutableListOf<Pair<Entry, MediaController>>()
 
         synchronized(controllersLock) {
             orderedTokens = eligibleControllers.map { it.sessionToken }
             val staleTokens = controllers.keys - activeByToken.keys
             staleTokens.forEach { token ->
+                lastObservedStateByToken.remove(token)
                 controllers.remove(token)?.let { removedEntries.add(it) }
             }
 
             activeByToken.forEach { (token, controller) ->
-                if (token !in controllers) {
+                val existing = controllers[token]
+                if (existing == null) {
                     val entry = Entry(controller)
                     entry.callback = object : MediaController.Callback() {
                         override fun onPlaybackStateChanged(state: android.media.session.PlaybackState?) {
@@ -554,6 +585,7 @@ class MediaSessionObserver(
 
                         override fun onSessionDestroyed() {
                             synchronized(controllersLock) {
+                                lastObservedStateByToken.remove(token)
                                 controllers.remove(token)?.let { removed ->
                                     runCatching { removed.controller.unregisterCallback(this) }
                                 }
@@ -571,6 +603,18 @@ class MediaSessionObserver(
                     } catch (_: IllegalStateException) {
                         controllers.remove(token)
                     }
+                } else {
+                    // Detect silent metadata or playback-state drift (e.g. Spotify advancing tracks
+                    // on the same MediaSession.Token if a MediaController.Callback binder event dropped).
+                    val liveMeta = controller.metadata
+                    val liveState = controller.playbackState
+                    val liveTitle = liveMeta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+                    val liveArtist = liveMeta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+                    val liveCode = liveState?.state ?: android.media.session.PlaybackState.STATE_NONE
+                    val stateKey = "$liveTitle|$liveArtist|$liveCode"
+                    if (lastObservedStateByToken[token] != stateKey) {
+                        driftedEntries.add(existing to controller)
+                    }
                 }
             }
         }
@@ -583,9 +627,32 @@ class MediaSessionObserver(
         newlyRegisteredEntries.forEach { entry ->
             emit(entry, ObservationEventType.SESSION_CREATED)
         }
+        driftedEntries.forEach { (entry, freshController) ->
+            emit(
+                entry = entry,
+                eventType = ObservationEventType.METADATA_CHANGED,
+                metadata = freshController.metadata,
+                state = freshController.playbackState,
+            )
+        }
 
-        val currentTop = orderedEntries().firstOrNull()
+        val entries = orderedEntries()
+        val bestEntry = entries.firstOrNull {
+            it.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING &&
+                !it.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
+        } ?: entries.firstOrNull {
+            it.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+        } ?: entries.firstOrNull {
+            val st = it.controller.playbackState?.state
+            (st == android.media.session.PlaybackState.STATE_BUFFERING ||
+                st == android.media.session.PlaybackState.STATE_CONNECTING) &&
+                !it.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
+        } ?: entries.firstOrNull {
+            !it.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
+        } ?: entries.firstOrNull()
+
         if (eligibleControllers.isEmpty() && removedAny) {
+            lastDispatchedSnapshotKey = "empty|stopped"
             TuneMindListenerService.dispatchPlaybackSnapshot(
                 ActivePlaybackSnapshot(
                     packageName = "",
@@ -600,13 +667,18 @@ class MediaSessionObserver(
                     speed = 1.0f
                 )
             )
-        } else if (currentTop != null && (currentTop.controller.sessionToken != previousTopToken || removedAny)) {
-            val topSrc = sourcePackage(currentTop.controller)
-            val topMeta = currentTop.controller.metadata
+        } else if (bestEntry != null) {
+            val topSrc = sourcePackage(bestEntry.controller)
+            val topMeta = bestEntry.controller.metadata
             if (!isExcludedSource(topSrc) && !isWebOrNonMusic(topMeta, topSrc) &&
-                !currentTop.advertisementFilterState.shouldSuppress(topMeta)
+                !bestEntry.advertisementFilterState.shouldSuppress(topMeta)
             ) {
-                TuneMindListenerService.dispatchPlaybackSnapshot(buildSnapshotFromController(currentTop.controller))
+                val snap = buildSnapshotFromController(bestEntry.controller)
+                val snapKey = "${snap.packageName}|${snap.title}|${snap.artist}|${snap.isPlaying}|${snap.playbackStateCode}"
+                if (snapKey != lastDispatchedSnapshotKey || snap.isPlaying || bestEntry.controller.sessionToken != previousTopToken || removedAny) {
+                    lastDispatchedSnapshotKey = snapKey
+                    TuneMindListenerService.dispatchPlaybackSnapshot(snap)
+                }
             }
         }
     }
@@ -689,9 +761,12 @@ class MediaSessionObserver(
                     }
                     // Never clobber an active song title with a transient empty-metadata frame unless genuinely stopped
                     if (snapTitle.isNotBlank() || !isPlayingNow) {
+                        val pkgName = source ?: "com.spotify.music"
+                        lastObservedStateByToken[entry.controller.sessionToken] = "$snapTitle|$snapArtist|$stateCode"
+                        lastDispatchedSnapshotKey = "$pkgName|$snapTitle|$snapArtist|$isPlayingNow|$stateCode"
                         TuneMindListenerService.dispatchPlaybackSnapshot(
                             ActivePlaybackSnapshot(
-                                packageName = source ?: "com.spotify.music",
+                                packageName = pkgName,
                                 title = snapTitle,
                                 artist = snapArtist,
                                 isPlaying = isPlayingNow,
@@ -781,7 +856,7 @@ class MediaSessionObserver(
     private fun isExcludedSource(packageName: String?): Boolean {
         if (packageName.isNullOrBlank()) return true
         // TuneMind's internal players already dispatch authoritative snapshots & observations directly.
-        if (packageName.equals(service.packageName, ignoreCase = true)) return true
+        if (packageName.equals(appContext.packageName, ignoreCase = true)) return true
         val pkg = packageName.lowercase()
         if (EXCLUDED_PACKAGES.any { pkg.contains(it) }) return true
         return pkg.contains("chrome") ||
@@ -835,6 +910,8 @@ class MediaSessionObserver(
         private const val TAG = "TuneMindObserver"
         private const val REFRESH_COOLDOWN_MS = 1_500L
         private const val STALE_REFRESH_MS = 4_000L
+        private const val WATCHDOG_ACTIVE_MS = 5_000L
+        private const val WATCHDOG_IDLE_MS = 12_000L
         private val EXCLUDED_PACKAGES = setOf(
             "com.google.android.youtube",
             "com.android.chrome",

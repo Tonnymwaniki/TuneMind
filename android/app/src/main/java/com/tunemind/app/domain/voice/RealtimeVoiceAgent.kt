@@ -396,6 +396,7 @@ class RealtimeVoiceAgent(
         }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
 
         var lastError: String? = null
+        var edgeRejection: String? = null
 
         // Primary: Supabase Edge Function (`mint-realtime-session`) with caller JWT
         if (supabaseUrl.startsWith("https://") && anonKey.isNotBlank() && freshJwt.isNotBlank()) {
@@ -412,6 +413,10 @@ class RealtimeVoiceAgent(
                         return parseMintedResponse(JSONObject(bodyStr))
                     }
                     lastError = "Edge Function HTTP ${resp.code}: ${bodyStr.take(220)}"
+                    if (resp.code in setOf(402, 429, 502)) {
+                        edgeRejection = runCatching { JSONObject(bodyStr).getString("error") }
+                            .getOrDefault("Voice is unavailable (HTTP ${resp.code}).")
+                    }
                     Log.w(TAG, "Supabase Edge Function mint note: $lastError")
                 }
             } catch (e: Exception) {
@@ -422,6 +427,7 @@ class RealtimeVoiceAgent(
             lastError = "Missing Supabase session token on device (jwtPresent=${freshJwt.isNotBlank()})"
             Log.w(TAG, lastError!!)
         }
+        edgeRejection?.let { throw IllegalStateException(it) }
 
         // Mirror fallback: TuneMind Express `/api/v1/realtime/session` (JWT validated)
         val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(appContext).trimEnd('/')

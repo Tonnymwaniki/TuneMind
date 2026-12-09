@@ -16,7 +16,7 @@ const ingestionService = new EventIngestionService();
  *   - { eventId: "...", mediaSource: "...", ... } (single event)
  */
 router.post('/', requireAuthInProduction, async (req: Request, res: Response) => {
-  let eventBatch: Record<string, unknown>[] = [];
+  let eventBatch: unknown[];
 
   const body = req.body as any;
 
@@ -48,7 +48,7 @@ router.post('/', requireAuthInProduction, async (req: Request, res: Response) =>
   }
 
   try {
-    const result = await ingestionService.ingestBatch(eventBatch);
+    const result = await ingestionService.ingestBatch(eventBatch, req.authUser?.id);
     console.log(`[POST /api/v1/events] Ingested ${result.accepted.length} event(s), rejected: ${result.rejected.length}`);
     res.status(200).json(result);
   } catch (err) {
@@ -63,6 +63,7 @@ router.post('/', requireAuthInProduction, async (req: Request, res: Response) =>
  * Returns stored raw events (most recent first) for live stream visualization and debugging.
  */
 router.get('/', requireAuthInProduction, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   const store = ingestionService.getStore();
   const allEvents = store.listAll();
   const limit = Math.min(200, Math.max(1, parseInt(req.query['limit'] as string, 10) || 100));
@@ -89,7 +90,7 @@ router.get('/', requireAuthInProduction, (req: Request, res: Response) => {
 /**
  * DELETE /api/v1/events
  *
- * Clears stored events (restricted to development mode or authenticated requests).
+ * Clears the caller's events. The unauthenticated development reset is for local tests.
  */
 router.delete('/', (req: Request, res: Response) => {
   const isDev = process.env['NODE_ENV'] === 'development';
@@ -101,9 +102,14 @@ router.delete('/', (req: Request, res: Response) => {
     return;
   }
 
-  const store = ingestionService.getStore();
-  store.clear();
-  res.json({ status: 'ok', message: 'All stored telemetry events have been purged.' });
+  try {
+    const store = ingestionService.getStore();
+    if (req.authUser) store.deleteByUserIds([req.authUser.id]);
+    else store.clear();
+    res.json({ status: 'ok', message: 'Telemetry events deleted.' });
+  } catch {
+    res.status(503).json({ error: 'Could not delete telemetry events.' });
+  }
 });
 
 export default router;
