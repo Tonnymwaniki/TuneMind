@@ -34,7 +34,11 @@ data class PlaylistTrackInput(
     val track_id: String? = null,
     val ytm_video_id: String? = null,
     val source_player: String? = null,
-    val duration_ms: Long? = null
+    val duration_ms: Long? = null,
+    val preview_url: String? = null,
+    val play_url: String? = null,
+    val provenance_label: String? = null,
+    val is_ai_inferred: Boolean = false
 )
 
 data class AgentToolCallPayload(

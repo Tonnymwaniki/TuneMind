@@ -17,6 +17,13 @@ import { DopamineVaultEngine } from '../vault/DopamineVaultEngine';
 import { DopamineVaultStore } from '../vault/DopamineVaultStore';
 import { callGeminiMessagesWithTools, isGeminiActive } from './GeminiAdapter';
 import { callOpenAIMessagesWithTools, isOpenAIActive } from './OpenAIAdapter';
+import {
+  musicGraphDeclarations,
+  musicGraphTools,
+} from '../../musicGraph/tools';
+import type { GraphCtx, GraphState, GraphTraceStep } from '../../musicGraph/tools/common';
+import { stripDisallowedLyricFields } from '../../musicGraph/lib/lyricSafety';
+import { isMusicGraphConfigured } from '../../musicGraph/lib/env';
 
 export interface LocalAudioFileSnapshot {
   title: string;
@@ -115,6 +122,9 @@ export interface ChatAgentRequest {
   timestamp_utc?: string;
   supabase_url?: string;
   supabase_anon_key?: string;
+  graph_state?: GraphState;
+  turns?: number;
+  last_query?: string;
 }
 
 export interface ChatRichTrackCard {
@@ -127,6 +137,12 @@ export interface ChatRichTrackCard {
   track_id?: string;
   spotify_uri?: string;
   ytm_video_id?: string;
+  preview_url?: string;
+  play_url?: string;
+  themes?: string[];
+  moods?: string[];
+  is_ai_inferred?: boolean;
+  provenance_label?: string;
   is_local_file?: boolean;
   play_count?: number;
   duration_ms?: number;
@@ -190,6 +206,17 @@ export interface ChatAgentResponse {
   playlist_name?: string | null;
   playlist_tracks: ChatRichTrackCard[];
   follow_up_suggestions?: string[];
+  graph_state?: GraphState;
+  turns?: number;
+  graph_ui?: {
+    type: 'ask' | 'confirmed';
+    message?: string;
+    question?: string | null;
+    options?: string[];
+    cards?: any[];
+    song?: any;
+  } | null;
+  trace?: GraphTraceStep[];
   agent_tool_call?: {
     action: string;
     track_title?: string;
@@ -208,6 +235,15 @@ interface TurnGroundingState {
   lastInspectedCardKey: string | null;
   lastCreatedPlaylist: { name: string; tracks: ChatRichTrackCard[] } | null;
   reasoningSteps: string[];
+  graphCtx: GraphCtx;
+  graphUi: {
+    type: 'ask' | 'confirmed';
+    message?: string;
+    question?: string | null;
+    options?: string[];
+    cards?: any[];
+    song?: any;
+  } | null;
 }
 
 const PROMPT_INJECTION_BOUNDARY =
@@ -436,7 +472,8 @@ export class GeminiChatAgentService {
           },
           required: ['reply_text', 'display_mode']
         }
-      }
+      },
+      ...musicGraphDeclarations.map((decl) => convertGraphDeclarationToTool(decl))
     ];
   }
 
@@ -474,9 +511,17 @@ CORE REASONING PRINCIPLES:
 
 4. HONEST ANDROID PLAYBACK RULES (v1.0):
    - Songs saved on the user's phone (\`is_local_file: true\`) play natively inside TuneMind without leaving the app.
-   - Songs on external streaming apps (Spotify, YouTube Music, Boomplay, Audiomack, etc.) open cleanly in the user's chosen default player; direct third-party in-app Spotify streaming/library sync is Coming Soon.
+   - Songs on external streaming apps (Spotify, YouTube Music, Boomplay, Audiomack, etc.) open cleanly in the user's chosen default player.
 
-Always finish your turn by calling \`submit_chat_response\`.`;
+5. MUSIC GRAPH DETECTIVE & RELATIONSHIPS (WHEN FINDING SONGS FROM LYRICS/VIBE OR EXPLORING SAMPLES/COLLABS):
+   - When the user describes lyrics, a vibe, or a half-remembered song, call \`search_lyrics\` and \`semantic_search\` first (and fall back to \`search_global_songs_and_charts\` if Music Graph index returns empty).
+   - Pick the best next question via \`propose_next_question\`, then end your narrowing turn by calling \`ask_user\` with at most 3 \`show_ids\` and ONE clear question + 2–4 options.
+   - On follow-up replies, call \`filter_candidates\` then \`ask_user\`. When the user confirms a song ("that's it"), call \`confirm_match\`.
+   - For questions about samples, collaborators, producers, members, genres, themes, or artist paths, call \`lookup_entity\` then \`get_relations\` or \`find_path\`.
+   - Edges/tags with provenance \`"inferred"\` are AI-generated guesses — ALWAYS say **"AI-inferred"** when mentioning them. Treat \`"fact"\` edges as sourced data.
+   - NEVER output or quote full song lyrics from any source. Keep replies concise and match the user's language (English, Swahili, or Sheng).
+
+Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \`confirm_match\` during Music Graph song-detective narrowing).`;
   }
 
   public async runChatTurn(
@@ -532,7 +577,20 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       universalCardsByKey: new Map(),
       lastInspectedCardKey: null,
       lastCreatedPlaylist: null,
-      reasoningSteps: []
+      reasoningSteps: [],
+      graphCtx: {
+        state: {
+          candidateIds: Array.isArray(req.graph_state?.candidateIds)
+            ? [...req.graph_state!.candidateIds]
+            : []
+        },
+        rankedLists: [],
+        trace: [],
+        userId,
+        lastQuery: req.last_query || userMessage,
+        turns: Number(req.turns || 0) + 1
+      },
+      graphUi: null
     };
 
     const compactBrief = this.buildCompactContextBrief(req);
@@ -545,7 +603,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
     let lastPlainText = '';
     const turnStartedMs = Date.now();
 
-    for (let step = 0; step < 4; step++) {
+    for (let step = 0; step < 6; step++) {
       emit({
         type: 'status',
         label: step === 0 ? 'Reasoning across your TuneMind context…' : 'Synthesizing verified findings…'
@@ -613,10 +671,34 @@ Always finish your turn by calling \`submit_chat_response\`.`;
 
       messages.push({ role: 'user', content: toolResults });
 
-      if ((step === 2 || Date.now() - turnStartedMs > 16_000) && !finalDecision) {
+      if (grounding.graphUi) {
+        const ui = grounding.graphUi;
+        finalDecision = {
+          reply_text:
+            ui.type === 'ask'
+              ? [ui.message, ui.question].filter(Boolean).join('\n\n')
+              : ui.song?.title
+                ? `Confirmed: **${ui.song.title}**${ui.song.artists?.length ? ` by ${ui.song.artists.join(', ')}` : ''}.`
+                : 'Confirmed your match.',
+          display_mode: 'track_cards',
+          selected_tracks: (ui.type === 'ask' ? (ui.cards || []) : ui.song ? [ui.song] : []).map((c: any) => ({
+            title: c.title,
+            artist: Array.isArray(c.artists) ? c.artists.join(', ') : '',
+            reason: c.is_ai_inferred
+              ? 'AI-inferred theme/mood match'
+              : c.genres?.length
+                ? c.genres.slice(0, 2).join(' · ')
+                : undefined
+          })),
+          follow_up_suggestions: ui.type === 'ask' ? ui.options || [] : ['Tell me its story', 'Find similar songs']
+        };
+        break;
+      }
+
+      if ((step === 4 || Date.now() - turnStartedMs > 20_000) && !finalDecision) {
         messages.push({
           role: 'user',
-          content: 'You now have all tool outputs. Call `submit_chat_response` cleanly with grounded facts.'
+          content: 'You now have all tool outputs. Call `submit_chat_response` (or `ask_user` / `confirm_match`) cleanly with grounded facts.'
         });
       }
     }
@@ -664,6 +746,26 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         }
         return 'Updating TuneMind taste memory';
       }
+      case 'search_lyrics':
+        return 'Searching lyric fragments index';
+      case 'semantic_search':
+        return 'Searching Music Graph by vibe & meaning';
+      case 'lookup_entity':
+        return input.name ? `Looking up "${input.name}" in Music Graph` : 'Resolving Music Graph entity';
+      case 'get_relations':
+        return 'Walking Music Graph relationships';
+      case 'find_path':
+        return 'Tracing shortest connection path';
+      case 'filter_candidates':
+        return 'Narrowing candidate matches';
+      case 'get_media':
+        return 'Fetching cover art & 30s preview';
+      case 'propose_next_question':
+        return 'Picking best follow-up question';
+      case 'ask_user':
+        return 'Preparing candidate shortlist & question';
+      case 'confirm_match':
+        return 'Recording confirmed match';
       default:
         return 'Running TuneMind tool';
     }
@@ -695,6 +797,27 @@ Always finish your turn by calling \`submit_chat_response\`.`;
         }
         return 'Updated TuneMind taste memory';
       }
+      case 'search_lyrics':
+      case 'semantic_search':
+        return result?.error
+          ? `Graph notice (${String(result.error).slice(0, 42)})`
+          : `${Array.isArray(result?.results) ? result.results.length : 0} graph matches`;
+      case 'lookup_entity':
+        return `${Array.isArray(result?.matches) ? result.matches.length : 0} entity match(es)`;
+      case 'get_relations':
+        return `${Array.isArray(result?.edges) ? result.edges.length : 0} graph relationship(s)`;
+      case 'find_path':
+        return Array.isArray(result?.steps) ? `Found ${result.steps.length - 1}-hop path` : 'Checked path';
+      case 'filter_candidates':
+        return `${Number(result?.kept ?? 0)} candidate(s) left`;
+      case 'get_media':
+        return result?.source ? `Loaded ${result.source} media` : 'Checked media';
+      case 'propose_next_question':
+        return result?.attribute ? `Picked ${result.attribute} question` : 'Picked follow-up question';
+      case 'ask_user':
+        return `Shown ${Array.isArray(result?.ui?.cards) ? result.ui.cards.length : 0} candidates`;
+      case 'confirm_match':
+        return 'Confirmed song match';
       default:
         return 'Completed step';
     }
@@ -806,8 +929,50 @@ Always finish your turn by calling \`submit_chat_response\`.`;
           return await this.handleGlobalSearchAndChartsTool(input, req, grounding);
         case 'update_tunemind_memory_and_playlists':
           return await this.handleMemoryAndPlaylistTool(input, req, userId, supabaseOverride, grounding);
-        default:
+        default: {
+          const graphTool = musicGraphTools[toolName];
+          if (graphTool) {
+            if (!isMusicGraphConfigured()) {
+              return {
+                error: 'Music Graph Supabase index not configured on server yet.',
+                fallback_hint: 'Use search_global_songs_and_charts or query_local_device_library instead.'
+              };
+            }
+            const rawOut = await graphTool.run(input, grounding.graphCtx);
+            const safeOut = stripDisallowedLyricFields(rawOut);
+            const traceEntry = grounding.graphCtx.trace[grounding.graphCtx.trace.length - 1];
+            if (traceEntry) {
+              grounding.reasoningSteps.push(traceEntry.summary);
+            }
+            const recordList = (list: any[]) => {
+              for (const s of list) {
+                if (!s?.title) continue;
+                const artistStr = Array.isArray(s.artists) ? s.artists.join(', ') : '';
+                this.recordVerifiedTrack(grounding, {
+                  title: s.title,
+                  artist: artistStr,
+                  album_art_url: s.art_url || undefined,
+                  preview_url: s.preview_url || undefined,
+                  play_url: s.play_url || undefined,
+                  genre: Array.isArray(s.genres) && s.genres.length ? s.genres[0] : undefined,
+                  themes: Array.isArray(s.themes) ? s.themes : undefined,
+                  moods: Array.isArray(s.moods) ? s.moods : undefined,
+                  is_ai_inferred: Boolean(s.is_ai_inferred),
+                  provenance_label: s.is_ai_inferred ? 'AI-inferred' : undefined,
+                  track_id: s.id
+                });
+              }
+            };
+            if (Array.isArray(safeOut?.results)) recordList(safeOut.results);
+            if (safeOut?.__terminal && safeOut.ui) {
+              grounding.graphUi = safeOut.ui;
+              if (Array.isArray(safeOut.ui.cards)) recordList(safeOut.ui.cards);
+              if (safeOut.ui.song) recordList([safeOut.ui.song]);
+            }
+            return safeOut;
+          }
           return { error: `Unknown tool: ${toolName}` };
+        }
       }
     } catch (err: any) {
       console.warn(`[GeminiChatAgent] Tool ${toolName} warning:`, err?.message || err);
@@ -1588,7 +1753,7 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       supabaseOverride
     ).catch(() => false);
 
-    return {
+    return stripDisallowedLyricFields({
       status: 'ok',
       model_used: modelUsed,
       reply_text: replyText,
@@ -1601,7 +1766,40 @@ Always finish your turn by calling \`submit_chat_response\`.`;
       playlist_name: resolvedPlaylistName,
       playlist_tracks: playlistTracks,
       follow_up_suggestions: followUpSuggestions,
+      graph_state: grounding.graphCtx.state,
+      turns: grounding.graphCtx.turns,
+      graph_ui: grounding.graphUi,
+      trace: grounding.graphCtx.trace,
       agent_tool_call: agentToolCall
-    };
+    });
   }
+}
+
+function convertGraphDeclarationToTool(decl: any): {
+  name: string;
+  description: string;
+  input_schema: Record<string, any>;
+} {
+  const convertSchema = (node: any): any => {
+    if (!node || typeof node !== 'object') return node;
+    const out: Record<string, any> = {};
+    if (node.type !== undefined) {
+      out.type = String(node.type).toLowerCase();
+    }
+    if (node.description) out.description = node.description;
+    if (Array.isArray(node.enum)) out.enum = node.enum;
+    if (Array.isArray(node.required)) out.required = node.required;
+    if (node.items) out.items = convertSchema(node.items);
+    if (node.properties && typeof node.properties === 'object') {
+      out.properties = Object.fromEntries(
+        Object.entries(node.properties).map(([k, v]) => [k, convertSchema(v)])
+      );
+    }
+    return out;
+  };
+  return {
+    name: String(decl.name || ''),
+    description: String(decl.description || ''),
+    input_schema: convertSchema(decl.parameters || { type: 'object', properties: {} })
+  };
 }

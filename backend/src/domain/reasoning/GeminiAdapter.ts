@@ -28,9 +28,10 @@ export function getCandidateGeminiModels(): string[] {
   return [
     ...(cachedWorkingGeminiModel ? [cachedWorkingGeminiModel] : []),
     ...(envModel ? [envModel] : []),
-    'gemini-flash-lite-latest',
-    'gemini-3-flash-preview',
+    'gemini-3.5-flash-lite',
     'gemini-3.5-flash',
+    'gemini-3-flash-preview',
+    'gemini-flash-lite-latest',
     'gemini-3.8-flash'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 }

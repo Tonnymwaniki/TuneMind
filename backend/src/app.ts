@@ -5,7 +5,7 @@ import { createRateLimiter } from './middleware/rateLimiter';
 import { optionalAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from './middleware/authMiddleware';
 import eventsRouter from './api/v1/events';
 import analyticsRouter from './api/v1/analytics';
-import reasoningRouter from './api/v1/reasoning';
+import reasoningRouter, { chatPerIpRateLimiter } from './api/v1/reasoning';
 import realtimeRouter from './api/v1/realtime';
 import discoveryRouter from './api/v1/discovery';
 import musicProfilesRouter from './api/v1/musicProfiles';
@@ -86,6 +86,31 @@ export function createApp(): express.Express {
   app.use('/api/v1/events', eventsRouter);
   app.use('/api/v1/analytics', analyticsRouter);
   app.use('/api/v1/reasoning', aiComputeLimiter, reasoningRouter);
+
+  // Brief-compatible `/api/chat` endpoint backed by Music Graph Detective + 20 req/min per-IP limiter
+  app.post('/api/chat', chatPerIpRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const message = String(body.message ?? '').slice(0, 1000).trim();
+      if (!message) {
+        res.status(400).json({ error: 'message required' });
+        return;
+      }
+      const { runGraphAgent } = await import('./musicGraph/run');
+      const contents = [...(Array.isArray(body.contents) ? body.contents : []), { role: 'user', parts: [{ text: message }] }];
+      const out = await runGraphAgent({
+        contents,
+        state: body.state ?? { candidateIds: [] },
+        userId: body.userId ? String(body.userId) : undefined,
+        lastQuery: body.lastQuery ?? message,
+        turns: Number(body.turns ?? 0) + 1,
+      });
+      res.json({ ...out, turns: Number(body.turns ?? 0) + 1 });
+    } catch (error) {
+      console.error('[/api/chat] Error:', error);
+      res.status(500).json({ status: 'error', message: (error as Error).message });
+    }
+  });
   app.use('/api/v1/realtime', aiComputeLimiter, realtimeRouter);
   app.use('/api/v1/discovery', aiComputeLimiter, discoveryRouter);
   app.use('/api/v1/music', musicProfilesRouter);

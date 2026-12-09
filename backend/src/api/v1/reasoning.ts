@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { TelemetryReasoningPoller } from '../../domain/reasoning/TelemetryReasoningPoller';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
 import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { createRateLimiter } from '../../middleware/rateLimiter';
 import {
   buildCrisisAgentChatResponse,
   detectCrisisRisk,
@@ -10,6 +11,14 @@ import {
 
 const router = Router();
 const poller = TelemetryReasoningPoller.getInstance();
+
+export const chatPerIpRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 20,
+  keyPrefix: 'api-chat-ip',
+  keyGenerator: (req) => `ip:${req.ip || req.socket?.remoteAddress || 'unknown'}`,
+  message: 'Chat rate limit exceeded (20 requests/minute). Please slow down and try again shortly.'
+});
 
 async function enforceAiQuota(
   req: Request,
@@ -176,7 +185,7 @@ router.post('/evaluate-satiety', requireAuthInProduction, async (req: Request, r
  * Dynamically inspects local device audio, Universal Song Cards, Vault/Fresh/For You,
  * Global Song Detective, and Live Open Charts with zero hardcoded routing.
  */
-router.post('/chat', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/chat', requireAuthInProduction, chatPerIpRateLimiter, async (req: Request, res: Response) => {
   try {
     const payload = { ...(req.body || {}) };
     if (detectCrisisRisk(String(payload.message || payload.user_command || ''))) {
@@ -235,7 +244,7 @@ router.post('/chat', requireAuthInProduction, async (req: Request, res: Response
  * Streams live real-time Gemini reasoning & tool-calling progress events (NDJSON),
  * finishing with a single `{ type: "result", payload: ... }` line.
  */
-router.post('/chat-stream', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/chat-stream', requireAuthInProduction, chatPerIpRateLimiter, async (req: Request, res: Response) => {
   const sendLine = (obj: Record<string, any>) => {
     if (!res.writableEnded) {
       res.write(`${JSON.stringify(obj)}\n`);

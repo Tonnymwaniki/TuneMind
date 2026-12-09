@@ -9,18 +9,25 @@
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
     "tunnel": "npx --yes localtunnel --port 3000",
-    "test": "jest"
+    "test": "jest",
+    "ingest:seed": "tsx scripts/seed-musicbrainz.ts",
+    "ingest:lyrics": "tsx scripts/enrich-lyrics.ts",
+    "ingest:tag": "tsx scripts/tag-themes.ts",
+    "ingest:embed": "tsx scripts/embed-songs.ts"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
+    "@google/genai": "^3.8.0",
     "@supabase/supabase-js": "^2.49.1",
     "assemblyai": "^4.9.0",
+    "dotenv": "^18.0.10",
     "express": "^4.21.2",
     "uuid": "^9.0.1",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
@@ -32,6 +39,7 @@
     "supertest": "^7.0.0",
     "ts-jest": "^29.2.5",
     "ts-node": "^10.9.2",
+    "tsx": "^4.23.15",
     "typescript": "^5.7.3"
   }
 }

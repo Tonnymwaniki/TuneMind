@@ -459,8 +459,8 @@ fun AgentChatTabContent(
                                     )
                                 }
                                 Text(
-                                    text = "TuneMind",
-                                    color = colors.textMuted,
+                                    text = if (msg.isConfirmedMatch) "TuneMind · Confirmed Match" else "TuneMind",
+                                    color = if (msg.isConfirmedMatch) colors.success else colors.textMuted,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.3.sp
@@ -532,16 +532,24 @@ fun AgentChatTabContent(
                                 )
                             }
 
-                            // Compact Interactive Song Cards (Stitch Screen 2)
+                            // Compact Interactive Song Cards (Stitch Screen 2 + Music Graph Detective up to 3 cards)
                             if (msg.tracks.isNotEmpty()) {
+                                val isDetectiveTurn = !msg.graphQuestion.isNullOrBlank() || msg.graphOptions.isNotEmpty()
+                                val cardsToRender = if (isDetectiveTurn) msg.tracks.take(3) else msg.tracks
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    msg.tracks.forEach { track ->
+                                    cardsToRender.forEach { track ->
                                         val tKey = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
                                         StitchCompactSongCard(
                                             track = track,
                                             defaultPlayerName = defaultPlayerName,
                                             isSaved = tKey in savedTrackKeys,
                                             onSave = onSaveTrack?.let { cb -> { cb(track) } },
+                                            onConfirmMatch = if (isDetectiveTurn && !isThinking) {
+                                                {
+                                                    val by = if (track.artist.isNotBlank()) " by ${track.artist}" else ""
+                                                    onSendMessage("That's it — \"${track.title}\"$by")
+                                                }
+                                            } else null,
                                             onPlay = { onPlayTrack(track) },
                                             onChoosePlayer = { chooserTrack = track },
                                             onCardTap = {
@@ -564,16 +572,45 @@ fun AgentChatTabContent(
                                 )
                             }
 
-                            // Context-Aware Dynamic Follow-Up Chips (driven by Gemini's response)
-                            val followUps = msg.followUpSuggestions.ifEmpty {
-                                val leadTitle = msg.tracks.firstOrNull()?.title
-                                if (msg.tracks.isNotEmpty() && msg.playlistTracks.isEmpty()) {
-                                    listOfNotNull(
-                                        "Make a playlist from these",
-                                        leadTitle?.let { "Check $it history" }
+                            // Discriminating question highlight during Detective turns
+                            if (!msg.graphQuestion.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(primaryAccent.copy(alpha = 0.10f))
+                                        .border(0.8.dp, primaryAccent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = primaryAccent,
+                                        modifier = Modifier.size(15.dp)
                                     )
-                                } else {
-                                    emptyList()
+                                    Text(
+                                        text = msg.graphQuestion,
+                                        color = textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+
+                            // Context-Aware Dynamic Follow-Up & Detective Option Chips
+                            val followUps = msg.graphOptions.ifEmpty {
+                                msg.followUpSuggestions.ifEmpty {
+                                    val leadTitle = msg.tracks.firstOrNull()?.title
+                                    if (msg.tracks.isNotEmpty() && msg.playlistTracks.isEmpty()) {
+                                        listOfNotNull(
+                                            "Make a playlist from these",
+                                            leadTitle?.let { "Check $it history" }
+                                        )
+                                    } else {
+                                        emptyList()
+                                    }
                                 }
                             }
                             if (followUps.isNotEmpty()) {
@@ -1143,6 +1180,7 @@ private fun StitchCompactSongCard(
     defaultPlayerName: String,
     isSaved: Boolean = false,
     onSave: (() -> Unit)? = null,
+    onConfirmMatch: (() -> Unit)? = null,
     onPlay: () -> Unit,
     onChoosePlayer: () -> Unit,
     onCardTap: () -> Unit
@@ -1220,7 +1258,22 @@ private fun StitchCompactSongCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (!track.spotify_uri.isNullOrBlank() || defaultPlayerName.contains("Spotify", ignoreCase = true)) {
+                if (track.is_ai_inferred || track.provenance_label.equals("AI-inferred", ignoreCase = true)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.warning.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "AI-inferred",
+                            color = colors.warning,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                } else if (!track.spotify_uri.isNullOrBlank() || defaultPlayerName.contains("Spotify", ignoreCase = true)) {
                     SpotifyAttributionBadge()
                 }
             }
@@ -1241,6 +1294,25 @@ private fun StitchCompactSongCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (onConfirmMatch != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.success.copy(alpha = 0.16f))
+                        .border(1.dp, colors.success.copy(alpha = 0.48f), CircleShape)
+                        .clickable { onConfirmMatch() }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "That's it",
+                        color = colors.success,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
             if (onSave != null) {
                 Box(
                     modifier = Modifier

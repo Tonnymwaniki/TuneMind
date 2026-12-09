@@ -113,6 +113,9 @@ data class AgentChatMessage(
     val playlistName: String? = null,
     val playlistTracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
     val followUpSuggestions: List<String> = emptyList(),
+    val graphQuestion: String? = null,
+    val graphOptions: List<String> = emptyList(),
+    val isConfirmedMatch: Boolean = false,
     val actionTag: String? = null,
     val isFromVoice: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
@@ -179,11 +182,21 @@ class AgentVoiceManager(
         )
     }
 
+    @Volatile
+    private var graphCandidateIds: List<String> = emptyList()
+    @Volatile
+    private var graphTurnCount: Int = 0
+    @Volatile
+    private var graphLastQuery: String? = null
+
     fun startNewChat() {
         persistCurrentChatThread()
         _activeChatThreadIdFlow.value = java.util.UUID.randomUUID().toString()
         _chatMessagesFlow.value = emptyList()
         _thinkingStepsFlow.value = emptyList()
+        graphCandidateIds = emptyList()
+        graphTurnCount = 0
+        graphLastQuery = null
     }
 
     fun switchToChatThread(threadId: String) {
@@ -194,6 +207,9 @@ class AgentVoiceManager(
         _activeChatThreadIdFlow.value = target.id
         _chatMessagesFlow.value = target.messages
         _thinkingStepsFlow.value = emptyList()
+        graphCandidateIds = emptyList()
+        graphTurnCount = 0
+        graphLastQuery = null
     }
 
     fun deleteChatThread(threadId: String) {
@@ -3832,6 +3848,13 @@ class AgentVoiceManager(
                     if (authSession.userId.isNotBlank()) put("user_id", authSession.userId)
                     authSession.email?.takeIf { it.isNotBlank() }?.let { put("user_email", it) }
                     put("message", cleaned)
+                    put("turns", graphTurnCount)
+                    graphLastQuery?.takeIf { it.isNotBlank() }?.let { put("last_query", it) }
+                    if (graphCandidateIds.isNotEmpty()) {
+                        put("graph_state", JSONObject().apply {
+                            put("candidateIds", org.json.JSONArray(graphCandidateIds))
+                        })
+                    }
                     put("circadian_daypart", daypart)
                     put("timestamp_utc", java.time.Instant.now().toString())
                     put("has_local_audio_permission", hasLocalPerm)
@@ -4095,7 +4118,11 @@ class AgentVoiceManager(
                     track_id = obj.optString("track_id", "").takeIf { it.isNotBlank() && it != "null" },
                     ytm_video_id = obj.optString("ytm_video_id", "").takeIf { it.isNotBlank() && it != "null" },
                     source_player = if (obj.optBoolean("is_local_file", false)) "local_files" else null,
-                    duration_ms = if (obj.has("duration_ms") && !obj.isNull("duration_ms")) obj.optLong("duration_ms") else null
+                    duration_ms = if (obj.has("duration_ms") && !obj.isNull("duration_ms")) obj.optLong("duration_ms") else null,
+                    preview_url = obj.optString("preview_url", "").takeIf { it.isNotBlank() && it != "null" },
+                    play_url = obj.optString("play_url", "").takeIf { it.isNotBlank() && it != "null" },
+                    provenance_label = obj.optString("provenance_label", "").takeIf { it.isNotBlank() && it != "null" },
+                    is_ai_inferred = obj.optBoolean("is_ai_inferred", false)
                 )
             )
         }
@@ -4196,6 +4223,41 @@ class AgentVoiceManager(
             }
         }.take(4)
 
+        val graphStateObj = json.optJSONObject("graph_state")
+        val nextCandidateIds = buildList {
+            val candArr = graphStateObj?.optJSONArray("candidateIds")
+            if (candArr != null) {
+                for (i in 0 until candArr.length()) {
+                    val cid = candArr.optString(i, "").trim()
+                    if (cid.isNotBlank() && cid != "null") add(cid)
+                }
+            }
+        }
+        val graphUiObj = json.optJSONObject("graph_ui")
+        val graphUiType = graphUiObj?.optString("type", "")?.lowercase().orEmpty()
+        val graphQuestion = graphUiObj?.optString("question", "")?.takeIf { it.isNotBlank() && it != "null" }
+        val graphOptions = buildList {
+            val optArr = graphUiObj?.optJSONArray("options")
+            if (optArr != null) {
+                for (i in 0 until optArr.length()) {
+                    val opt = optArr.optString(i, "").trim()
+                    if (opt.isNotBlank() && opt != "null") add(opt)
+                }
+            }
+        }.take(4)
+        val isConfirmedMatch = graphUiType == "confirmed"
+        if (isConfirmedMatch) {
+            graphCandidateIds = emptyList()
+            graphTurnCount = 0
+            graphLastQuery = null
+        } else {
+            graphCandidateIds = nextCandidateIds
+            graphTurnCount = json.optInt("turns", graphTurnCount + 1)
+            if (graphLastQuery.isNullOrBlank()) {
+                graphLastQuery = lastUserTranscript
+            }
+        }
+
         _thinkingStepsFlow.value = emptyList()
         _agentState.value = AgentState.IDLE
         _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
@@ -4209,6 +4271,9 @@ class AgentVoiceManager(
             playlistName = playlistName,
             playlistTracks = playlistTracks,
             followUpSuggestions = followUps,
+            graphQuestion = graphQuestion,
+            graphOptions = graphOptions,
+            isConfirmedMatch = isConfirmedMatch,
             isFromVoice = false
         )
         persistCurrentChatThread()
