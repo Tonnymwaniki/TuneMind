@@ -1,24 +1,60 @@
 package com.tunemind.app.ui.screens
 
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,40 +69,70 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.tunemind.app.data.local.CrossAppPlayRecorder
+import com.tunemind.app.domain.memory.ListeningPlayDeduplicator
+import com.tunemind.app.domain.model.TrackIdentityResolver
+import com.tunemind.app.domain.vault.DopamineVaultEngine
 import com.tunemind.app.provider.LocalAudioMatch
 import com.tunemind.app.provider.TuneMindInAppPlayer
-import com.tunemind.app.domain.vault.DopamineVaultEngine
+import com.tunemind.app.ui.TrackVaultUiStatus
 import com.tunemind.app.ui.TuneMindViewModel
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
 import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.SongMemorySheetTarget
 import com.tunemind.app.ui.components.StudioAmbientBackground
-import com.tunemind.app.ui.components.LayeredSongArtistBadge
 import com.tunemind.app.ui.components.TuneMindTrackCard
 import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
-import com.tunemind.app.ui.components.rememberResolvedTrackMedia
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class SearchOrigin {
-    HISTORY, LIBRARY, VAULT, LOCAL, CATALOG, DISCOVERY
+private enum class SearchTimeFilter(val label: String, val maxAgeMs: Long) {
+    ANY("Any Time", Long.MAX_VALUE),
+    TODAY("Today", 86_400_000L),
+    WEEK("7 Days", 7L * 86_400_000L),
+    MONTH("30 Days", 30L * 86_400_000L)
 }
 
-private data class UniversalSearchItem(
+private enum class SearchDurationFilter(val label: String) {
+    ANY("Any Length"),
+    SHORT("< 2 min"),
+    STANDARD("2–4 min"),
+    LONG("4+ min")
+}
+
+private enum class SearchSortOrder(val label: String) {
+    RECENT("Recent"),
+    MOST_PLAYED("Most Played"),
+    LONGEST("Duration"),
+    TITLE_AZ("A–Z")
+}
+
+private data class IndexedSearchItem(
     val id: String,
+    val canonicalKey: String,
+    val trackId: String,
     val title: String,
     val artist: String,
     val subtitle: String,
-    val spotifyUri: String?,
     val sourcePkg: String,
-    val origin: SearchOrigin,
+    val sourceLabel: String,
+    val albumArtUrl: String? = null,
     val playCount: Int = 0,
+    val lastActivityMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isPlayed: Boolean = false,
+    val isSaved: Boolean = false,
+    val isInVault: Boolean = false,
+    val isLocal: Boolean = false,
     val vaultId: String? = null,
+    val vaultStatus: TrackVaultUiStatus = TrackVaultUiStatus(),
     val localMatch: LocalAudioMatch? = null,
-    val trackId: String = ""
+    val titleLower: String = title.lowercase(),
+    val artistLower: String = artist.lowercase(),
+    val extraLower: String = subtitle.lowercase()
 )
 
 @Composable
@@ -86,20 +152,27 @@ fun SearchScreen(
     val vaultTracks by vm.vaultState.collectAsState()
     val libraryTracks by vm.crossAppLibraryTracks.collectAsState()
     val playlists by vm.tuneMindPlaylists.collectAsState()
-    val aiCrate by vm.aiDiscoveryCrate.collectAsState()
+    val nowPlaying = homeState.nowPlaying
 
     var query by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableStateOf(0) } // 0=All, 1=History, 2=Library, 3=Vault, 4=Local
+    // 0=All, 1=Played, 2=Saved, 3=Phone Audio, 4=Vault
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showFiltersPanel by remember { mutableStateOf(false) }
+    var timeFilter by remember { mutableStateOf(SearchTimeFilter.ANY) }
+    var durationFilter by remember { mutableStateOf(SearchDurationFilter.ANY) }
+    var sourceFilterPkg by remember { mutableStateOf("ALL") }
+    var sortOrder by remember { mutableStateOf(SearchSortOrder.RECENT) }
+    var resultLimit by remember { mutableIntStateOf(80) }
+
     var hasAudioPerm by remember { mutableStateOf(PermissionUtils.hasAudioStoragePermission(context)) }
     var localAudioTracks by remember { mutableStateOf<List<LocalAudioMatch>>(emptyList()) }
-    var onlineCatalogHits by remember { mutableStateOf<List<com.tunemind.app.provider.OpenCatalogSearchTrack>>(emptyList()) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
-    var inspectedSearchItem by remember { mutableStateOf<UniversalSearchItem?>(null) }
+    var inspectedSearchItem by remember { mutableStateOf<IndexedSearchItem?>(null) }
 
-    val neonCyan = theme.primaryAccent
+    val primaryAccent = theme.primaryAccent
     val libraryTeal = Color(0xFF38BDF8)
     val vaultAmber = Color(0xFFF59E0B)
-    val electricPurple = theme.secondaryAccent
+    val localGreen = Color(0xFF10B981)
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -128,244 +201,294 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(hasAudioPerm, query) {
-        if (hasAudioPerm) {
-            localAudioTracks = withContext(Dispatchers.IO) {
-                TuneMindInAppPlayer.queryLocalAudioLibrary(context, query = query, limit = 80)
+    // Load local audio files ONCE when permission changes — never re-query MediaStore on keystroke
+    LaunchedEffect(hasAudioPerm) {
+        localAudioTracks = if (hasAudioPerm) {
+            withContext(Dispatchers.IO) {
+                TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 200)
             }
         } else {
-            localAudioTracks = emptyList()
+            emptyList()
         }
     }
 
-    LaunchedEffect(query) {
-        val q = query.trim()
-        if (q.length >= 2) {
-            kotlinx.coroutines.delay(320L)
-            val kidsOnly = com.tunemind.app.domain.voice.AgentSettingsStore.kidsModeEnabled.value
-            onlineCatalogHits = withContext(Dispatchers.IO) {
-                com.tunemind.app.provider.UniversalTrackResolver.searchCatalogBlocking(
-                    context = context,
-                    query = q,
-                    limit = 14,
-                    excludeExplicit = kidsOnly
-                )
-            }
-        } else {
-            onlineCatalogHits = emptyList()
-        }
-    }
-
-    val allSearchItems = remember(
+    // Build light O(N) search index OFF the main thread so tapping search opens instantly with zero lag
+    val indexedItems by produceState<List<IndexedSearchItem>>(
+        initialValue = emptyList(),
         historyState.tracks,
         homeState.recentTracks,
         libraryTracks,
         playlists,
         vaultTracks,
-        aiCrate,
         localAudioTracks,
-        onlineCatalogHits
+        selectedTargetPlayer
     ) {
-        val list = mutableListOf<UniversalSearchItem>()
+        value = withContext(Dispatchers.Default) {
+            val map = LinkedHashMap<String, IndexedSearchItem>(256)
+            val nowMs = System.currentTimeMillis()
+            val cfg = DopamineVaultEngine.DEFAULT_CONFIG
 
-        val recents = historyState.tracks.ifEmpty { homeState.recentTracks }
-        recents.forEachIndexed { idx, entry ->
-            val t = entry.title?.trim().orEmpty()
-            if (t.isNotBlank()) {
-                val a = entry.artist?.trim()?.ifBlank { "Unknown Artist" } ?: "Unknown Artist"
-                val canonicalId = entry.canonicalTrackId()
-                val truePlays = vm.resolvePlayCount(t, a, null, canonicalId)
-                    .coerceAtLeast(0)
-                list.add(
-                    UniversalSearchItem(
-                        id = "hist_${entry.entryId}_$idx",
-                        title = t,
-                        artist = a,
-                        subtitle = entry.album?.takeIf { it.isNotBlank() } ?: "History",
-                        spotifyUri = null,
-                        sourcePkg = entry.sourcePackage ?: selectedTargetPlayer,
-                        origin = SearchOrigin.HISTORY,
-                        playCount = truePlays,
-                        trackId = canonicalId
-                    )
-                )
-            }
-        }
-
-        libraryTracks.forEach { lib ->
-            val appName = com.tunemind.app.data.local.CrossAppPlayRecorder.resolveFriendlyPlayerName(lib.primarySourcePackage)
-            list.add(
-                UniversalSearchItem(
+            // 1. Permanent Cross-App Library (fastest canonical source + saved status + duration)
+            for (lib in libraryTracks) {
+                val key = TrackIdentityResolver.buildNormalizedMatchKey(lib.title, lib.artist)
+                val pkg = lib.primarySourcePackage.ifBlank { selectedTargetPlayer }
+                val label = CrossAppPlayRecorder.resolveFriendlyPlayerName(pkg)
+                val sub = listOfNotNull(
+                    label.takeIf { it.isNotBlank() },
+                    lib.album.takeIf { it.isNotBlank() },
+                    formatDurationSearchLabel(lib.durationMs)
+                ).joinToString(" · ")
+                map[key] = IndexedSearchItem(
                     id = "lib_${lib.canonicalTrackKey}",
+                    canonicalKey = key,
+                    trackId = lib.trackId,
                     title = lib.title,
                     artist = lib.artist,
-                    subtitle = if (lib.isLiked) "Liked · $appName" else "$appName Library",
-                    spotifyUri = null,
-                    sourcePkg = lib.primarySourcePackage.ifBlank { selectedTargetPlayer },
-                    origin = SearchOrigin.LIBRARY,
-                    playCount = vm.resolvePlayCount(lib.title, lib.artist, null, lib.trackId),
-                    trackId = lib.trackId
-                )
-            )
-        }
-
-        playlists.forEach { pl ->
-            pl.tracks.forEachIndexed { i, pt ->
-                val canonicalId = pt.trackId.ifBlank {
-                    com.tunemind.app.domain.model.TrackIdentityResolver.buildDeterministicTrackId(pt.title, pt.artist)
-                }
-                list.add(
-                    UniversalSearchItem(
-                        id = "pl_${pl.playlist.playlistId}_${pt.entryId}_$i",
-                        title = pt.title,
-                        artist = pt.artist,
-                        subtitle = "Playlist · ${pl.playlist.name}",
-                        spotifyUri = null,
-                        sourcePkg = pt.sourcePlayer.ifBlank { selectedTargetPlayer },
-                        origin = SearchOrigin.LIBRARY,
-                        playCount = vm.resolvePlayCount(pt.title, pt.artist, null, canonicalId),
-                        trackId = canonicalId
-                    )
+                    subtitle = sub.ifBlank { "TuneMind Library" },
+                    sourcePkg = pkg,
+                    sourceLabel = label,
+                    albumArtUrl = lib.albumArtUrl,
+                    playCount = lib.playCount.coerceAtLeast(0),
+                    lastActivityMs = lib.lastPlayedAtMs,
+                    durationMs = lib.durationMs.coerceAtLeast(0L),
+                    isPlayed = lib.playCount > 0,
+                    isSaved = lib.isLiked,
+                    vaultStatus = vm.resolveTrackVaultStatus(lib.title, lib.artist, null, lib.trackId)
                 )
             }
-        }
 
-        onlineCatalogHits.forEachIndexed { idx, hit ->
-            list.add(
-                UniversalSearchItem(
-                    id = "cat_${hit.trackId}_$idx",
-                    title = hit.title,
-                    artist = hit.artist,
-                    subtitle = "Open Catalog · ${hit.genre}",
-                    spotifyUri = hit.ytmVideoId,
-                    sourcePkg = selectedTargetPlayer,
-                    origin = SearchOrigin.CATALOG,
-                    playCount = vm.resolvePlayCount(hit.title, hit.artist, null, hit.trackId),
-                    trackId = hit.trackId
+            // 2. Recent observed history
+            val recents = historyState.tracks.ifEmpty { homeState.recentTracks }
+            for (entry in recents) {
+                val t = entry.title?.trim().orEmpty()
+                if (t.isBlank()) continue
+                val a = entry.artist?.trim()?.ifBlank { "Unknown Artist" } ?: "Unknown Artist"
+                val key = TrackIdentityResolver.buildNormalizedMatchKey(t, a)
+                val pkg = entry.sourcePackage?.ifBlank { null } ?: selectedTargetPlayer
+                val label = CrossAppPlayRecorder.resolveFriendlyPlayerName(pkg)
+                val canonicalId = entry.canonicalTrackId()
+                val seenMs = entry.lastObservedAppearanceAtMs ?: 0L
+                val existing = map[key]
+                if (existing != null) {
+                    if (seenMs > existing.lastActivityMs || !existing.isPlayed) {
+                        map[key] = existing.copy(
+                            lastActivityMs = maxOf(existing.lastActivityMs, seenMs),
+                            isPlayed = true,
+                            playCount = maxOf(existing.playCount, entry.distinctAppearanceCount)
+                        )
+                    }
+                } else {
+                    map[key] = IndexedSearchItem(
+                        id = "hist_${entry.entryId}",
+                        canonicalKey = key,
+                        trackId = canonicalId,
+                        title = t,
+                        artist = a,
+                        subtitle = listOfNotNull(label, entry.album?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                        sourcePkg = pkg,
+                        sourceLabel = label,
+                        playCount = entry.distinctAppearanceCount.coerceAtLeast(1),
+                        lastActivityMs = seenMs,
+                        isPlayed = true,
+                        vaultStatus = vm.resolveTrackVaultStatus(t, a, null, canonicalId)
+                    )
+                }
+            }
+
+            // 3. TuneMind Playlists tracks
+            for (pl in playlists) {
+                for (pt in pl.tracks) {
+                    val key = TrackIdentityResolver.buildNormalizedMatchKey(pt.title, pt.artist)
+                    val existing = map[key]
+                    if (existing == null) {
+                        val pkg = pt.sourcePlayer.ifBlank { selectedTargetPlayer }
+                        val label = CrossAppPlayRecorder.resolveFriendlyPlayerName(pkg)
+                        val cid = pt.trackId.ifBlank {
+                            TrackIdentityResolver.buildDeterministicTrackId(pt.title, pt.artist)
+                        }
+                        map[key] = IndexedSearchItem(
+                            id = "pl_${pl.playlist.playlistId}_${pt.entryId}",
+                            canonicalKey = key,
+                            trackId = cid,
+                            title = pt.title,
+                            artist = pt.artist,
+                            subtitle = "Playlist · ${pl.playlist.name}",
+                            sourcePkg = pkg,
+                            sourceLabel = label,
+                            lastActivityMs = maxOf(pl.playlist.updatedAtMs, pt.addedAtMs),
+                            vaultStatus = vm.resolveTrackVaultStatus(pt.title, pt.artist, null, cid)
+                        )
+                    }
+                }
+            }
+
+            // 4. Dopamine Vault tracks
+            for (vt in vaultTracks) {
+                val key = TrackIdentityResolver.buildNormalizedMatchKey(vt.title, vt.artist)
+                val entryFresh = (100 - vt.satietyScore.coerceIn(40, 99)).coerceIn(1, cfg.enterRestingFreshnessThreshold)
+                val entryExp = cfg.eMax * (1f - entryFresh / 100f)
+                val eExit = kotlin.math.max(0.05f, cfg.eMax * (1f - cfg.graduateToFreshFreshnessThreshold / 100f))
+                val safeTotal = vt.totalDays.coerceIn(0.5f, 14f)
+                val lambda = (kotlin.math.ln(kotlin.math.max(eExit + 0.1f, entryExp) / eExit) / safeTotal).coerceIn(0.08f, 1.5f)
+                val elapsedDays = kotlin.math.max(0L, nowMs - vt.quarantinedAtMs).toDouble() / DopamineVaultEngine.DAY_MS.toDouble()
+                val expNow = (entryExp * kotlin.math.exp(-lambda.toDouble() * elapsedDays)).toFloat()
+                val fresh = DopamineVaultEngine.computeFreshnessScore(expNow, cfg.eMax)
+                val progress = DopamineVaultEngine.computeRecoveryProgress(
+                    fresh,
+                    DopamineVaultEngine.VaultSongState.RESTING,
+                    entryFresh,
+                    cfg
                 )
-            )
-        }
+                val cid = vt.resolvedCanonicalTrackId()
+                val existing = map[key]
+                val vStatus = vm.resolveTrackVaultStatus(vt.title, vt.artist, null, cid)
+                if (existing != null) {
+                    map[key] = existing.copy(
+                        isInVault = true,
+                        vaultId = vt.id,
+                        vaultStatus = vStatus,
+                        lastActivityMs = maxOf(existing.lastActivityMs, vt.quarantinedAtMs)
+                    )
+                } else {
+                    val pkg = vt.sourcePackage.ifBlank { selectedTargetPlayer }
+                    val label = CrossAppPlayRecorder.resolveFriendlyPlayerName(pkg)
+                    map[key] = IndexedSearchItem(
+                        id = "vault_${vt.id}",
+                        canonicalKey = key,
+                        trackId = cid,
+                        title = vt.title,
+                        artist = vt.artist,
+                        subtitle = "$label · ${(progress * 100f).toInt().coerceIn(0, 100)}% recovered",
+                        sourcePkg = pkg,
+                        sourceLabel = label,
+                        lastActivityMs = vt.quarantinedAtMs,
+                        isInVault = true,
+                        vaultId = vt.id,
+                        vaultStatus = vStatus
+                    )
+                }
+            }
 
-        val nowMs = System.currentTimeMillis()
-        val cfg = DopamineVaultEngine.DEFAULT_CONFIG
-        vaultTracks.forEach { vt ->
-            val entryFresh = (100 - vt.satietyScore.coerceIn(40, 99)).coerceIn(1, cfg.enterRestingFreshnessThreshold)
-            val entryExp = cfg.eMax * (1f - entryFresh / 100f)
-            val eExit = kotlin.math.max(0.05f, cfg.eMax * (1f - cfg.graduateToFreshFreshnessThreshold / 100f))
-            val safeTotal = vt.totalDays.coerceIn(0.5f, 14f)
-            val lambda = (kotlin.math.ln(kotlin.math.max(eExit + 0.1f, entryExp) / eExit) / safeTotal).coerceIn(0.08f, 1.5f)
-            val elapsedDays = kotlin.math.max(0L, nowMs - vt.quarantinedAtMs).toDouble() / DopamineVaultEngine.DAY_MS.toDouble()
-            val expNow = (entryExp * kotlin.math.exp(-lambda.toDouble() * elapsedDays)).toFloat()
-            val fresh = DopamineVaultEngine.computeFreshnessScore(expNow, cfg.eMax)
-            val progress = DopamineVaultEngine.computeRecoveryProgress(
-                fresh,
-                DopamineVaultEngine.VaultSongState.RESTING,
-                entryFresh,
-                cfg
-            )
-            val statusLabel = DopamineVaultEngine.computeStatusLabel(
-                DopamineVaultEngine.VaultSongState.RESTING,
-                fresh,
-                progress
-            )
-            val pct = (progress * 100f).toInt().coerceIn(0, 100)
-            val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(vt.spotifyUri)
-            val canonicalId = vt.resolvedCanonicalTrackId()
-            list.add(
-                UniversalSearchItem(
-                    id = "vault_${vt.id}",
-                    title = vt.title,
-                    artist = vt.artist,
-                    subtitle = "$statusLabel · $pct% recovered",
-                    spotifyUri = cleanUri,
-                    sourcePkg = vt.sourcePackage.ifBlank { selectedTargetPlayer },
-                    origin = SearchOrigin.VAULT,
-                    playCount = vm.resolvePlayCount(vt.title, vt.artist, cleanUri, canonicalId),
-                    vaultId = vt.id,
-                    trackId = canonicalId
-                )
-            )
-        }
+            // 5. Phone Audio local files
+            for (local in localAudioTracks) {
+                val artist = local.artist.ifBlank { "Device Audio" }
+                val key = TrackIdentityResolver.buildNormalizedMatchKey(local.title, artist)
+                val existing = map[key]
+                if (existing != null) {
+                    map[key] = existing.copy(
+                        isLocal = true,
+                        localMatch = local,
+                        durationMs = if (existing.durationMs > 0L) existing.durationMs else local.durationMs.coerceAtLeast(0L)
+                    )
+                } else {
+                    val cid = TrackIdentityResolver.buildDeterministicTrackId(local.title, artist)
+                    val durText = formatDurationSearchLabel(local.durationMs)
+                    map[key] = IndexedSearchItem(
+                        id = "loc_${local.contentUri}",
+                        canonicalKey = key,
+                        trackId = cid,
+                        title = local.title,
+                        artist = artist,
+                        subtitle = listOfNotNull("Phone Audio", local.album.takeIf { it.isNotBlank() }, durText).joinToString(" · "),
+                        sourcePkg = context.packageName,
+                        sourceLabel = "Phone Audio",
+                        durationMs = local.durationMs.coerceAtLeast(0L),
+                        isLocal = true,
+                        localMatch = local,
+                        vaultStatus = vm.resolveTrackVaultStatus(local.title, artist, null, cid)
+                    )
+                }
+            }
 
-        aiCrate.filter { !it.isDismissed }.forEach { ai ->
-            val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(ai.spotifyUri)
-            val canonicalId = ai.resolvedCanonicalTrackId()
-            list.add(
-                UniversalSearchItem(
-                    id = "ai_${ai.id}",
-                    title = ai.title,
-                    artist = ai.artist,
-                    subtitle = "For You Pick",
-                    spotifyUri = cleanUri,
-                    sourcePkg = selectedTargetPlayer,
-                    origin = SearchOrigin.DISCOVERY,
-                    playCount = vm.resolvePlayCount(ai.title, ai.artist, cleanUri, canonicalId),
-                    trackId = canonicalId
-                )
-            )
-        }
-
-        localAudioTracks.forEachIndexed { i, local ->
-            val localArtist = local.artist.ifBlank { "Device Audio" }
-            val canonicalId = com.tunemind.app.domain.model.TrackIdentityResolver.buildDeterministicTrackId(
-                title = local.title,
-                artist = localArtist
-            )
-            list.add(
-                UniversalSearchItem(
-                    id = "loc_${local.contentUri}_$i",
-                    title = local.title,
-                    artist = localArtist,
-                    subtitle = local.album.ifBlank { "Local Audio" },
-                    spotifyUri = null,
-                    sourcePkg = context.packageName,
-                    origin = SearchOrigin.LOCAL,
-                    playCount = vm.resolvePlayCount(local.title, localArtist, null, canonicalId),
-                    localMatch = local,
-                    trackId = canonicalId
-                )
-            )
-        }
-
-        list.distinctBy {
-            "${it.origin.name}:${com.tunemind.app.domain.memory.ListeningPlayDeduplicator.canonicalTrackKey(it.title, it.artist)}"
+            map.values.toList()
         }
     }
 
-    val filteredItems = remember(allSearchItems, query, selectedTab) {
+    val availableSourceFilters = remember(indexedItems) {
+        indexedItems
+            .map { it.sourcePkg to it.sourceLabel }
+            .distinctBy { it.first }
+            .sortedBy { it.second }
+    }
+
+    val activeFacetCount = remember(timeFilter, durationFilter, sourceFilterPkg, sortOrder) {
+        var c = 0
+        if (timeFilter != SearchTimeFilter.ANY) c++
+        if (durationFilter != SearchDurationFilter.ANY) c++
+        if (sourceFilterPkg != "ALL") c++
+        if (sortOrder != SearchSortOrder.RECENT) c++
+        c
+    }
+
+    // Ultra-fast <1ms single-pass filter over already-prepared SearchIndexItems
+    val filteredItems = remember(
+        indexedItems,
+        query,
+        selectedTab,
+        timeFilter,
+        durationFilter,
+        sourceFilterPkg,
+        sortOrder
+    ) {
         val cleanQuery = query.trim().lowercase()
-        val tabMatched = allSearchItems.filter { item ->
+        val nowMs = System.currentTimeMillis()
+        val timeCutoff = if (timeFilter == SearchTimeFilter.ANY) 0L else nowMs - timeFilter.maxAgeMs
+
+        val matched = indexedItems.filter { item ->
             val tabOk = when (selectedTab) {
-                1 -> item.origin == SearchOrigin.HISTORY
-                2 -> item.origin == SearchOrigin.LIBRARY
-                3 -> item.origin == SearchOrigin.VAULT
-                4 -> item.origin == SearchOrigin.LOCAL
+                1 -> item.isPlayed
+                2 -> item.isSaved
+                3 -> item.isLocal
+                4 -> item.isInVault
                 else -> true
             }
             if (!tabOk) return@filter false
-            if (cleanQuery.isEmpty()) return@filter true
-            item.title.lowercase().contains(cleanQuery) ||
-                item.artist.lowercase().contains(cleanQuery) ||
-                item.subtitle.lowercase().contains(cleanQuery)
-        }
-        if (selectedTab != 0) {
-            tabMatched
-        } else {
-            val deduped = mutableListOf<UniversalSearchItem>()
-            for (item in tabMatched) {
-                val dup = deduped.any { prev ->
-                    com.tunemind.app.domain.memory.ListeningPlayDeduplicator.isSameTrack(
-                        prev.title, prev.artist, prev.spotifyUri,
-                        item.title, item.artist, item.spotifyUri
-                    )
-                }
-                if (!dup) deduped.add(item)
+
+            if (sourceFilterPkg != "ALL" && !item.sourcePkg.equals(sourceFilterPkg, ignoreCase = true)) {
+                return@filter false
             }
-            deduped
+
+            if (timeFilter != SearchTimeFilter.ANY && item.lastActivityMs < timeCutoff) {
+                return@filter false
+            }
+
+            if (durationFilter != SearchDurationFilter.ANY) {
+                val d = item.durationMs
+                val durOk = when (durationFilter) {
+                    SearchDurationFilter.SHORT -> d in 1L..119_999L
+                    SearchDurationFilter.STANDARD -> d in 120_000L..240_000L
+                    SearchDurationFilter.LONG -> d > 240_000L
+                    SearchDurationFilter.ANY -> true
+                }
+                if (!durOk) return@filter false
+            }
+
+            if (cleanQuery.isEmpty()) return@filter true
+            item.titleLower.contains(cleanQuery) ||
+                item.artistLower.contains(cleanQuery) ||
+                item.extraLower.contains(cleanQuery) ||
+                item.sourceLabel.lowercase().contains(cleanQuery)
+        }
+
+        when (sortOrder) {
+            SearchSortOrder.RECENT -> matched.sortedWith(
+                compareByDescending<IndexedSearchItem> { it.lastActivityMs }.thenByDescending { it.playCount }
+            )
+            SearchSortOrder.MOST_PLAYED -> matched.sortedWith(
+                compareByDescending<IndexedSearchItem> { it.playCount }.thenByDescending { it.lastActivityMs }
+            )
+            SearchSortOrder.LONGEST -> matched.sortedWith(
+                compareByDescending<IndexedSearchItem> { it.durationMs }.thenByDescending { it.lastActivityMs }
+            )
+            SearchSortOrder.TITLE_AZ -> matched.sortedBy { it.titleLower }
         }
     }
 
-    fun playUniversalItem(item: UniversalSearchItem) {
+    val visibleSlice = remember(filteredItems, resultLimit) {
+        if (filteredItems.size > resultLimit) filteredItems.take(resultLimit) else filteredItems
+    }
+
+    fun playSearchItem(item: IndexedSearchItem) {
         if (item.localMatch != null) {
             val played = TuneMindInAppPlayer.playLocalUri(
                 context = context,
@@ -386,7 +509,7 @@ fun SearchScreen(
                 return
             }
         }
-        onPlayTrack(item.title, item.artist, item.spotifyUri, item.sourcePkg)
+        onPlayTrack(item.title, item.artist, null, item.sourcePkg)
         feedbackBanner = "Starting \"${item.title}\"…"
     }
 
@@ -398,27 +521,30 @@ fun SearchScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
-            // Top bar with Search Input
+            // Top bar with Lightweight Search Input + Filter Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color(0xFFF8FAFC)
+                        tint = theme.primaryText
                     )
                 }
 
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = {
+                        query = it
+                        resultLimit = 80
+                    },
                     placeholder = {
                         Text(
-                            text = "Search songs, artists, or playlists",
-                            color = Color.White.copy(alpha = 0.45f),
+                            text = "Filter played & detected songs…",
+                            color = theme.secondaryText.copy(alpha = 0.65f),
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -428,7 +554,7 @@ fun SearchScreen(
                         Icon(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = null,
-                            tint = neonCyan,
+                            tint = primaryAccent,
                             modifier = Modifier.size(20.dp)
                         )
                     },
@@ -438,7 +564,7 @@ fun SearchScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Clear",
-                                    tint = Color.White.copy(alpha = 0.68f),
+                                    tint = theme.secondaryText,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -449,43 +575,199 @@ fun SearchScreen(
                     keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                     shape = RoundedCornerShape(24.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color(0xFFFAFAFA),
-                        unfocusedTextColor = Color(0xFFFAFAFA),
-                        focusedContainerColor = theme.cardSurface.copy(alpha = 0.92f),
-                        unfocusedContainerColor = theme.cardSurface.copy(alpha = 0.72f),
-                        focusedBorderColor = neonCyan.copy(alpha = 0.65f),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.10f),
-                        cursorColor = neonCyan
+                        focusedTextColor = theme.primaryText,
+                        unfocusedTextColor = theme.primaryText,
+                        focusedContainerColor = theme.cardSurface.copy(alpha = 0.90f),
+                        unfocusedContainerColor = theme.cardSurface.copy(alpha = 0.68f),
+                        focusedBorderColor = primaryAccent.copy(alpha = 0.65f),
+                        unfocusedBorderColor = theme.border.copy(alpha = 0.45f),
+                        cursorColor = primaryAccent
                     ),
                     modifier = Modifier.weight(1f)
                 )
+
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (showFiltersPanel || activeFacetCount > 0) primaryAccent.copy(alpha = 0.18f)
+                            else theme.cardSurface.copy(alpha = 0.72f)
+                        )
+                        .border(
+                            1.dp,
+                            if (showFiltersPanel || activeFacetCount > 0) primaryAccent.copy(alpha = 0.55f)
+                            else theme.border.copy(alpha = 0.45f),
+                            CircleShape
+                        )
+                        .clickable { showFiltersPanel = !showFiltersPanel },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Filters",
+                        tint = if (showFiltersPanel || activeFacetCount > 0) primaryAccent else theme.primaryText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
             MagicalSegmentedTabs(
                 tabs = listOf(
-                    MagicalTabItem("All", neonCyan),
-                    MagicalTabItem("History", electricPurple),
-                    MagicalTabItem("Library", libraryTeal),
-                    MagicalTabItem("Vault", vaultAmber),
-                    MagicalTabItem("Local", theme.primaryAccent)
+                    MagicalTabItem("All", primaryAccent),
+                    MagicalTabItem("Played", libraryTeal),
+                    MagicalTabItem("Saved", Color(0xFFFB7185)),
+                    MagicalTabItem("Phone", localGreen),
+                    MagicalTabItem("Vault", vaultAmber)
                 ),
                 selectedIndex = selectedTab,
-                onSelectTab = { selectedTab = it },
-                height = 42.dp
+                onSelectTab = {
+                    selectedTab = it
+                    resultLimit = 80
+                },
+                height = 40.dp
             )
+
+            // Expandable Multi-Facet Filter Drawer (Time · Duration · Player · Sort)
+            AnimatedVisibility(visible = showFiltersPanel) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(theme.cardSurface.copy(alpha = 0.85f))
+                        .border(0.8.dp, theme.border.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (activeFacetCount > 0) "Filters ($activeFacetCount active)" else "Filter Songs",
+                            color = theme.primaryText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (activeFacetCount > 0) {
+                            Text(
+                                text = "Reset",
+                                color = primaryAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        timeFilter = SearchTimeFilter.ANY
+                                        durationFilter = SearchDurationFilter.ANY
+                                        sourceFilterPkg = "ALL"
+                                        sortOrder = SearchSortOrder.RECENT
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    // Time Filter Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SearchTimeFilter.entries.forEach { tf ->
+                            SearchFacetChip(
+                                label = tf.label,
+                                selected = timeFilter == tf,
+                                accent = primaryAccent,
+                                onClick = { timeFilter = tf }
+                            )
+                        }
+                    }
+
+                    // Duration Filter Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SearchDurationFilter.entries.forEach { df ->
+                            SearchFacetChip(
+                                label = df.label,
+                                selected = durationFilter == df,
+                                accent = libraryTeal,
+                                onClick = { durationFilter = df }
+                            )
+                        }
+                    }
+
+                    // Player Filter Row
+                    if (availableSourceFilters.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SearchFacetChip(
+                                label = "All Players",
+                                selected = sourceFilterPkg == "ALL",
+                                accent = localGreen,
+                                onClick = { sourceFilterPkg = "ALL" }
+                            )
+                            availableSourceFilters.forEach { (pkg, label) ->
+                                SearchFacetChip(
+                                    label = label,
+                                    selected = sourceFilterPkg.equals(pkg, ignoreCase = true),
+                                    accent = localGreen,
+                                    onClick = { sourceFilterPkg = pkg }
+                                )
+                            }
+                        }
+                    }
+
+                    // Sort Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Sort:",
+                            color = theme.textMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(end = 2.dp)
+                        )
+                        SearchSortOrder.entries.forEach { so ->
+                            SearchFacetChip(
+                                label = so.label,
+                                selected = sortOrder == so,
+                                accent = vaultAmber,
+                                onClick = { sortOrder = so }
+                            )
+                        }
+                    }
+                }
+            }
 
             if (!feedbackBanner.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = neonCyan.copy(alpha = 0.14f),
+                    color = primaryAccent.copy(alpha = 0.14f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = feedbackBanner!!,
-                        color = Color(0xFFF8FAFC),
+                        color = theme.primaryText,
                         fontSize = 12.5.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
@@ -494,19 +776,19 @@ fun SearchScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (selectedTab == 4 && !hasAudioPerm) {
-                SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = theme.primaryAccent) {
+            if (selectedTab == 3 && !hasAudioPerm) {
+                SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = localGreen) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Allow Local Audio Access",
+                            text = "Allow Phone Audio Access",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
+                            color = theme.primaryText
                         )
                         Text(
-                            text = "Grant audio library access so TuneMind can search and play songs stored directly on your device.",
+                            text = "Grant audio library access so TuneMind can index and play songs stored on your device.",
                             fontSize = 13.sp,
-                            color = Color(0xFFD6D1E6),
+                            color = theme.secondaryText,
                             lineHeight = 19.sp
                         )
                         Button(
@@ -519,12 +801,12 @@ fun SearchScreen(
                             },
                             shape = RoundedCornerShape(28.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = neonCyan,
-                                contentColor = Color(0xFF0D0D0D)
+                                containerColor = localGreen,
+                                contentColor = Color(0xFF06100C)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(48.dp)
                         ) {
                             Text("Allow Audio Access", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
@@ -542,28 +824,45 @@ fun SearchScreen(
                         Icon(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.40f),
+                            tint = theme.secondaryText.copy(alpha = 0.45f),
                             modifier = Modifier.size(34.dp)
                         )
                         Text(
-                            text = if (query.isBlank()) "Nothing in this category yet" else "No matches for \"$query\"",
-                            color = Color(0xFFF8FAFC),
+                            text = if (query.isBlank() && activeFacetCount == 0) {
+                                "No songs indexed in this tab yet"
+                            } else {
+                                "No matching songs found"
+                            },
+                            color = theme.primaryText,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        if (query.isNotBlank()) {
+                        if (activeFacetCount > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    timeFilter = SearchTimeFilter.ANY
+                                    durationFilter = SearchDurationFilter.ANY
+                                    sourceFilterPkg = "ALL"
+                                    sortOrder = SearchSortOrder.RECENT
+                                },
+                                shape = RoundedCornerShape(24.dp),
+                                border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.5f))
+                            ) {
+                                Text("Clear Filters", color = primaryAccent, fontSize = 12.5.sp)
+                            }
+                        } else if (query.isNotBlank()) {
                             OutlinedButton(
                                 onClick = {
                                     onAskAgentAboutTrack(query.trim(), "", 90, null)
                                     onBack()
                                 },
-                                shape = RoundedCornerShape(28.dp),
-                                border = BorderStroke(1.dp, neonCyan.copy(alpha = 0.5f))
+                                shape = RoundedCornerShape(24.dp),
+                                border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.5f))
                             ) {
                                 Text(
-                                    text = "Ask TuneMind for \"$query\"",
-                                    color = neonCyan,
-                                    fontSize = 13.sp,
+                                    text = "Ask TuneMind for \"${query.trim()}\"",
+                                    color = primaryAccent,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -571,131 +870,214 @@ fun SearchScreen(
                     }
                 }
             } else {
-                Text(
-                    text = "${filteredItems.size} ${if (filteredItems.size == 1) "result" else "results"}",
-                    color = Color(0xFFB8B2CC),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${filteredItems.size} ${if (filteredItems.size == 1) "song" else "songs"}",
+                        color = theme.secondaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (activeFacetCount > 0) {
+                        val activeSummary = listOfNotNull(
+                            timeFilter.takeIf { it != SearchTimeFilter.ANY }?.label,
+                            durationFilter.takeIf { it != SearchDurationFilter.ANY }?.label,
+                            availableSourceFilters.firstOrNull { it.first.equals(sourceFilterPkg, true) }?.second
+                        ).joinToString(" · ")
+                        if (activeSummary.isNotBlank()) {
+                            Text(
+                                text = activeSummary,
+                                color = primaryAccent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                    contentPadding = PaddingValues(bottom = 28.dp)
                 ) {
-                    itemsIndexed(filteredItems, key = { idx, item -> "search_${item.id}_$idx" }) { _, item ->
-                        val accent = when (item.origin) {
-                            SearchOrigin.LIBRARY -> libraryTeal
-                            SearchOrigin.CATALOG -> Color(0xFF10B981)
-                            SearchOrigin.VAULT -> vaultAmber
-                            SearchOrigin.LOCAL -> neonCyan
-                            SearchOrigin.DISCOVERY -> electricPurple
-                            SearchOrigin.HISTORY -> theme.primaryAccent
+                    itemsIndexed(
+                        items = visibleSlice,
+                        key = { _, item -> item.id },
+                        contentType = { _, _ -> "search_track" }
+                    ) { _, item ->
+                        val isPlayingNow = nowPlaying?.isPlaying == true &&
+                            ListeningPlayDeduplicator.isSameTrack(
+                                nowPlaying.title,
+                                nowPlaying.artist,
+                                nowPlaying.spotifyUri,
+                                item.title,
+                                item.artist,
+                                null
+                            )
+                        val accent = when {
+                            isPlayingNow -> localGreen
+                            item.isInVault -> vaultAmber
+                            item.isLocal -> localGreen
+                            else -> primaryAccent
                         }
-                        val accuratePlayCount = vm.resolvePlayCount(
-                            item.title,
-                            item.artist,
-                            item.spotifyUri,
-                            item.trackId
+                        TuneMindTrackCard(
+                            title = item.title,
+                            artist = item.artist,
+                            subtitle = item.subtitle,
+                            appLabel = item.sourceLabel,
+                            playCount = item.playCount,
+                            showUnplayedLabel = true,
+                            zeroPlayLabel = if (item.isLocal) "On device" else "Saved in TuneMind",
+                            isCurrentlyPlaying = isPlayingNow,
+                            freshnessPercent = item.vaultStatus.freshnessPercent.takeIf { item.playCount > 0 || item.isInVault },
+                            isCoolingDown = item.isInVault || item.vaultStatus.isCoolingDown,
+                            cooldownRemainingLabel = item.vaultStatus.cooldownRemainingLabel,
+                            recoveryPercent = item.vaultStatus.recoveryPercent.takeIf { item.isInVault },
+                            accentColor = accent,
+                            albumArtUrl = item.albumArtUrl,
+                            trackId = item.trackId,
+                            trailingActions = {
+                                IconButton(
+                                    onClick = {
+                                        vm.saveTrackToCrossAppLiked(
+                                            title = item.title,
+                                            artist = item.artist,
+                                            sourcePkg = item.sourcePkg,
+                                            trackId = item.trackId,
+                                            albumArtUrl = item.albumArtUrl,
+                                            durationMs = item.durationMs
+                                        )
+                                        feedbackBanner = if (item.isSaved) {
+                                            "Removed \"${item.title}\" from Saved"
+                                        } else {
+                                            "Saved \"${item.title}\" to TuneMind Library"
+                                        }
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = "Save to Library",
+                                        tint = if (item.isSaved) Color(0xFFFB7185) else theme.secondaryText.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            },
+                            onPlayClick = { playSearchItem(item) },
+                            onCardClick = { inspectedSearchItem = item },
+                            onMoreClick = { inspectedSearchItem = item }
                         )
-                        if (item.vaultId != null) {
-                            val vStatus = vm.resolveTrackVaultStatus(item.title, item.artist, item.spotifyUri, item.trackId)
-                            TuneMindTrackCard(
-                                title = item.title,
-                                artist = item.artist,
-                                playCount = accuratePlayCount,
-                                showUnplayedLabel = true,
-                                isCurrentlyPlaying = vm.isTrackCurrentlyPlaying(item.title, item.artist, item.spotifyUri),
-                                freshnessPercent = vStatus.freshnessPercent,
-                                isCoolingDown = true,
-                                cooldownRemainingLabel = vStatus.cooldownRemainingLabel ?: item.subtitle,
-                                recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
-                                accentColor = vaultAmber,
-                                spotifyUri = item.spotifyUri,
-                                trackId = item.trackId,
-                                trailingActions = {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(neonCyan.copy(alpha = 0.12f))
-                                            .clickable {
-                                                vm.restoreFromVault(item.vaultId)
-                                                feedbackBanner = "Restored \"${item.title}\" from Vault"
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("Restore", color = neonCyan, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                    }
-                                },
-                                onPlayClick = { playUniversalItem(item) },
-                                onCardClick = { inspectedSearchItem = item },
-                                onMoreClick = { inspectedSearchItem = item }
-                            )
-                        } else {
-                            val vStatus = vm.resolveTrackVaultStatus(item.title, item.artist, item.spotifyUri, item.trackId)
-                            TuneMindTrackCard(
-                                title = item.title,
-                                artist = item.artist,
-                                subtitle = item.subtitle,
-                                playCount = accuratePlayCount,
-                                showUnplayedLabel = true,
-                                isCurrentlyPlaying = vm.isTrackCurrentlyPlaying(item.title, item.artist, item.spotifyUri),
-                                freshnessPercent = vStatus.freshnessPercent,
-                                isCoolingDown = vStatus.isCoolingDown,
-                                cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
-                                recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
-                                accentColor = accent,
-                                spotifyUri = item.spotifyUri,
-                                trackId = item.trackId,
-                                onPlayClick = { playUniversalItem(item) },
-                                onCardClick = { inspectedSearchItem = item },
-                                onMoreClick = { inspectedSearchItem = item }
-                            )
+                    }
+
+                    if (filteredItems.size > visibleSlice.size) {
+                        item(key = "load_more_search") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = { resultLimit += 80 },
+                                    shape = RoundedCornerShape(20.dp),
+                                    border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = "Show more (${filteredItems.size - visibleSlice.size} remaining)",
+                                        color = primaryAccent,
+                                        fontSize = 12.5.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-
-        inspectedSearchItem?.let { sel ->
-            val vStatus = vm.resolveTrackVaultStatus(sel.title, sel.artist, sel.spotifyUri, sel.trackId)
-            val accurateCount = vm.resolvePlayCount(sel.title, sel.artist, sel.spotifyUri, sel.trackId)
-            UniversalSongMemoryProfileSheet(
-                target = SongMemorySheetTarget(
-                    title = sel.title,
-                    artist = sel.artist,
-                    recordingId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
-                        trackId = sel.trackId,
-                        spotifyUri = sel.spotifyUri,
-                        title = sel.title,
-                        artist = sel.artist
-                    ),
-                    trackId = sel.trackId,
-                    spotifyUri = sel.spotifyUri,
-                    sourcePackage = sel.sourcePkg,
-                    playCountHint = accurateCount,
-                    vaultStatusHint = vStatus
-                ),
-                vm = vm,
-                onDismiss = { inspectedSearchItem = null },
-                onPlayNow = { playUniversalItem(sel) },
-                onMoveToResting = if (!vStatus.isCoolingDown && !vStatus.isInVault) {
-                    {
-                        vm.toggleTrackVaultStatus(sel.title, sel.artist, sel.sourcePkg, sel.spotifyUri, sel.trackId)
-                        feedbackBanner = "Moved \"${sel.title}\" to Resting"
-                    }
-                } else null,
-                onMoveToFresh = if (vStatus.isCoolingDown || vStatus.isInVault) {
-                    {
-                        vm.toggleTrackFreshStatus(sel.title, sel.artist, sel.sourcePkg, sel.spotifyUri, sel.trackId)
-                        feedbackBanner = "Moved \"${sel.title}\" back to Fresh"
-                    }
-                } else null,
-                onAskAgent = {
-                    onAskAgentAboutTrack(sel.title, sel.artist, vStatus.freshnessPercent, sel.spotifyUri)
-                    onBack()
-                },
-                onSyncAtmosphere = { vm.syncAtmosphereToTrack(sel.title, sel.artist) }
-            )
-        }
     }
+
+    inspectedSearchItem?.let { item ->
+        val vStatus = vm.resolveTrackVaultStatus(item.title, item.artist, null, item.trackId)
+        UniversalSongMemoryProfileSheet(
+            target = SongMemorySheetTarget(
+                title = item.title,
+                artist = item.artist,
+                trackId = item.trackId,
+                sourcePackage = item.sourcePkg,
+                albumArtUrl = item.albumArtUrl,
+                playCountHint = item.playCount,
+                vaultStatusHint = vStatus
+            ),
+            vm = vm,
+            onDismiss = { inspectedSearchItem = null },
+            onPlayNow = { playSearchItem(item) },
+            onMoveToResting = if (!vStatus.isInVault) {
+                {
+                    vm.quarantineTrack(
+                        title = item.title,
+                        artist = item.artist,
+                        sourcePackage = item.sourcePkg,
+                        trackId = item.trackId
+                    )
+                    feedbackBanner = "Moved \"${item.title}\" to Resting Vault"
+                }
+            } else null,
+            onMoveToFresh = if (vStatus.isInVault && !vStatus.vaultId.isNullOrBlank()) {
+                {
+                    vm.restoreFromVault(vStatus.vaultId)
+                    feedbackBanner = "Restored \"${item.title}\" to Fresh"
+                }
+            } else null,
+            onAskAgent = {
+                onAskAgentAboutTrack(item.title, item.artist, vStatus.freshnessPercent, null)
+                onBack()
+            },
+            onSyncAtmosphere = {
+                vm.syncAtmosphereToTrack(item.title, item.artist)
+                feedbackBanner = "Synced TuneMind atmosphere to \"${item.title}\""
+            }
+        )
+    }
+}
+
+@Composable
+private fun SearchFacetChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val theme = LocalAdaptiveTheme.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) accent.copy(alpha = 0.20f) else theme.elevatedSurface.copy(alpha = 0.6f))
+            .border(
+                width = 0.8.dp,
+                color = if (selected) accent else theme.border.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) theme.primaryText else theme.secondaryText,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+private fun formatDurationSearchLabel(ms: Long): String? {
+    if (ms <= 0L) return null
+    val sec = ms / 1000L
+    return "%d:%02d".format(sec / 60L, sec % 60L)
 }

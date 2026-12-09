@@ -2,8 +2,8 @@
 <resources>
     <!-- Starting Theme (Native OS SplashScreen API) -->
     <style name="Theme.App.Starting" parent="Theme.SplashScreen">
-        <!-- Exact deep indigo background color -->
-        <item name="windowSplashScreenBackground">#07020F</item>
+        <!-- Exact dark emerald-obsidian background matching TuneMind emblem -->
+        <item name="windowSplashScreenBackground">#001311</item>
         <!-- Crisp 100dp centered logo inside 180dp safe canvas -->
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_tunemind_logo_splash</item>
         <!-- Transition to main theme -->
@@ -17,13 +17,13 @@
         <item name="colorOnPrimary">@color/black</item>
         <item name="colorSecondary">@color/tunemind_cyan</item>
         <item name="colorOnSecondary">@color/black</item>
-        <item name="android:windowBackground">#07020F</item>
-        <item name="android:colorBackground">#07020F</item>
+        <item name="android:windowBackground">#001311</item>
+        <item name="android:colorBackground">#001311</item>
         <item name="colorSurface">@color/tunemind_surface_l1</item>
         <item name="colorOnSurface">@color/tunemind_text_primary</item>
         <item name="colorOnSurfaceVariant">@color/tunemind_text_secondary</item>
-        <item name="android:statusBarColor">#07020F</item>
-        <item name="android:navigationBarColor">#07020F</item>
+        <item name="android:statusBarColor">#001311</item>
+        <item name="android:navigationBarColor">#001311</item>
     </style>
 
     <style name="Widget.TuneMind.Card" parent="Widget.MaterialComponents.CardView">

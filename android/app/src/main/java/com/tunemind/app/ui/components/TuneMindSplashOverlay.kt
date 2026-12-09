@@ -103,24 +103,24 @@ fun TuneMindSplashOverlay(
         modifier = modifier
             .fillMaxSize()
             .alpha(overlayAlpha.value)
-            .background(Color(0xFF07020F)),
+            .background(Color(0xFF001311)),
         contentAlignment = Alignment.Center
     ) {
-        // Crisp 1.2dp hairline acoustic pulse rings expanding outward into obsidian (zero blurry fog)
-        Canvas(modifier = Modifier.size(280.dp)) {
+        // Crisp 1.2dp hairline acoustic pulse rings expanding outward into emerald-obsidian
+        Canvas(modifier = Modifier.size(300.dp)) {
             val t1 = ringWave.value.coerceIn(0f, 1f)
             val t2 = ((ringWave.value - 0.18f) / 0.82f).coerceIn(0f, 1f)
             if (t1 > 0f) {
                 drawCircle(
-                    color = Color(0xFF22D3EE).copy(alpha = (1f - t1) * 0.36f),
-                    radius = (size.minDimension * 0.26f) + (size.minDimension * 0.24f * t1),
+                    color = Color(0xFF2DD4BF).copy(alpha = (1f - t1) * 0.36f),
+                    radius = (size.minDimension * 0.28f) + (size.minDimension * 0.22f * t1),
                     style = Stroke(width = 1.4.dp.toPx())
                 )
             }
             if (t2 > 0f) {
                 drawCircle(
-                    color = Color(0xFF6366F1).copy(alpha = (1f - t2) * 0.28f),
-                    radius = (size.minDimension * 0.22f) + (size.minDimension * 0.24f * t2),
+                    color = Color(0xFFFBBF24).copy(alpha = (1f - t2) * 0.26f),
+                    radius = (size.minDimension * 0.24f) + (size.minDimension * 0.22f * t2),
                     style = Stroke(width = 1.2.dp.toPx())
                 )
             }
@@ -131,16 +131,16 @@ fun TuneMindSplashOverlay(
             verticalArrangement = Arrangement.Center
         ) {
             Image(
-                painter = painterResource(id = R.drawable.ic_tunemind_logo),
+                painter = painterResource(id = R.drawable.ic_launcher_foreground_art),
                 contentDescription = "TuneMind Logo",
                 modifier = Modifier
-                    .size(134.dp)
+                    .size(172.dp)
                     .alpha(logoAlpha)
                     .scale(logoScale),
                 contentScale = ContentScale.Fit
             )
 
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -170,10 +170,10 @@ fun TuneMindSplashOverlay(
                         6.dp + (6.dp * eqPhase)
                     )
                     val barColors = listOf(
-                        Color(0xFF22D3EE),
-                        Color(0xFF6366F1),
+                        Color(0xFF2DD4BF),
+                        Color(0xFF10B981),
                         Color(0xFFF8FAFC),
-                        Color(0xFF6366F1),
+                        Color(0xFFFBBF24),
                         Color(0xFF2DD4BF)
                     )
                     heights.forEachIndexed { idx, h ->
@@ -193,7 +193,7 @@ fun TuneMindSplashOverlay(
                     text = "PERSONAL AI MUSIC COMPANION",
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF38BDF8).copy(alpha = 0.85f),
+                    color = Color(0xFF5EEAD4).copy(alpha = 0.88f),
                     letterSpacing = 3.2.sp
                 )
             }

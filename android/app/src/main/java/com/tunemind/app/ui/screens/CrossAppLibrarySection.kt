@@ -25,20 +25,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,19 +49,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.tunemind.app.data.ingestion.SpotifyLibrarySyncEngine
 import com.tunemind.app.data.local.CrossAppPlayRecorder
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.data.local.DetectedPlayerTab
 import com.tunemind.app.data.local.TuneMindPlaylistWithTracks
+import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.provider.LocalAudioMatch
-import com.tunemind.app.provider.LocalFilesAudioProvider
-import com.tunemind.app.provider.SpotifyMusicProvider
-import com.tunemind.app.provider.SpotifyPremiumConnectManager
 import com.tunemind.app.provider.TuneMindInAppPlayer
 import com.tunemind.app.ui.TrackVaultUiStatus
 import com.tunemind.app.ui.components.SongMemorySheetTarget
@@ -101,24 +98,20 @@ private fun formatDurationLabel(ms: Long): String {
     }
 }
 
-private fun formatTruePlayCount(plays: Int): String = when {
-    plays <= 0 -> "Not played yet"
-    plays == 1 -> "1 play"
-    else -> "$plays plays"
+private fun formatTrackDurationMmSs(ms: Long): String {
+    if (ms <= 0L) return ""
+    val totalSec = ms / 1000L
+    return "%d:%02d".format(totalSec / 60L, totalSec % 60L)
 }
 
 /**
- * Clean, Player-Scoped Cross-App Music Library inside Flow -> Library.
+ * Player-Agnostic Cross-App Music Library inside Flow -> Library.
  *
- * Keeps every player cleanly organized with zero confusion:
- * - "All Music": unified permanent Track Cards across every player
- * - "Spotify": dedicated Spotify hub with clean sub-tabs (Songs | Liked | Playlists)
- * - Other detected players (YouTube Music, Boomplay, Audiomack, Phone Audio, etc.)
- * - "Liked": all favorited Track Cards across apps
- * - "TuneMind Playlists": ONLY custom cross-app TuneMind playlists (manual + AI voice)
- *
- * Every song card displays its exact verified play count resolved from TuneMind's
- * permanent relational play ledger.
+ * Accommodates ALL music players equally without any Spotify-locked hub:
+ * - "All Music": every song observed across all detected music players (+ per-player filter pills)
+ * - "Saved": tracks bookmarked from Agents, For You, Search, or any screen inside TuneMind
+ * - "Playlists": TuneMind universal playlists (AI Agent mixes + manual)
+ * - "Phone Audio": local device audio upgraded to match Universal Song Card presentation
  */
 @Composable
 fun CrossAppLibrarySection(
@@ -133,16 +126,16 @@ fun CrossAppLibrarySection(
     onToggleTrackVault: (title: String, artist: String, sourcePackage: String) -> Unit,
     onAskAgentAboutTrack: (title: String, artist: String) -> Unit,
     onOpenPlaylistsManager: () -> Unit,
-    onOpenPlaylistByName: ((String) -> Unit)? = null
+    onOpenPlaylistByName: ((String) -> Unit)? = null,
+    onSaveTrackToLibrary: ((title: String, artist: String, sourcePkg: String?, album: String?, durationMs: Long) -> Unit)? = null
 ) {
     val theme = LocalAdaptiveTheme.current
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val spotifyStatus by SpotifyPremiumConnectManager.statusFlow.collectAsState()
-    val spotifySyncState by SpotifyLibrarySyncEngine.syncState.collectAsState()
 
     var hasAudioPerm by remember { mutableStateOf(PermissionUtils.hasAudioStoragePermission(context)) }
     var inspectedLibraryTrack by remember { mutableStateOf<CrossAppTrackEntity?>(null) }
+    var inspectedLocalTrack by remember { mutableStateOf<LocalAudioMatch?>(null) }
     var localPhoneTracks by remember { mutableStateOf<List<LocalAudioMatch>>(emptyList()) }
     var localPermBanner by remember { mutableStateOf<String?>(null) }
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -161,125 +154,117 @@ fun CrossAppLibrarySection(
         }
     }
 
-    LaunchedEffect(Unit) {
-        SpotifyPremiumConnectManager.ensureLoaded(context)
-        SpotifyLibrarySyncEngine.ensureLoaded(context)
-    }
-
     LaunchedEffect(hasAudioPerm) {
         if (hasAudioPerm) {
             localPhoneTracks = withContext(Dispatchers.IO) {
-                TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 150)
+                TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 180)
             }
         } else {
             localPhoneTracks = emptyList()
         }
     }
 
-    val spotifyPkg = SpotifyMusicProvider.SPOTIFY_PACKAGE
-
-    // Key: "ALL", "com.spotify.music", other player packageName, "LIKED", or "TUNEMIND_PLAYLISTS"
+    // Primary tabs: "ALL", "SAVED", "TUNEMIND_PLAYLISTS", "LOCAL_FILES"
     var selectedTabKey by rememberSaveable { mutableStateOf("ALL") }
-    // Sub-tab inside Spotify Hub: "SONGS", "LIKED", "PLAYLISTS"
-    var spotifySubTab by rememberSaveable { mutableStateOf("SONGS") }
+    // Optional player scope filter inside "ALL": "ALL_PLAYERS" or specific packageName
+    var selectedPlayerFilter by rememberSaveable { mutableStateOf("ALL_PLAYERS") }
 
-    val spotifyPlaylists = remember(playlists) {
-        playlists.filter { SpotifyLibrarySyncEngine.isSpotifySyncedPlaylistId(it.playlist.playlistId) }
+    val savedTracks = remember(libraryTracks) { libraryTracks.filter { it.isLiked } }
+    val savedTrackKeys = remember(savedTracks) {
+        savedTracks.map { TrackIdentityResolver.buildNormalizedMatchKey(it.title, it.artist) }.toSet()
     }
-    val customTuneMindPlaylists = remember(playlists) {
-        playlists.filter { !SpotifyLibrarySyncEngine.isSpotifySyncedPlaylistId(it.playlist.playlistId) }
+    val tuneMindPlaylists = remember(playlists) {
+        playlists.filter { !it.playlist.playlistId.startsWith("spotify_playlist_") }
     }
 
-    val likedTracks = remember(libraryTracks) { libraryTracks.filter { it.isLiked } }
-    val spotifyTracks = remember(libraryTracks) {
-        libraryTracks.filter { track ->
-            track.primarySourcePackage.equals(spotifyPkg, ignoreCase = true) ||
-                track.sourcePackagesCsv.split(",").any { it.trim().equals(spotifyPkg, ignoreCase = true) }
+    val activePlayerTabs = remember(detectedPlayerTabs, libraryTracks) {
+        if (detectedPlayerTabs.isNotEmpty()) {
+            detectedPlayerTabs
+        } else {
+            libraryTracks
+                .mapNotNull { tr -> tr.primarySourcePackage.takeIf { it.isNotBlank() && it != "unknown_player" } }
+                .distinct()
+                .map { pkg ->
+                    DetectedPlayerTab(
+                        packageName = pkg,
+                        displayName = CrossAppPlayRecorder.resolveFriendlyPlayerName(pkg),
+                        trackCount = libraryTracks.count { it.primarySourcePackage.equals(pkg, true) },
+                        totalPlays = 0,
+                        totalListenedMs = 0L,
+                        lastPlayedAtMs = libraryTracks
+                            .filter { it.primarySourcePackage.equals(pkg, true) }
+                            .maxOfOrNull { it.lastPlayedAtMs } ?: 0L
+                    )
+                }
         }
     }
-    val spotifyLikedTracks = remember(spotifyTracks) { spotifyTracks.filter { it.isLiked } }
 
-    val showSpotifyTab = spotifyStatus.isConnected || spotifyTracks.isNotEmpty() || spotifyPlaylists.isNotEmpty()
-    val nonSpotifyPlayerTabs = remember(detectedPlayerTabs) {
-        detectedPlayerTabs.filter { !it.packageName.equals(spotifyPkg, ignoreCase = true) }
-    }
-
-    val visibleTracks = remember(libraryTracks, likedTracks, spotifyTracks, spotifyLikedTracks, selectedTabKey, spotifySubTab) {
+    val visibleTracks = remember(libraryTracks, savedTracks, selectedTabKey, selectedPlayerFilter) {
         val raw = when (selectedTabKey) {
-            "ALL" -> libraryTracks
-            "LIKED" -> likedTracks
-            "TUNEMIND_PLAYLISTS" -> emptyList()
-            spotifyPkg -> when (spotifySubTab) {
-                "LIKED" -> spotifyLikedTracks
-                "PLAYLISTS" -> emptyList()
-                else -> spotifyTracks
+            "ALL" -> {
+                if (selectedPlayerFilter == "ALL_PLAYERS") {
+                    libraryTracks
+                } else {
+                    libraryTracks.filter { track ->
+                        track.primarySourcePackage.equals(selectedPlayerFilter, ignoreCase = true) ||
+                            track.sourcePackagesCsv.split(",").any {
+                                it.trim().equals(selectedPlayerFilter, ignoreCase = true)
+                            }
+                    }
+                }
             }
-            else -> libraryTracks.filter { track ->
-                track.primarySourcePackage.equals(selectedTabKey, ignoreCase = true) ||
-                    track.sourcePackagesCsv.split(",").any { it.trim().equals(selectedTabKey, ignoreCase = true) }
-            }
+            "SAVED" -> savedTracks
+            else -> emptyList()
         }
         raw.distinctBy {
-            com.tunemind.app.domain.model.TrackIdentityResolver.buildNormalizedMatchKey(it.title, it.artist)
+            TrackIdentityResolver.buildNormalizedMatchKey(it.title, it.artist)
         }
     }
 
     val activeTabMeta = remember(
-        detectedPlayerTabs,
+        activePlayerTabs,
         selectedTabKey,
-        spotifySubTab,
+        selectedPlayerFilter,
         libraryTracks,
-        likedTracks,
-        spotifyTracks,
-        spotifyLikedTracks,
-        spotifyPlaylists,
-        customTuneMindPlaylists
+        savedTracks,
+        tuneMindPlaylists,
+        localPhoneTracks,
+        hasAudioPerm
     ) {
         when (selectedTabKey) {
-            "ALL" -> Triple(
-                "All Music Library",
-                "${libraryTracks.size} permanent Track Cards across ${detectedPlayerTabs.size.coerceAtLeast(1)} player(s)",
-                theme.primaryAccent
-            )
-            spotifyPkg -> {
-                val subSummary = when (spotifySubTab) {
-                    "PLAYLISTS" -> "${spotifyPlaylists.size} synced Spotify playlist(s)"
-                    "LIKED" -> "${spotifyLikedTracks.size} Spotify liked song(s)"
-                    else -> "${spotifyTracks.size} Spotify song(s) · ${spotifyPlaylists.size} playlist(s)"
+            "ALL" -> {
+                val filterName = activePlayerTabs.firstOrNull {
+                    it.packageName.equals(selectedPlayerFilter, ignoreCase = true)
+                }?.displayName
+                val title = if (filterName != null) "$filterName Songs" else "All Music Library"
+                val subtitle = if (filterName != null) {
+                    "${visibleTracks.size} observed track${if (visibleTracks.size == 1) "" else "s"} from $filterName"
+                } else {
+                    "${libraryTracks.size} song${if (libraryTracks.size == 1) "" else "s"} across ${activePlayerTabs.size.coerceAtLeast(1)} music player${if (activePlayerTabs.size == 1) "" else "s"}"
                 }
-                Triple("Spotify Library", subSummary, Color(0xFF1DB954))
+                val accent = if (filterName != null) playerAccentColor(selectedPlayerFilter) else theme.primaryAccent
+                Triple(title, subtitle, accent)
             }
-            "LIKED" -> Triple(
-                "Liked Songs",
-                "${likedTracks.size} favorited track(s) across all players",
+            "SAVED" -> Triple(
+                "Saved in TuneMind",
+                "${savedTracks.size} bookmarked song${if (savedTracks.size == 1) "" else "s"} from Agents & Discovery",
                 Color(0xFFFB7185)
             )
             "TUNEMIND_PLAYLISTS" -> Triple(
                 "TuneMind Playlists",
-                "${customTuneMindPlaylists.size} universal cross-app playlist(s)",
+                "${tuneMindPlaylists.size} universal mix${if (tuneMindPlaylists.size == 1) "" else "es"} (AI Agent + Manual)",
                 Color(0xFF38BDF8)
             )
-            "LOCAL_FILES" -> Triple(
-                "Phone Audio (Local Files)",
-                if (hasAudioPerm) "${localPhoneTracks.size} downloaded / local audio file(s)" else "Allow storage access to scan downloaded MP3s",
+            else -> Triple(
+                "Phone Audio",
+                if (hasAudioPerm) "${localPhoneTracks.size} downloaded audio file${if (localPhoneTracks.size == 1) "" else "s"}" else "Allow storage access to scan local audio",
                 Color(0xFF10B981)
             )
-            else -> {
-                val tab = detectedPlayerTabs.firstOrNull { it.packageName == selectedTabKey }
-                val accent = playerAccentColor(selectedTabKey)
-                val name = tab?.displayName ?: CrossAppPlayRecorder.resolveFriendlyPlayerName(selectedTabKey)
-                val summary = if (tab != null) {
-                    "${tab.trackCount} songs · ${tab.totalPlays} verified plays · ${formatDurationLabel(tab.totalListenedMs)}"
-                } else {
-                    "${visibleTracks.size} songs in $name"
-                }
-                Triple(name, summary, accent)
-            }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 1. Clean Top-Level Player Navigation Bar
+        // 1. Clean Agnostic Library Tabs (All Music | Saved | Playlists | Phone Audio)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -293,39 +278,18 @@ fun CrossAppLibrarySection(
                 selected = selectedTabKey == "ALL",
                 onClick = { selectedTabKey = "ALL" }
             )
-
-            if (showSpotifyTab) {
-                PlayerFilterPill(
-                    label = "Spotify (${spotifyTracks.size})",
-                    accent = Color(0xFF1DB954),
-                    selected = selectedTabKey == spotifyPkg,
-                    onClick = { selectedTabKey = spotifyPkg }
-                )
-            }
-
-            nonSpotifyPlayerTabs.forEach { tab ->
-                PlayerFilterPill(
-                    label = "${tab.displayName} (${tab.trackCount})",
-                    accent = playerAccentColor(tab.packageName),
-                    selected = selectedTabKey == tab.packageName,
-                    onClick = { selectedTabKey = tab.packageName }
-                )
-            }
-
             PlayerFilterPill(
-                label = "Liked (${likedTracks.size})",
+                label = "Saved (${savedTracks.size})",
                 accent = Color(0xFFFB7185),
-                selected = selectedTabKey == "LIKED",
-                onClick = { selectedTabKey = "LIKED" }
+                selected = selectedTabKey == "SAVED",
+                onClick = { selectedTabKey = "SAVED" }
             )
-
             PlayerFilterPill(
-                label = "TuneMind Playlists (${customTuneMindPlaylists.size})",
+                label = "Playlists (${tuneMindPlaylists.size})",
                 accent = Color(0xFF38BDF8),
                 selected = selectedTabKey == "TUNEMIND_PLAYLISTS",
                 onClick = { selectedTabKey = "TUNEMIND_PLAYLISTS" }
             )
-
             PlayerFilterPill(
                 label = if (hasAudioPerm) "Phone Audio (${localPhoneTracks.size})" else "Phone Audio",
                 accent = Color(0xFF10B981),
@@ -337,7 +301,7 @@ fun CrossAppLibrarySection(
             )
         }
 
-        // 2. Active Player / Section Banner
+        // 2. Active Library Context Card
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -346,7 +310,7 @@ fun CrossAppLibrarySection(
                     Brush.horizontalGradient(
                         listOf(
                             activeTabMeta.third.copy(alpha = 0.16f),
-                            Color(0xFF0E1422)
+                            theme.cardSurface.copy(alpha = 0.85f)
                         )
                     )
                 )
@@ -368,8 +332,9 @@ fun CrossAppLibrarySection(
                     ) {
                         Icon(
                             imageVector = when (selectedTabKey) {
-                                "LIKED" -> Icons.Rounded.Favorite
+                                "SAVED" -> Icons.Rounded.Bookmark
                                 "TUNEMIND_PLAYLISTS" -> Icons.Rounded.QueueMusic
+                                "LOCAL_FILES" -> Icons.Rounded.PhoneAndroid
                                 else -> Icons.Rounded.LibraryMusic
                             },
                             contentDescription = null,
@@ -381,17 +346,13 @@ fun CrossAppLibrarySection(
                     Column {
                         Text(
                             text = activeTabMeta.first,
-                            color = Color.White,
+                            color = theme.primaryText,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (selectedTabKey == spotifyPkg && spotifySyncState.isSyncing && spotifySyncState.progressMessage.isNotBlank()) {
-                                spotifySyncState.progressMessage
-                            } else {
-                                activeTabMeta.second
-                            },
-                            color = Color.White.copy(alpha = 0.72f),
+                            text = activeTabMeta.second,
+                            color = theme.secondaryText,
                             fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -401,7 +362,7 @@ fun CrossAppLibrarySection(
 
                 if (selectedTabKey == "TUNEMIND_PLAYLISTS") {
                     Text(
-                        text = "Open Manager",
+                        text = "Manage",
                         color = activeTabMeta.third,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -411,66 +372,33 @@ fun CrossAppLibrarySection(
                             .clickable { onOpenPlaylistsManager() }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     )
-                } else if (spotifyStatus.isConnected && (selectedTabKey == spotifyPkg || selectedTabKey == "ALL" || selectedTabKey == "LIKED")) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF10B981).copy(alpha = 0.16f))
-                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.42f), RoundedCornerShape(10.dp))
-                            .clickable(enabled = !spotifySyncState.isSyncing) {
-                                scope.launch {
-                                    SpotifyLibrarySyncEngine.syncAll(
-                                        context = context,
-                                        forceRefresh = true
-                                    )
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Sync,
-                            contentDescription = null,
-                            tint = Color(0xFF34D399),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (spotifySyncState.isSyncing) "Syncing..." else "Sync Spotify",
-                            color = Color(0xFF34D399),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 }
             }
         }
 
-        // 3. Clean Spotify Hub Sub-Tabs (Songs | Liked | Playlists)
-        if (selectedTabKey == spotifyPkg) {
+        // 3. Multi-Player Filter Bar inside All Music (when multiple players detected)
+        if (selectedTabKey == "ALL" && activePlayerTabs.size > 1) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 PlayerFilterPill(
-                    label = "Songs (${spotifyTracks.size})",
-                    accent = Color(0xFF1DB954),
-                    selected = spotifySubTab == "SONGS",
-                    onClick = { spotifySubTab = "SONGS" }
+                    label = "All Players",
+                    accent = theme.primaryAccent,
+                    selected = selectedPlayerFilter == "ALL_PLAYERS",
+                    onClick = { selectedPlayerFilter = "ALL_PLAYERS" }
                 )
-                PlayerFilterPill(
-                    label = "Liked (${spotifyLikedTracks.size})",
-                    accent = Color(0xFFFB7185),
-                    selected = spotifySubTab == "LIKED",
-                    onClick = { spotifySubTab = "LIKED" }
-                )
-                PlayerFilterPill(
-                    label = "Playlists (${spotifyPlaylists.size})",
-                    accent = Color(0xFF1DB954),
-                    selected = spotifySubTab == "PLAYLISTS",
-                    onClick = { spotifySubTab = "PLAYLISTS" }
-                )
+                activePlayerTabs.forEach { tab ->
+                    PlayerFilterPill(
+                        label = "${tab.displayName} (${tab.trackCount})",
+                        accent = playerAccentColor(tab.packageName),
+                        selected = selectedPlayerFilter.equals(tab.packageName, ignoreCase = true),
+                        onClick = { selectedPlayerFilter = tab.packageName }
+                    )
+                }
             }
         }
 
@@ -482,7 +410,7 @@ fun CrossAppLibrarySection(
                 if (!hasAudioPerm) {
                     LibraryEmptyCard(
                         title = "Allow Phone Audio Access",
-                        body = localPermBanner ?: "Grant Music & Audio permission so TuneMind can scan and play songs downloaded onto your phone.",
+                        body = localPermBanner ?: "Grant Music & Audio permission so TuneMind can scan and play songs stored on your phone.",
                         ctaLabel = "Allow Audio Access",
                         onCtaClick = {
                             runCatching {
@@ -495,12 +423,12 @@ fun CrossAppLibrarySection(
                 } else if (localPhoneTracks.isEmpty()) {
                     LibraryEmptyCard(
                         title = "No Downloaded Audio Found",
-                        body = "Downloaded MP3/M4A/AAC songs on your device will appear here once Android finishes indexing your storage.",
+                        body = "Downloaded MP3/M4A/AAC songs on your device will appear here cleanly once Android indexes your storage.",
                         ctaLabel = "Rescan Phone Storage",
                         onCtaClick = {
                             scope.launch {
                                 localPhoneTracks = withContext(Dispatchers.IO) {
-                                    TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 150)
+                                    TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 180)
                                 }
                             }
                         }
@@ -508,99 +436,114 @@ fun CrossAppLibrarySection(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 110.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(bottom = 110.dp)
                     ) {
-                        items(localPhoneTracks, key = { it.contentUri.toString() }) { localTrack ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF101726))
-                                    .border(1.dp, Color(0xFF10B981).copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        TuneMindInAppPlayer.playLocalUri(
-                                            context = context,
-                                            uri = localTrack.contentUri,
-                                            title = localTrack.title,
-                                            artist = localTrack.artist,
-                                            album = localTrack.album.ifBlank { null },
-                                            expectedDurationMs = localTrack.durationMs
+                        items(
+                            items = localPhoneTracks,
+                            key = { it.contentUri.toString() },
+                            contentType = { "local_universal_track" }
+                        ) { localTrack ->
+                            val cleanArtist = localTrack.artist.ifBlank { "Device Audio" }
+                            val isPlaying = isTrackCurrentlyPlaying(localTrack.title, cleanArtist)
+                            val (inVault, freshness) = resolveTrackVaultStatus(localTrack.title, cleanArtist)
+                            val plays = resolvePlayCount(localTrack.title, cleanArtist, null)
+                            val localKey = TrackIdentityResolver.buildNormalizedMatchKey(localTrack.title, cleanArtist)
+                            val isSaved = localKey in savedTrackKeys
+                            val durLabel = formatTrackDurationMmSs(localTrack.durationMs)
+                            val subline = listOfNotNull(
+                                localTrack.album.takeIf { it.isNotBlank() },
+                                durLabel.takeIf { it.isNotBlank() }
+                            ).joinToString(" · ").ifBlank { "Downloaded Audio" }
+
+                            TuneMindTrackCard(
+                                title = localTrack.title,
+                                artist = cleanArtist,
+                                subtitle = subline,
+                                appLabel = "Phone Audio",
+                                playCount = plays,
+                                showUnplayedLabel = true,
+                                zeroPlayLabel = "On your phone",
+                                isCurrentlyPlaying = isPlaying,
+                                freshnessPercent = if (inVault || plays > 0) freshness else null,
+                                isCoolingDown = inVault,
+                                accentColor = if (isPlaying) Color(0xFF10B981) else Color(0xFF10B981),
+                                trailingActions = {
+                                    IconButton(
+                                        onClick = {
+                                            if (onSaveTrackToLibrary != null) {
+                                                onSaveTrackToLibrary(
+                                                    localTrack.title,
+                                                    cleanArtist,
+                                                    context.packageName,
+                                                    localTrack.album.ifBlank { null },
+                                                    localTrack.durationMs
+                                                )
+                                            } else {
+                                                onToggleLike(localKey, !isSaved)
+                                            }
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                            contentDescription = "Save to Library",
+                                            tint = if (isSaved) Color(0xFFFB7185) else Color.White.copy(alpha = 0.48f),
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    .padding(14.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = localTrack.title,
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = localTrack.artist.ifBlank { "Downloaded Audio" } +
-                                                if (localTrack.durationMs > 0L) " · ${formatDurationLabel(localTrack.durationMs)}" else "",
-                                            color = Color.White.copy(alpha = 0.65f),
-                                            fontSize = 11.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play phone song",
-                                        tint = Color(0xFF10B981),
-                                        modifier = Modifier.size(22.dp)
+                                },
+                                onPlayClick = {
+                                    TuneMindInAppPlayer.playLocalUri(
+                                        context = context,
+                                        uri = localTrack.contentUri,
+                                        title = localTrack.title,
+                                        artist = cleanArtist,
+                                        album = localTrack.album.ifBlank { null },
+                                        expectedDurationMs = localTrack.durationMs
                                     )
-                                }
-                            }
+                                },
+                                onCardClick = { inspectedLocalTrack = localTrack },
+                                onMoreClick = { inspectedLocalTrack = localTrack }
+                            )
                         }
                     }
                 }
             }
 
-            selectedTabKey == spotifyPkg && spotifySubTab == "PLAYLISTS" -> {
-                if (spotifyPlaylists.isEmpty()) {
+            selectedTabKey == "TUNEMIND_PLAYLISTS" -> {
+                if (tuneMindPlaylists.isEmpty()) {
                     LibraryEmptyCard(
-                        title = "No Spotify Playlists Synced Yet",
-                        body = if (spotifyStatus.isConnected) {
-                            "Tap Sync Spotify above to pull your Spotify playlists and all their songs directly into this Spotify tab."
-                        } else {
-                            "Connect Spotify in Settings to sync your Spotify playlists and songs here."
-                        },
-                        ctaLabel = if (spotifyStatus.isConnected && !spotifySyncState.isSyncing) "Sync Spotify Now" else null,
-                        onCtaClick = {
-                            scope.launch {
-                                SpotifyLibrarySyncEngine.syncAll(context = context, forceRefresh = true)
-                            }
-                        }
+                        title = "No TuneMind Playlists Yet",
+                        body = "Ask TuneMind's agent to build a mix or create a custom playlist manually—songs from any player live together cleanly here.",
+                        ctaLabel = "Create TuneMind Playlist",
+                        onCtaClick = onOpenPlaylistsManager
                     )
                 } else {
+                    val durationByKey = remember(libraryTracks) {
+                        libraryTracks.associate {
+                            TrackIdentityResolver.buildNormalizedMatchKey(it.title, it.artist) to it.durationMs
+                        }
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 110.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(spotifyPlaylists, key = { it.playlist.playlistId }) { pl ->
-                            val previewArtists = pl.tracks
-                                .map { it.artist }
-                                .filter { it.isNotBlank() }
-                                .distinct()
-                                .take(2)
-                                .joinToString(" · ")
+                        items(tuneMindPlaylists, key = { it.playlist.playlistId }) { pl ->
+                            val totalPlaylistMs = pl.tracks.sumOf { pt ->
+                                durationByKey[TrackIdentityResolver.buildNormalizedMatchKey(pt.title, pt.artist)] ?: 0L
+                            }
+                            val metaParts = listOfNotNull(
+                                "${pl.tracks.size} song${if (pl.tracks.size == 1) "" else "s"}",
+                                totalPlaylistMs.takeIf { it > 0L }?.let { formatDurationLabel(it) },
+                                pl.playlist.moodOrAudience.takeIf { it.isNotBlank() }
+                            ).joinToString(" · ")
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF101726))
-                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                                    .background(theme.cardSurface.copy(alpha = 0.78f))
+                                    .border(1.dp, theme.border.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                                     .clickable {
                                         onOpenPlaylistByName?.invoke(pl.playlist.name)
                                             ?: onOpenPlaylistsManager()
@@ -617,62 +560,58 @@ fun CrossAppLibrarySection(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
                                                 .size(42.dp)
-                                                .clip(RoundedCornerShape(11.dp))
-                                                .background(Color(0xFF1DB954).copy(alpha = 0.16f))
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color(0xFF38BDF8).copy(alpha = 0.16f))
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.QueueMusic,
                                                 contentDescription = null,
-                                                tint = Color(0xFF1DB954),
-                                                modifier = Modifier.size(22.dp)
+                                                tint = Color(0xFF38BDF8),
+                                                modifier = Modifier.size(21.dp)
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column {
                                             Text(
                                                 text = pl.playlist.name,
-                                                color = Color.White,
+                                                color = theme.primaryText,
                                                 fontSize = 14.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = when {
-                                                    pl.tracks.isNotEmpty() && previewArtists.isNotBlank() ->
-                                                        "${pl.tracks.size} song${if (pl.tracks.size == 1) "" else "s"} · $previewArtists"
-                                                    pl.tracks.isNotEmpty() ->
-                                                        "${pl.tracks.size} song${if (pl.tracks.size == 1) "" else "s"} · Tap to view all"
-                                                    else ->
-                                                        "Spotify Playlist · Tap to open & play"
-                                                },
-                                                color = Color.White.copy(alpha = 0.64f),
+                                                text = metaParts,
+                                                color = theme.secondaryText,
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
-
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         pl.tracks.firstOrNull()?.let { firstTrack ->
                                             IconButton(
                                                 onClick = {
-                                                    onPlayTrack(firstTrack.title, firstTrack.artist, spotifyPkg)
+                                                    onPlayTrack(
+                                                        firstTrack.title,
+                                                        firstTrack.artist,
+                                                        firstTrack.sourcePlayer.takeIf { it != "unknown_player" }
+                                                    )
                                                 }
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.PlayArrow,
-                                                    contentDescription = "Play Spotify playlist",
-                                                    tint = Color(0xFF1DB954)
+                                                    contentDescription = "Play playlist",
+                                                    tint = Color(0xFF38BDF8)
                                                 )
                                             }
                                         }
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = "Open playlist",
-                                            tint = Color.White.copy(alpha = 0.55f),
-                                            modifier = Modifier.size(22.dp)
+                                            tint = theme.secondaryText.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
@@ -680,113 +619,18 @@ fun CrossAppLibrarySection(
                         }
                     }
                 }
-            }
-
-            selectedTabKey == "TUNEMIND_PLAYLISTS" -> {
-                if (customTuneMindPlaylists.isEmpty()) {
-                    LibraryEmptyCard(
-                        title = "No TuneMind Playlists Yet",
-                        body = "Create universal playlists in TuneMind and add songs manually or by voice from Spotify, YouTube Music, Boomplay, Audiomack, or phone audio.",
-                        ctaLabel = "Create TuneMind Playlist",
-                        onCtaClick = onOpenPlaylistsManager
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 110.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(customTuneMindPlaylists, key = { it.playlist.playlistId }) { pl ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF101726))
-                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        onOpenPlaylistByName?.invoke(pl.playlist.name)
-                                            ?: onOpenPlaylistsManager()
-                                    }
-                                    .padding(14.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.QueueMusic,
-                                            contentDescription = null,
-                                            tint = Color(0xFF38BDF8),
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column {
-                                            Text(
-                                                text = pl.playlist.name,
-                                                color = Color.White,
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${pl.tracks.size} song${if (pl.tracks.size == 1) "" else "s"} · ${pl.playlist.moodOrAudience.ifBlank { "Universal Cross-App" }}",
-                                                color = Color.White.copy(alpha = 0.64f),
-                                                fontSize = 12.sp
-                                            )
-                                        }
-                                    }
-                                    pl.tracks.firstOrNull()?.let { firstTrack ->
-                                        IconButton(
-                                            onClick = {
-                                                onPlayTrack(
-                                                    firstTrack.title,
-                                                    firstTrack.artist,
-                                                    firstTrack.sourcePlayer.takeIf { it != "unknown_player" }
-                                                )
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Play playlist",
-                                                tint = Color(0xFF38BDF8)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            visibleTracks.isEmpty() && spotifySyncState.isSyncing -> {
-                com.tunemind.app.ui.components.TuneMindShimmerTrackSkeletonList(
-                    count = 5,
-                    accentColor = theme.primaryAccent
-                )
             }
 
             visibleTracks.isEmpty() -> {
                 LibraryEmptyCard(
-                    title = when {
-                        selectedTabKey == "LIKED" -> "No Liked Songs Yet"
-                        selectedTabKey == spotifyPkg -> "No Spotify Songs Yet"
-                        else -> "Listening Across Your Music Apps"
+                    title = if (selectedTabKey == "SAVED") "No Saved Songs Yet" else "Listening Across All Players",
+                    body = if (selectedTabKey == "SAVED") {
+                        "Tap the Bookmark icon on any song recommended by the Agent, in For You, or anywhere in TuneMind to keep it saved here."
+                    } else {
+                        "Play a song in any music app on your phone or inside TuneMind — every player is detected and cataloged here automatically."
                     },
-                    body = when {
-                        selectedTabKey == "LIKED" -> "Tap the heart icon on any song you listen to and it stays saved permanently in your TuneMind vault."
-                        selectedTabKey == spotifyPkg -> "Tap Sync Spotify above to import your Spotify Liked Songs and Playlist tracks, or play any song on Spotify."
-                        else -> "Play a song in YouTube Music, Boomplay, Spotify, Audiomack, or your phone's player — TuneMind creates a permanent player tab here automatically."
-                    },
-                    ctaLabel = if (selectedTabKey == spotifyPkg && spotifyStatus.isConnected && !spotifySyncState.isSyncing) "Sync Spotify Now" else null,
-                    onCtaClick = {
-                        scope.launch {
-                            SpotifyLibrarySyncEngine.syncAll(context = context, forceRefresh = true)
-                        }
-                    }
+                    ctaLabel = null,
+                    onCtaClick = {}
                 )
             }
 
@@ -802,36 +646,33 @@ fun CrossAppLibrarySection(
                     ) { track ->
                         val isPlaying = isTrackCurrentlyPlaying(track.title, track.artist)
                         val (inVault, freshness) = resolveTrackVaultStatus(track.title, track.artist)
-                        val playerPkg = if (selectedTabKey != "ALL" && selectedTabKey != "LIKED") {
-                            selectedTabKey
+                        val playerPkg = if (selectedTabKey == "ALL" && selectedPlayerFilter != "ALL_PLAYERS") {
+                            selectedPlayerFilter
                         } else {
                             track.primarySourcePackage
                         }
                         val playerLabel = CrossAppPlayRecorder.resolveFriendlyPlayerName(playerPkg)
                         val accent = if (isPlaying) Color(0xFF10B981) else playerAccentColor(playerPkg)
-
-                        // Exact verified play count resolved across permanent relational Track Cards & Play Ledger
-                        val resolvedPlays = resolvePlayCount(
-                            track.title,
-                            track.artist,
-                            track.trackId.takeIf { it.startsWith("spotify:track:") }
-                        )
-                        val truePlayCount = resolvedPlays
+                        val truePlayCount = resolvePlayCount(track.title, track.artist, null)
+                        val durLabel = formatTrackDurationMmSs(track.durationMs)
+                        val subtitleText = listOfNotNull(
+                            track.genre.takeIf { it.isNotBlank() && it != "Music" },
+                            durLabel.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
 
                         TuneMindTrackCard(
                             title = track.title,
                             artist = track.artist,
-                            subtitle = track.genre.takeIf { it.isNotBlank() && it != "Music" },
+                            subtitle = subtitleText.takeIf { it.isNotBlank() },
                             appLabel = playerLabel,
                             recordingVersion = track.recordingVersion,
                             playCount = truePlayCount,
                             showUnplayedLabel = true,
-                            zeroPlayLabel = "0 observed plays",
+                            zeroPlayLabel = if (track.isLiked) "Saved in TuneMind" else "0 observed plays",
                             isCurrentlyPlaying = isPlaying,
-                            freshnessPercent = if (inVault || freshness > 0) freshness else null,
+                            freshnessPercent = if (inVault || truePlayCount > 0) freshness else null,
                             isCoolingDown = inVault,
                             accentColor = accent,
-                            spotifyUri = track.trackId.takeIf { it.startsWith("spotify:track:") },
                             albumArtUrl = track.albumArtUrl,
                             trackId = track.trackId,
                             trailingActions = {
@@ -840,9 +681,9 @@ fun CrossAppLibrarySection(
                                     modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (track.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = "Favorite",
-                                        tint = if (track.isLiked) Color(0xFFFB7185) else Color.White.copy(alpha = 0.45f),
+                                        imageVector = if (track.isLiked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = "Save to TuneMind Library",
+                                        tint = if (track.isLiked) Color(0xFFFB7185) else theme.secondaryText.copy(alpha = 0.55f),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -854,12 +695,8 @@ fun CrossAppLibrarySection(
                                     playerPkg.takeIf { it != "unknown_player" }
                                 )
                             },
-                            onCardClick = {
-                                inspectedLibraryTrack = track
-                            },
-                            onMoreClick = {
-                                inspectedLibraryTrack = track
-                            }
+                            onCardClick = { inspectedLibraryTrack = track },
+                            onMoreClick = { inspectedLibraryTrack = track }
                         )
                     }
                 }
@@ -869,13 +706,9 @@ fun CrossAppLibrarySection(
 
     inspectedLibraryTrack?.let { tr ->
         val (inVault, freshness) = resolveTrackVaultStatus(tr.title, tr.artist)
-        val truePlayCount = resolvePlayCount(
-            tr.title,
-            tr.artist,
-            tr.trackId.takeIf { it.startsWith("spotify:track:") }
-        )
-        val pkg = if (selectedTabKey != "ALL" && selectedTabKey != "LIKED") {
-            selectedTabKey
+        val truePlayCount = resolvePlayCount(tr.title, tr.artist, null)
+        val pkg = if (selectedTabKey == "ALL" && selectedPlayerFilter != "ALL_PLAYERS") {
+            selectedPlayerFilter
         } else {
             tr.primarySourcePackage
         }
@@ -886,7 +719,6 @@ fun CrossAppLibrarySection(
                 album = tr.album.takeIf { it.isNotBlank() },
                 recordingId = tr.recordingId.takeIf { it.isNotBlank() },
                 trackId = tr.trackId,
-                spotifyUri = tr.trackId.takeIf { it.startsWith("spotify:track:") },
                 sourcePackage = pkg,
                 albumArtUrl = tr.albumArtUrl,
                 playCountHint = truePlayCount,
@@ -912,6 +744,49 @@ fun CrossAppLibrarySection(
             }
         )
     }
+
+    inspectedLocalTrack?.let { local ->
+        val cleanArtist = local.artist.ifBlank { "Device Audio" }
+        val (inVault, freshness) = resolveTrackVaultStatus(local.title, cleanArtist)
+        val plays = resolvePlayCount(local.title, cleanArtist, null)
+        val cid = TrackIdentityResolver.buildDeterministicTrackId(local.title, cleanArtist)
+        UniversalSongMemoryProfileSheet(
+            target = SongMemorySheetTarget(
+                title = local.title,
+                artist = cleanArtist,
+                album = local.album.ifBlank { "Phone Audio" },
+                trackId = cid,
+                sourcePackage = context.packageName,
+                playCountHint = plays,
+                vaultStatusHint = TrackVaultUiStatus(
+                    freshnessPercent = freshness,
+                    isCoolingDown = inVault,
+                    isInVault = inVault,
+                    isInFresh = !inVault && freshness >= 70
+                )
+            ),
+            onDismiss = { inspectedLocalTrack = null },
+            onPlayNow = {
+                TuneMindInAppPlayer.playLocalUri(
+                    context = context,
+                    uri = local.contentUri,
+                    title = local.title,
+                    artist = cleanArtist,
+                    album = local.album.ifBlank { null },
+                    expectedDurationMs = local.durationMs
+                )
+            },
+            onMoveToResting = if (!inVault) {
+                { onToggleTrackVault(local.title, cleanArtist, context.packageName) }
+            } else null,
+            onMoveToFresh = if (inVault) {
+                { onToggleTrackVault(local.title, cleanArtist, context.packageName) }
+            } else null,
+            onAskAgent = {
+                onAskAgentAboutTrack(local.title, cleanArtist)
+            }
+        )
+    }
 }
 
 @Composable
@@ -921,16 +796,17 @@ private fun PlayerFilterPill(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val theme = LocalAdaptiveTheme.current
     val bgColor by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.22f) else Color(0xFF101726),
+        targetValue = if (selected) accent.copy(alpha = 0.22f) else theme.cardSurface.copy(alpha = 0.72f),
         label = "player_pill_bg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) accent else Color.White.copy(alpha = 0.10f),
+        targetValue = if (selected) accent else theme.border.copy(alpha = 0.45f),
         label = "player_pill_border"
     )
     val textColor by animateColorAsState(
-        targetValue = if (selected) Color.White else Color.White.copy(alpha = 0.68f),
+        targetValue = if (selected) theme.primaryText else theme.secondaryText,
         label = "player_pill_text"
     )
 
@@ -966,8 +842,8 @@ private fun LibraryEmptyCard(
             .fillMaxWidth()
             .padding(top = 18.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF0E1422))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+            .background(theme.cardSurface.copy(alpha = 0.80f))
+            .border(1.dp, theme.border.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
             .padding(22.dp)
     ) {
         Icon(
@@ -979,14 +855,14 @@ private fun LibraryEmptyCard(
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = title,
-            color = Color.White,
+            color = theme.primaryText,
             fontSize = 15.5.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = body,
-            color = Color.White.copy(alpha = 0.68f),
+            color = theme.secondaryText,
             fontSize = 12.5.sp,
             lineHeight = 18.sp
         )

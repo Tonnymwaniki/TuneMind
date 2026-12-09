@@ -611,6 +611,8 @@ fun AgentCompanionOverlay(
     onDeleteThread: (String) -> Unit = {},
     onPlayChatTrack: (com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit = {},
     onInspectUniversalCard: (com.tunemind.app.domain.voice.ChatUniversalSongCard) -> Unit = {},
+    savedTrackKeys: Set<String> = emptySet(),
+    onSaveChatTrack: ((com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit)? = null,
     onDismiss: () -> Unit = {}
 ) {
     val colors = LocalAdaptiveTheme.current
@@ -826,6 +828,8 @@ fun AgentCompanionOverlay(
                     onPlayTrack = onPlayChatTrack,
                     onOpenPlaylists = onOpenPlaylists,
                     onInspectUniversalCard = onInspectUniversalCard,
+                    savedTrackKeys = savedTrackKeys,
+                    onSaveTrack = onSaveChatTrack,
                     modifier = Modifier.weight(1f)
                 )
             } else {

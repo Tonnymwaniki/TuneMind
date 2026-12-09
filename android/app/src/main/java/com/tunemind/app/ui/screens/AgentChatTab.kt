@@ -47,6 +47,8 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -92,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.tunemind.app.domain.execution.PlaylistTrackInput
+import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.voice.AgentChatMessage
 import com.tunemind.app.domain.voice.AgentReasoningStep
 import com.tunemind.app.domain.voice.AgentState
@@ -128,6 +131,8 @@ fun AgentChatTabContent(
     onPlayTrack: (PlaylistTrackInput) -> Unit,
     onOpenPlaylists: () -> Unit,
     onInspectUniversalCard: (ChatUniversalSongCard) -> Unit = {},
+    savedTrackKeys: Set<String> = emptySet(),
+    onSaveTrack: ((PlaylistTrackInput) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -479,20 +484,20 @@ fun AgentChatTabContent(
 
                             // Inline Universal Song Card (rendered selectively when inspecting a track's memory/life)
                             msg.universalCard?.let { uCard ->
+                                val uTrackInput = PlaylistTrackInput(
+                                    title = uCard.title,
+                                    artist = uCard.artist,
+                                    album = uCard.album,
+                                    album_art_url = uCard.albumArtUrl,
+                                    track_id = uCard.recordingId,
+                                    source_player = if (uCard.isInLocalFiles) "local_files" else null
+                                )
+                                val uKey = TrackIdentityResolver.buildNormalizedMatchKey(uCard.title, uCard.artist)
                                 ChatUniversalSongCardView(
                                     card = uCard,
-                                    onPlay = {
-                                        onPlayTrack(
-                                            PlaylistTrackInput(
-                                                title = uCard.title,
-                                                artist = uCard.artist,
-                                                album = uCard.album,
-                                                album_art_url = uCard.albumArtUrl,
-                                                track_id = uCard.recordingId,
-                                                source_player = if (uCard.isInLocalFiles) "local_files" else null
-                                            )
-                                        )
-                                    },
+                                    isSaved = uKey in savedTrackKeys,
+                                    onSave = onSaveTrack?.let { cb -> { cb(uTrackInput) } },
+                                    onPlay = { onPlayTrack(uTrackInput) },
                                     onInspect = { onInspectUniversalCard(uCard) }
                                 )
                             }
@@ -531,9 +536,12 @@ fun AgentChatTabContent(
                             if (msg.tracks.isNotEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     msg.tracks.forEach { track ->
+                                        val tKey = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
                                         StitchCompactSongCard(
                                             track = track,
                                             defaultPlayerName = defaultPlayerName,
+                                            isSaved = tKey in savedTrackKeys,
+                                            onSave = onSaveTrack?.let { cb -> { cb(track) } },
                                             onPlay = { onPlayTrack(track) },
                                             onChoosePlayer = { chooserTrack = track },
                                             onCardTap = {
@@ -1133,6 +1141,8 @@ private fun CompletedReasoningTracePill(steps: List<String>) {
 private fun StitchCompactSongCard(
     track: PlaylistTrackInput,
     defaultPlayerName: String,
+    isSaved: Boolean = false,
+    onSave: (() -> Unit)? = null,
     onPlay: () -> Unit,
     onChoosePlayer: () -> Unit,
     onCardTap: () -> Unit
@@ -1231,6 +1241,24 @@ private fun StitchCompactSongCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (onSave != null) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (isSaved) Color(0xFFFB7185).copy(alpha = 0.16f) else glassFill)
+                        .border(1.dp, if (isSaved) Color(0xFFFB7185).copy(alpha = 0.45f) else glassBorder, CircleShape)
+                        .clickable { onSave() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = if (isSaved) "Saved" else "Save ${track.title}",
+                        tint = if (isSaved) Color(0xFFFB7185) else colors.secondaryText,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -1541,6 +1569,8 @@ private fun formatCompactCardDate(iso: String?): String? {
 @Composable
 private fun ChatUniversalSongCardView(
     card: ChatUniversalSongCard,
+    isSaved: Boolean = false,
+    onSave: (() -> Unit)? = null,
     onPlay: () -> Unit,
     onInspect: () -> Unit
 ) {
@@ -1633,6 +1663,28 @@ private fun ChatUniversalSongCardView(
                     )
                 }
 
+                if (onSave != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isSaved) Color(0xFFFB7185).copy(alpha = 0.16f) else colors.elevatedSurface)
+                            .border(
+                                0.8.dp,
+                                if (isSaved) Color(0xFFFB7185).copy(alpha = 0.48f) else colors.border.copy(alpha = 0.5f),
+                                CircleShape
+                            )
+                            .clickable { onSave() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            contentDescription = if (isSaved) "Saved" else "Save ${card.title}",
+                            tint = if (isSaved) Color(0xFFFB7185) else colors.secondaryText,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(40.dp)

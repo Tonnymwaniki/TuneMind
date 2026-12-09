@@ -247,6 +247,39 @@ fun UniversalSongMemoryProfileSheet(
                     }
                 }
 
+                if (vm != null) {
+                    val librarySnapshot by vm.crossAppLibraryTracks.collectAsState()
+                    val targetKey = remember(target.title, target.artist) {
+                        com.tunemind.app.domain.model.TrackIdentityResolver.buildNormalizedMatchKey(
+                            target.title,
+                            target.artist
+                        )
+                    }
+                    val isSavedInLib = remember(librarySnapshot, targetKey) {
+                        librarySnapshot.any { it.isLiked && it.canonicalTrackKey == targetKey }
+                    }
+                    IconButton(
+                        onClick = {
+                            vm.saveTrackToCrossAppLiked(
+                                title = target.title,
+                                artist = target.artist,
+                                sourcePkg = target.sourcePackage,
+                                trackId = target.trackId,
+                                album = target.album,
+                                albumArtUrl = target.albumArtUrl
+                            )
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSavedInLib) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            contentDescription = if (isSavedInLib) "Saved in Library" else "Save to TuneMind Library",
+                            tint = if (isSavedInLib) Color(0xFFFB7185) else Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
                 // Play button strictly triggers existing Play handler
                 FilledIconButton(
                     onClick = onPlayNow,

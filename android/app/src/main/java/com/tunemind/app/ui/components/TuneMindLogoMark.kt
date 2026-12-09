@@ -47,7 +47,7 @@ fun TuneMindLogoMark(
             Modifier
                 .fillMaxSize()
                 .clip(shape)
-                .background(Color(0xFF07020F))
+                .background(Color(0xFF001311))
         } else {
             Modifier
                 .fillMaxSize()

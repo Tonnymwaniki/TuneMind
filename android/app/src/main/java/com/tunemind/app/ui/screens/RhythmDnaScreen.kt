@@ -10,18 +10,26 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -31,19 +39,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.tunemind.app.data.local.CrossAppPlayRecorder
 import com.tunemind.app.data.local.CrossAppTasteShiftSummary
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.data.local.DetectedPlayerTab
 import com.tunemind.app.data.local.TuneMindPlaylistWithTracks
 import com.tunemind.app.domain.audio.AudioDeviceObserver
+import com.tunemind.app.domain.memory.ArtistListeningStats
 import com.tunemind.app.domain.memory.ListeningPlayDeduplicator
 import com.tunemind.app.domain.memory.OverallListeningStats
 import com.tunemind.app.domain.memory.UnifiedPlayEvent
+import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.model.TrackMemoryEntry
 import com.tunemind.app.ui.HearingInsightsState
 import com.tunemind.app.ui.TrackVaultUiStatus
@@ -74,6 +88,7 @@ private data class CircadianPhase(
     val sweepAngle: Float
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RhythmDnaScreen(
     recentTracks: List<TrackMemoryEntry>,
@@ -108,6 +123,7 @@ fun RhythmDnaScreen(
     resolveTrackVaultStatus: (title: String?, artist: String?, uri: String?, trackId: String?) -> TrackVaultUiStatus = { _, _, _, _ -> TrackVaultUiStatus() },
     onToggleTrackVault: ((title: String, artist: String, sourcePkg: String?, uri: String?, trackId: String?) -> Unit)? = null,
     onToggleTrackFresh: ((title: String, artist: String, sourcePkg: String?, uri: String?, trackId: String?) -> Unit)? = null,
+    onSaveTrackToLibrary: ((title: String, artist: String, sourcePkg: String?, album: String?, durationMs: Long) -> Unit)? = null,
     onOpenGuide: () -> Unit = {}
 ) {
     val theme = LocalAdaptiveTheme.current
@@ -228,7 +244,9 @@ fun RhythmDnaScreen(
     if (requestedSubDeck != null && requestedSubDeck in 0..2 && activeRhythmSubDeck != requestedSubDeck) {
         activeRhythmSubDeck = requestedSubDeck
     }
-    var historyFilterMode by rememberSaveable { mutableStateOf(0) } // 0 = All Apps, 1 = Recent 24h, 2 = Most Played
+    // 0 = Recently Played, 1 = Most Played, 2 = Top Artists, 3 = Daily Replay
+    var historyFilterMode by rememberSaveable { mutableStateOf(0) }
+    var selectedHistoryArtist by remember { mutableStateOf<ArtistListeningStats?>(null) }
 
     LaunchedEffect(requestedSubDeck) {
         if (requestedSubDeck != null && requestedSubDeck in 0..2) {
@@ -361,19 +379,59 @@ fun RhythmDnaScreen(
                                 onAskAgentAboutTrack(title, artist, 100, null)
                             },
                             onOpenPlaylistsManager = onOpenPlaylistsManager,
-                            onOpenPlaylistByName = onOpenPlaylistByName
+                            onOpenPlaylistByName = onOpenPlaylistByName,
+                            onSaveTrackToLibrary = onSaveTrackToLibrary
                         )
                     }
 
                     2 -> {
+                        val effectiveTopArtists = remember(listeningStats.topArtists, crossAppLibraryTracks, cleanPlayHistory) {
+                            if (listeningStats.topArtists.isNotEmpty()) {
+                                listeningStats.topArtists
+                            } else {
+                                val byArtist = linkedMapOf<String, MutableList<CrossAppTrackEntity>>()
+                                crossAppLibraryTracks.forEach { tr ->
+                                    val name = tr.artist.trim().takeIf {
+                                        it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true)
+                                    } ?: return@forEach
+                                    byArtist.getOrPut(name) { mutableListOf() }.add(tr)
+                                }
+                                byArtist.entries.map { (name, tracks) ->
+                                    ArtistListeningStats(
+                                        artistName = name,
+                                        playCount = tracks.sumOf { it.playCount.coerceAtLeast(1) },
+                                        listeningMs = tracks.sumOf { it.totalListenedMs },
+                                        uniqueTrackCount = tracks.size
+                                    )
+                                }.sortedByDescending { it.playCount }
+                            }
+                        }
+
+                        val dayGroups = remember(cleanPlayHistory, clockEpochMs) {
+                            val calNow = Calendar.getInstance().apply { timeInMillis = clockEpochMs }
+                            val nowDay = calNow.get(Calendar.DAY_OF_YEAR)
+                            val nowYear = calNow.get(Calendar.YEAR)
+                            cleanPlayHistory.groupBy { ev ->
+                                val c = Calendar.getInstance().apply { timeInMillis = ev.playedAtMs }
+                                val dy = c.get(Calendar.DAY_OF_YEAR)
+                                val yr = c.get(Calendar.YEAR)
+                                when {
+                                    yr == nowYear && dy == nowDay -> "Today"
+                                    yr == nowYear && dy == nowDay - 1 -> "Yesterday"
+                                    else -> android.text.format.DateFormat.format("EEE, MMM d", ev.playedAtMs).toString()
+                                }
+                            }.entries.toList()
+                        }
+
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 110.dp)
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 110.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item(key = "history_controls") {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -381,9 +439,9 @@ fun RhythmDnaScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "${listeningStats.totalVerifiedPlays} plays · ${listeningStats.uniqueTrackCount} songs",
+                                            text = "${listeningStats.totalVerifiedPlays} plays · ${listeningStats.uniqueTrackCount} songs · ${effectiveTopArtists.size} artists",
                                             color = Color.White.copy(alpha = 0.76f),
-                                            fontSize = 13.sp,
+                                            fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Medium
                                         )
                                         Text(
@@ -399,33 +457,33 @@ fun RhythmDnaScreen(
                                     }
 
                                     val historyChips = listOf(
-                                        0 to ("All Apps" to Color(0xFF00E5FF)),
-                                        1 to ("Today" to Color(0xFF10B981)),
-                                        2 to ("Most Played" to theme.secondaryAccent)
+                                        0 to ("Recently Played" to Color(0xFF00E5FF)),
+                                        1 to ("Most Played" to theme.secondaryAccent),
+                                        2 to ("Top Artists" to Color(0xFFF59E0B)),
+                                        3 to ("Daily Replay" to Color(0xFF10B981))
                                     )
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         historyChips.forEach { (idx, pair) ->
                                             val (label, accent) = pair
                                             val isSelected = historyFilterMode == idx
                                             Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = if (isSelected) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (isSelected) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.04f),
                                                 border = BorderStroke(
                                                     width = 1.dp,
-                                                    color = if (isSelected) accent.copy(alpha = 0.68f) else Color.White.copy(alpha = 0.10f)
+                                                    color = if (isSelected) accent.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.10f)
                                                 ),
                                                 modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clip(RoundedCornerShape(14.dp))
                                                     .clickable { historyFilterMode = idx }
                                             ) {
                                                 Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 13.dp),
                                                     horizontalArrangement = Arrangement.Center,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
@@ -436,15 +494,14 @@ fun RhythmDnaScreen(
                                                                 .clip(CircleShape)
                                                                 .background(accent)
                                                         )
-                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Spacer(modifier = Modifier.width(6.dp))
                                                     }
                                                     Text(
                                                         text = label,
-                                                        color = if (isSelected) Color(0xFFF8FAFC) else Color.White.copy(alpha = 0.65f),
+                                                        color = if (isSelected) Color(0xFFF8FAFC) else Color.White.copy(alpha = 0.68f),
                                                         fontSize = 12.sp,
                                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        maxLines = 1
                                                     )
                                                 }
                                             }
@@ -453,196 +510,385 @@ fun RhythmDnaScreen(
                                 }
                             }
 
-                            if (historyFilterMode == 2) {
-                                val topList = listeningStats.topTracks
-                                if (topList.isEmpty()) {
-                                    item(key = "history_top_empty") {
-                                        SoftGlassCard(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 14.dp)
-                                        ) {
-                                            Text(
-                                                text = "Play songs in your music apps to rank your most-played tracks.",
-                                                color = Color.White.copy(alpha = 0.66f),
-                                                fontSize = 14.sp
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    itemsIndexed(
-                                        items = topList,
-                                        key = { _, t -> "hist_top_${t.trackKey}" }
-                                    ) { idx, track ->
-                                        val plays = resolvePlayCount(track.title, track.artist, track.spotifyUri)
-                                            .takeIf { it > 0 } ?: track.verifiedPlayCount.coerceAtLeast(0)
-                                        val isPlaying = isTrackCurrentlyPlaying(track.title, track.artist, track.spotifyUri)
-                                        val canonicalId = track.trackId.ifBlank {
-                                            com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalTrackId(
-                                                spotifyUri = track.spotifyUri,
-                                                title = track.title,
-                                                artist = track.artist
-                                            )
-                                        }
-                                        val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(track.spotifyUri)
-                                        val vStatus = resolveTrackVaultStatus(track.title, track.artist, cleanUri, canonicalId)
-                                        TuneMindTrackCard(
-                                            title = track.title,
-                                            artist = track.artist,
-                                            subtitle = track.album,
-                                            playCount = plays,
-                                            showUnplayedLabel = true,
-                                            isCurrentlyPlaying = isPlaying,
-                                            appLabel = track.primaryAppName,
-                                            freshnessPercent = if (vStatus.isInVault || vStatus.satietyScore > 0) vStatus.freshnessPercent else track.freshnessPercent,
-                                            isCoolingDown = vStatus.isInVault || vStatus.isCoolingDown || track.isCoolingDown,
-                                            cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
-                                            recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
-                                            leadingIndex = idx + 1,
-                                            spotifyUri = cleanUri,
-                                            trackId = canonicalId,
-                                            onPlayClick = {
-                                                onPlayTrack(track.title, track.artist, cleanUri, track.primarySourcePackage)
-                                            },
-                                            onMoreClick = {
-                                                activeSyncTrack = TrackMemoryEntry(
-                                                    entryId = track.entryId,
-                                                    sourcePackage = track.primarySourcePackage,
-                                                    providerTrackId = cleanUri,
-                                                    title = track.title,
-                                                    artist = track.artist,
-                                                    album = track.album,
-                                                    distinctAppearanceCount = plays,
-                                                    firstObservedAppearanceAtMs = track.firstPlayedAtMs,
-                                                    lastObservedAppearanceAtMs = track.lastPlayedAtMs,
-                                                    supportingObservationIds = emptyList(),
-                                                    identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
-                                                    evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
-                                                    historyMayBeIncomplete = false,
-                                                    appearances = emptyList(),
-                                                    trackId = canonicalId
-                                                )
-                                            },
-                                            onCardClick = {
-                                                activeSyncTrack = TrackMemoryEntry(
-                                                    entryId = track.entryId,
-                                                    sourcePackage = track.primarySourcePackage,
-                                                    providerTrackId = cleanUri,
-                                                    title = track.title,
-                                                    artist = track.artist,
-                                                    album = track.album,
-                                                    distinctAppearanceCount = plays,
-                                                    firstObservedAppearanceAtMs = track.firstPlayedAtMs,
-                                                    lastObservedAppearanceAtMs = track.lastPlayedAtMs,
-                                                    supportingObservationIds = emptyList(),
-                                                    identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
-                                                    evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
-                                                    historyMayBeIncomplete = false,
-                                                    appearances = emptyList(),
-                                                    trackId = canonicalId
+                            when (historyFilterMode) {
+                                // 0: Recently Played with real-time played & graduating timers
+                                0 -> {
+                                    if (cleanPlayHistory.isEmpty()) {
+                                        item(key = "history_timeline_empty") {
+                                            SoftGlassCard(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "No plays recorded yet. Play a song in Spotify, YouTube Music, Boomplay, Audiomack, or Phone Audio to build your timeline.",
+                                                    color = Color.White.copy(alpha = 0.68f),
+                                                    fontSize = 13.5.sp,
+                                                    lineHeight = 20.sp
                                                 )
                                             }
-                                        )
-                                    }
-                                }
-                            } else {
-                                val cutoff24h = System.currentTimeMillis() - 86_400_000L
-                                val timeline = if (historyFilterMode == 1) {
-                                    cleanPlayHistory.filter { it.playedAtMs >= cutoff24h }
-                                } else {
-                                    cleanPlayHistory
-                                }
-
-                                if (timeline.isEmpty()) {
-                                    item(key = "history_timeline_empty") {
-                                        SoftGlassCard(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 14.dp)
-                                        ) {
-                                            Text(
-                                                text = "No plays recorded yet. Start a song in Boomplay, YouTube Music, Spotify, Audiomack, or phone audio to build your permanent timeline.",
-                                                color = Color.White.copy(alpha = 0.66f),
-                                                fontSize = 14.sp,
-                                                lineHeight = 20.sp
-                                            )
                                         }
-                                    }
-                                } else {
-                                    itemsIndexed(
-                                        items = timeline,
-                                        key = { _, ev -> ev.playId }
-                                    ) { _, ev ->
-                                        val isPlaying = ev.isNowPlaying || isTrackCurrentlyPlaying(ev.title, ev.artist, ev.spotifyUri)
-                                        val plays = resolvePlayCount(ev.title, ev.artist, ev.spotifyUri).coerceAtLeast(0)
-                                        val timeLabel = if (isPlaying) "Now" else formatRelativeAgo(ev.playedAtMs)
-                                        val durText = formatMmSs(ev.durationMs)
-                                        val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(ev.spotifyUri)
-                                        val canonicalId = ev.trackId.ifBlank {
-                                            com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalTrackId(
-                                                spotifyUri = cleanUri,
+                                    } else {
+                                        itemsIndexed(
+                                            items = cleanPlayHistory,
+                                            key = { _, ev -> ev.playId }
+                                        ) { _, ev ->
+                                            val isPlaying = ev.isNowPlaying || isTrackCurrentlyPlaying(ev.title, ev.artist, ev.spotifyUri)
+                                            val plays = resolvePlayCount(ev.title, ev.artist, ev.spotifyUri).coerceAtLeast(0)
+                                            val timeLabel = if (isPlaying) "Playing now" else formatRelativeAgoLive(ev.playedAtMs, clockEpochMs)
+                                            val durText = formatMmSs(ev.durationMs)
+                                            val cleanUri = TrackIdentityResolver.normalizeSpotifyUri(ev.spotifyUri)
+                                            val canonicalId = ev.trackId.ifBlank {
+                                                TrackIdentityResolver.resolveCanonicalTrackId(
+                                                    spotifyUri = cleanUri,
+                                                    title = ev.title,
+                                                    artist = ev.artist
+                                                )
+                                            }
+                                            val vStatus = resolveTrackVaultStatus(ev.title, ev.artist, cleanUri, canonicalId)
+                                            val graduationTimer = when {
+                                                vStatus.isInVault && !vStatus.cooldownRemainingLabel.isNullOrBlank() ->
+                                                    "Graduating · ${vStatus.cooldownRemainingLabel}"
+                                                vStatus.isInVault ->
+                                                    "Graduating · ${vStatus.recoveryPercent}%"
+                                                vStatus.isCoolingDown && !vStatus.cooldownRemainingLabel.isNullOrBlank() ->
+                                                    vStatus.cooldownRemainingLabel
+                                                else -> null
+                                            }
+
+                                            TuneMindTrackCard(
                                                 title = ev.title,
-                                                artist = ev.artist
+                                                artist = ev.artist,
+                                                subtitle = listOfNotNull(timeLabel, durText.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                                playCount = plays,
+                                                showUnplayedLabel = true,
+                                                isCurrentlyPlaying = isPlaying,
+                                                appLabel = ev.appDisplayName,
+                                                freshnessPercent = if (vStatus.isInVault || vStatus.satietyScore > 0 || plays > 0) vStatus.freshnessPercent else null,
+                                                isCoolingDown = vStatus.isInVault || vStatus.isCoolingDown,
+                                                cooldownRemainingLabel = graduationTimer,
+                                                recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
+                                                spotifyUri = cleanUri,
+                                                trackId = canonicalId,
+                                                onPlayClick = {
+                                                    onPlayTrack(ev.title, ev.artist, cleanUri, ev.sourcePackage)
+                                                },
+                                                onCardClick = {
+                                                    activeSyncTrack = TrackMemoryEntry(
+                                                        entryId = ev.playId,
+                                                        sourcePackage = ev.sourcePackage,
+                                                        providerTrackId = cleanUri,
+                                                        title = ev.title,
+                                                        artist = ev.artist,
+                                                        album = ev.album,
+                                                        distinctAppearanceCount = plays,
+                                                        firstObservedAppearanceAtMs = ev.playedAtMs,
+                                                        lastObservedAppearanceAtMs = ev.playedAtMs,
+                                                        supportingObservationIds = emptyList(),
+                                                        identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                        evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                        historyMayBeIncomplete = false,
+                                                        appearances = emptyList(),
+                                                        trackId = canonicalId
+                                                    )
+                                                },
+                                                onMoreClick = {
+                                                    activeSyncTrack = TrackMemoryEntry(
+                                                        entryId = ev.playId,
+                                                        sourcePackage = ev.sourcePackage,
+                                                        providerTrackId = cleanUri,
+                                                        title = ev.title,
+                                                        artist = ev.artist,
+                                                        album = ev.album,
+                                                        distinctAppearanceCount = plays,
+                                                        firstObservedAppearanceAtMs = ev.playedAtMs,
+                                                        lastObservedAppearanceAtMs = ev.playedAtMs,
+                                                        supportingObservationIds = emptyList(),
+                                                        identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                        evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                        historyMayBeIncomplete = false,
+                                                        appearances = emptyList(),
+                                                        trackId = canonicalId
+                                                    )
+                                                }
                                             )
                                         }
+                                    }
+                                }
 
-                                        val vStatus = resolveTrackVaultStatus(ev.title, ev.artist, cleanUri, canonicalId)
-                                        TuneMindTrackCard(
-                                            title = ev.title,
-                                            artist = ev.artist,
-                                            subtitle = listOfNotNull(timeLabel, durText.takeIf { it.isNotBlank() }).joinToString(" · "),
-                                            playCount = plays,
-                                            showUnplayedLabel = true,
-                                            isCurrentlyPlaying = isPlaying,
-                                            appLabel = ev.appDisplayName,
-                                            freshnessPercent = if (vStatus.isInVault || vStatus.satietyScore > 0) vStatus.freshnessPercent else null,
-                                            isCoolingDown = vStatus.isInVault || vStatus.isCoolingDown,
-                                            cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
-                                            recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
-                                            spotifyUri = cleanUri,
-                                            trackId = canonicalId,
-                                            onPlayClick = {
-                                                onPlayTrack(ev.title, ev.artist, cleanUri, ev.sourcePackage)
-                                            },
-                                            onCardClick = {
-                                                activeSyncTrack = TrackMemoryEntry(
-                                                    entryId = ev.playId,
-                                                    sourcePackage = ev.sourcePackage,
-                                                    providerTrackId = cleanUri,
-                                                    title = ev.title,
-                                                    artist = ev.artist,
-                                                    album = ev.album,
-                                                    distinctAppearanceCount = plays,
-                                                    firstObservedAppearanceAtMs = ev.playedAtMs,
-                                                    lastObservedAppearanceAtMs = ev.playedAtMs,
-                                                    supportingObservationIds = emptyList(),
-                                                    identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
-                                                    evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
-                                                    historyMayBeIncomplete = false,
-                                                    appearances = emptyList(),
-                                                    trackId = canonicalId
-                                                )
-                                            },
-                                            onMoreClick = {
-                                                activeSyncTrack = TrackMemoryEntry(
-                                                    entryId = ev.playId,
-                                                    sourcePackage = ev.sourcePackage,
-                                                    providerTrackId = cleanUri,
-                                                    title = ev.title,
-                                                    artist = ev.artist,
-                                                    album = ev.album,
-                                                    distinctAppearanceCount = plays,
-                                                    firstObservedAppearanceAtMs = ev.playedAtMs,
-                                                    lastObservedAppearanceAtMs = ev.playedAtMs,
-                                                    supportingObservationIds = emptyList(),
-                                                    identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
-                                                    evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
-                                                    historyMayBeIncomplete = false,
-                                                    appearances = emptyList(),
-                                                    trackId = canonicalId
+                                // 1: Most Played Songs Ranked
+                                1 -> {
+                                    val topList = listeningStats.topTracks
+                                    if (topList.isEmpty()) {
+                                        item(key = "history_top_empty") {
+                                            SoftGlassCard(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Play songs across any music app to rank your most-played tracks.",
+                                                    color = Color.White.copy(alpha = 0.66f),
+                                                    fontSize = 13.5.sp
                                                 )
                                             }
-                                        )
+                                        }
+                                    } else {
+                                        itemsIndexed(
+                                            items = topList,
+                                            key = { _, t -> "hist_top_${t.trackKey}" }
+                                        ) { idx, track ->
+                                            val plays = resolvePlayCount(track.title, track.artist, track.spotifyUri)
+                                                .takeIf { it > 0 } ?: track.verifiedPlayCount.coerceAtLeast(0)
+                                            val isPlaying = isTrackCurrentlyPlaying(track.title, track.artist, track.spotifyUri)
+                                            val canonicalId = track.trackId.ifBlank {
+                                                TrackIdentityResolver.resolveCanonicalTrackId(
+                                                    spotifyUri = track.spotifyUri,
+                                                    title = track.title,
+                                                    artist = track.artist
+                                                )
+                                            }
+                                            val cleanUri = TrackIdentityResolver.normalizeSpotifyUri(track.spotifyUri)
+                                            val vStatus = resolveTrackVaultStatus(track.title, track.artist, cleanUri, canonicalId)
+                                            val subParts = listOfNotNull(
+                                                track.album?.takeIf { it.isNotBlank() },
+                                                formatHistoryListenTime(track.totalListeningMs).takeIf { track.totalListeningMs > 0L }
+                                            ).joinToString(" · ")
+                                            TuneMindTrackCard(
+                                                title = track.title,
+                                                artist = track.artist,
+                                                subtitle = subParts.takeIf { it.isNotBlank() },
+                                                playCount = plays,
+                                                showUnplayedLabel = true,
+                                                isCurrentlyPlaying = isPlaying,
+                                                appLabel = track.primaryAppName,
+                                                freshnessPercent = if (vStatus.isInVault || vStatus.satietyScore > 0) vStatus.freshnessPercent else track.freshnessPercent,
+                                                isCoolingDown = vStatus.isInVault || vStatus.isCoolingDown || track.isCoolingDown,
+                                                cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
+                                                recoveryPercent = vStatus.recoveryPercent.takeIf { vStatus.isInVault },
+                                                leadingIndex = idx + 1,
+                                                spotifyUri = cleanUri,
+                                                trackId = canonicalId,
+                                                onPlayClick = {
+                                                    onPlayTrack(track.title, track.artist, cleanUri, track.primarySourcePackage)
+                                                },
+                                                onMoreClick = {
+                                                    activeSyncTrack = TrackMemoryEntry(
+                                                        entryId = track.entryId,
+                                                        sourcePackage = track.primarySourcePackage,
+                                                        providerTrackId = cleanUri,
+                                                        title = track.title,
+                                                        artist = track.artist,
+                                                        album = track.album,
+                                                        distinctAppearanceCount = plays,
+                                                        firstObservedAppearanceAtMs = track.firstPlayedAtMs,
+                                                        lastObservedAppearanceAtMs = track.lastPlayedAtMs,
+                                                        supportingObservationIds = emptyList(),
+                                                        identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                        evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                        historyMayBeIncomplete = false,
+                                                        appearances = emptyList(),
+                                                        trackId = canonicalId
+                                                    )
+                                                },
+                                                onCardClick = {
+                                                    activeSyncTrack = TrackMemoryEntry(
+                                                        entryId = track.entryId,
+                                                        sourcePackage = track.primarySourcePackage,
+                                                        providerTrackId = cleanUri,
+                                                        title = track.title,
+                                                        artist = track.artist,
+                                                        album = track.album,
+                                                        distinctAppearanceCount = plays,
+                                                        firstObservedAppearanceAtMs = track.firstPlayedAtMs,
+                                                        lastObservedAppearanceAtMs = track.lastPlayedAtMs,
+                                                        supportingObservationIds = emptyList(),
+                                                        identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                        evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                        historyMayBeIncomplete = false,
+                                                        appearances = emptyList(),
+                                                        trackId = canonicalId
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // 2: Top Artists (Click Opens Artist's Played Songs Sheet)
+                                2 -> {
+                                    if (effectiveTopArtists.isEmpty()) {
+                                        item(key = "history_artists_empty") {
+                                            SoftGlassCard(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Listen to songs across any music player to rank your most-listened artists.",
+                                                    color = Color.White.copy(alpha = 0.66f),
+                                                    fontSize = 13.5.sp
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        itemsIndexed(
+                                            items = effectiveTopArtists,
+                                            key = { idx, artist -> "hist_artist_${artist.artistName}_$idx" }
+                                        ) { idx, artistStat ->
+                                            HistoryTopArtistRow(
+                                                rank = idx + 1,
+                                                stat = artistStat,
+                                                onClick = { selectedHistoryArtist = artistStat }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // 3: Daily Replay & Cross-Player Session Breakdown
+                                else -> {
+                                    if (listeningStats.appBreakdown.isNotEmpty()) {
+                                        item(key = "history_app_mix") {
+                                            SoftGlassCard(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                accentTint = Color(0xFF10B981)
+                                            ) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(
+                                                        text = "Listening Across Players",
+                                                        color = theme.primaryText,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    listeningStats.appBreakdown.take(5).forEach { app ->
+                                                        val pct = (app.shareFraction * 100f).toInt().coerceIn(1, 100)
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = "${app.displayName} · ${app.playCount} plays",
+                                                                color = theme.primaryText,
+                                                                fontSize = 12.5.sp,
+                                                                fontWeight = FontWeight.Medium
+                                                            )
+                                                            Text(
+                                                                text = "${formatHistoryListenTime(app.listeningMs)} ($pct%)",
+                                                                color = theme.secondaryText,
+                                                                fontSize = 12.sp
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (dayGroups.isEmpty()) {
+                                        item(key = "history_days_empty") {
+                                            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                                Text(
+                                                    text = "Your daily listening sessions will appear grouped here automatically.",
+                                                    color = theme.secondaryText,
+                                                    fontSize = 13.5.sp
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        dayGroups.forEach { (dayTitle, dayEvents) ->
+                                            item(key = "day_hdr_$dayTitle") {
+                                                val totalDayMs = dayEvents.sumOf { it.listenedMs.coerceAtLeast(it.durationMs.coerceAtMost(210_000L)) }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 6.dp, bottom = 2.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = dayTitle,
+                                                        color = theme.primaryText,
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = "${dayEvents.size} plays · ${formatHistoryListenTime(totalDayMs)}",
+                                                        color = Color(0xFF10B981),
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                            itemsIndexed(
+                                                items = dayEvents.take(15),
+                                                key = { _, ev -> "day_${dayTitle}_${ev.playId}" }
+                                            ) { _, ev ->
+                                                val plays = resolvePlayCount(ev.title, ev.artist, ev.spotifyUri).coerceAtLeast(1)
+                                                val clockTime = android.text.format.DateFormat.format("HH:mm", ev.playedAtMs).toString()
+                                                val cleanUri = TrackIdentityResolver.normalizeSpotifyUri(ev.spotifyUri)
+                                                val canonicalId = ev.trackId.ifBlank {
+                                                    TrackIdentityResolver.resolveCanonicalTrackId(
+                                                        spotifyUri = cleanUri,
+                                                        title = ev.title,
+                                                        artist = ev.artist
+                                                    )
+                                                }
+                                                val vStatus = resolveTrackVaultStatus(ev.title, ev.artist, cleanUri, canonicalId)
+                                                TuneMindTrackCard(
+                                                    title = ev.title,
+                                                    artist = ev.artist,
+                                                    subtitle = "$clockTime · ${ev.appDisplayName}",
+                                                    playCount = plays,
+                                                    showUnplayedLabel = true,
+                                                    isCurrentlyPlaying = isTrackCurrentlyPlaying(ev.title, ev.artist, cleanUri),
+                                                    appLabel = ev.appDisplayName,
+                                                    freshnessPercent = vStatus.freshnessPercent,
+                                                    isCoolingDown = vStatus.isInVault || vStatus.isCoolingDown,
+                                                    cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
+                                                    spotifyUri = cleanUri,
+                                                    trackId = canonicalId,
+                                                    onPlayClick = { onPlayTrack(ev.title, ev.artist, cleanUri, ev.sourcePackage) },
+                                                    onCardClick = {
+                                                        activeSyncTrack = TrackMemoryEntry(
+                                                            entryId = ev.playId,
+                                                            sourcePackage = ev.sourcePackage,
+                                                            providerTrackId = cleanUri,
+                                                            title = ev.title,
+                                                            artist = ev.artist,
+                                                            album = ev.album,
+                                                            distinctAppearanceCount = plays,
+                                                            firstObservedAppearanceAtMs = ev.playedAtMs,
+                                                            lastObservedAppearanceAtMs = ev.playedAtMs,
+                                                            supportingObservationIds = emptyList(),
+                                                            identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                            evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                            historyMayBeIncomplete = false,
+                                                            appearances = emptyList(),
+                                                            trackId = canonicalId
+                                                        )
+                                                    },
+                                                    onMoreClick = {
+                                                        activeSyncTrack = TrackMemoryEntry(
+                                                            entryId = ev.playId,
+                                                            sourcePackage = ev.sourcePackage,
+                                                            providerTrackId = cleanUri,
+                                                            title = ev.title,
+                                                            artist = ev.artist,
+                                                            album = ev.album,
+                                                            distinctAppearanceCount = plays,
+                                                            firstObservedAppearanceAtMs = ev.playedAtMs,
+                                                            lastObservedAppearanceAtMs = ev.playedAtMs,
+                                                            supportingObservationIds = emptyList(),
+                                                            identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                                            evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                                            historyMayBeIncomplete = false,
+                                                            appearances = emptyList(),
+                                                            trackId = canonicalId
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -651,6 +897,22 @@ fun RhythmDnaScreen(
 
                     // TAB 0: OVERVIEW — Thoughtful Dimensional Cards + Clean Spacing
                     else -> {
+                        val dayGroups = remember(cleanPlayHistory, clockEpochMs) {
+                            val calNow = Calendar.getInstance().apply { timeInMillis = clockEpochMs }
+                            val nowDay = calNow.get(Calendar.DAY_OF_YEAR)
+                            val nowYear = calNow.get(Calendar.YEAR)
+                            cleanPlayHistory.groupBy { ev ->
+                                val c = Calendar.getInstance().apply { timeInMillis = ev.playedAtMs }
+                                val dy = c.get(Calendar.DAY_OF_YEAR)
+                                val yr = c.get(Calendar.YEAR)
+                                when {
+                                    yr == nowYear && dy == nowDay -> "Today"
+                                    yr == nowYear && dy == nowDay - 1 -> "Yesterday"
+                                    else -> android.text.format.DateFormat.format("EEE, MMM d", ev.playedAtMs).toString()
+                                }
+                            }.entries.toList()
+                        }
+
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -962,6 +1224,313 @@ fun RhythmDnaScreen(
             onAskAgent = { onAskAgentAboutTrack(title, artist, freshness, uri) },
             onSyncAtmosphere = { onSyncAtmosphereToTrack(title, artist) }
         )
+    }
+
+    selectedHistoryArtist?.let { artistStat ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val artistPhotoUrl = rememberResolvedArtistPhoto(artistName = artistStat.artistName)
+        val artistTracks = remember(artistStat.artistName, crossAppLibraryTracks, cleanPlayHistory) {
+            val targetName = artistStat.artistName.trim().lowercase()
+            val merged = linkedMapOf<String, CrossAppTrackEntity>()
+            crossAppLibraryTracks.forEach { tr ->
+                val trArtist = tr.artist.trim().lowercase()
+                if (trArtist == targetName || trArtist.contains(targetName) || targetName.contains(trArtist)) {
+                    merged.putIfAbsent(tr.canonicalTrackKey, tr)
+                }
+            }
+            cleanPlayHistory.forEach { ev ->
+                val evArtist = ev.artist.trim().lowercase()
+                if (evArtist == targetName || evArtist.contains(targetName) || targetName.contains(evArtist)) {
+                    val key = TrackIdentityResolver.buildNormalizedMatchKey(ev.title, ev.artist)
+                    if (key !in merged) {
+                        merged[key] = CrossAppTrackEntity(
+                            canonicalTrackKey = key,
+                            trackId = ev.trackId,
+                            title = ev.title,
+                            artist = ev.artist,
+                            album = ev.album.orEmpty(),
+                            primarySourcePackage = ev.sourcePackage,
+                            sourcePackagesCsv = ev.sourcePackage,
+                            durationMs = ev.durationMs,
+                            totalListenedMs = ev.listenedMs,
+                            playCount = 1,
+                            firstPlayedAtMs = ev.playedAtMs,
+                            lastPlayedAtMs = ev.playedAtMs,
+                            updatedAtMs = ev.playedAtMs
+                        )
+                    }
+                }
+            }
+            merged.values.sortedByDescending { it.playCount }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { selectedHistoryArtist = null },
+            sheetState = sheetState,
+            containerColor = theme.recessedBackground,
+            contentColor = theme.primaryText
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (!artistPhotoUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context).data(artistPhotoUrl).size(144).build(),
+                            contentDescription = artistStat.artistName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFF59E0B).copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = artistStat.artistName.take(1).uppercase(),
+                                color = Color(0xFFF59E0B),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = artistStat.artistName,
+                            color = theme.primaryText,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${artistStat.playCount} plays · ${artistTracks.size} song${if (artistTracks.size == 1) "" else "s"} · ${formatHistoryListenTime(artistStat.listeningMs)}",
+                            color = theme.secondaryText,
+                            fontSize = 12.5.sp
+                        )
+                    }
+
+                    artistTracks.firstOrNull()?.let { topSong ->
+                        Button(
+                            onClick = {
+                                onPlayTrack(topSong.title, topSong.artist, null, topSong.primarySourcePackage)
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color(0xFF0A0D12)
+                            )
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Play", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (artistTracks.isEmpty()) {
+                    Text(
+                        text = "No individual track entries matched yet for ${artistStat.artistName}.",
+                        color = theme.secondaryText,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(artistTracks, key = { it.canonicalTrackKey }) { tr ->
+                            val plays = resolvePlayCount(tr.title, tr.artist, null).coerceAtLeast(tr.playCount)
+                            val vStatus = resolveTrackVaultStatus(tr.title, tr.artist, null, tr.trackId)
+                            TuneMindTrackCard(
+                                title = tr.title,
+                                artist = tr.artist,
+                                subtitle = listOfNotNull(
+                                    tr.album.takeIf { it.isNotBlank() },
+                                    formatMmSs(tr.durationMs).takeIf { it.isNotBlank() }
+                                ).joinToString(" · "),
+                                playCount = plays,
+                                showUnplayedLabel = true,
+                                isCurrentlyPlaying = isTrackCurrentlyPlaying(tr.title, tr.artist, null),
+                                appLabel = CrossAppPlayRecorder.resolveFriendlyPlayerName(tr.primarySourcePackage),
+                                freshnessPercent = vStatus.freshnessPercent,
+                                isCoolingDown = vStatus.isInVault || vStatus.isCoolingDown,
+                                cooldownRemainingLabel = vStatus.cooldownRemainingLabel,
+                                albumArtUrl = tr.albumArtUrl,
+                                trackId = tr.trackId,
+                                onPlayClick = { onPlayTrack(tr.title, tr.artist, null, tr.primarySourcePackage) },
+                                onCardClick = {
+                                    selectedHistoryArtist = null
+                                    activeSyncTrack = TrackMemoryEntry(
+                                        entryId = tr.trackId,
+                                        sourcePackage = tr.primarySourcePackage,
+                                        providerTrackId = null,
+                                        title = tr.title,
+                                        artist = tr.artist,
+                                        album = tr.album,
+                                        distinctAppearanceCount = plays,
+                                        firstObservedAppearanceAtMs = tr.firstPlayedAtMs,
+                                        lastObservedAppearanceAtMs = tr.lastPlayedAtMs,
+                                        supportingObservationIds = emptyList(),
+                                        identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                        evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                        historyMayBeIncomplete = false,
+                                        appearances = emptyList(),
+                                        trackId = tr.trackId
+                                    )
+                                },
+                                onMoreClick = {
+                                    selectedHistoryArtist = null
+                                    activeSyncTrack = TrackMemoryEntry(
+                                        entryId = tr.trackId,
+                                        sourcePackage = tr.primarySourcePackage,
+                                        providerTrackId = null,
+                                        title = tr.title,
+                                        artist = tr.artist,
+                                        album = tr.album,
+                                        distinctAppearanceCount = plays,
+                                        firstObservedAppearanceAtMs = tr.firstPlayedAtMs,
+                                        lastObservedAppearanceAtMs = tr.lastPlayedAtMs,
+                                        supportingObservationIds = emptyList(),
+                                        identityBasis = com.tunemind.app.domain.model.TrackIdentityBasis.METADATA_FINGERPRINT,
+                                        evidenceQuality = com.tunemind.app.domain.model.MemoryEvidenceQuality.SUPPORTED_IDENTITY,
+                                        historyMayBeIncomplete = false,
+                                        appearances = emptyList(),
+                                        trackId = tr.trackId
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryTopArtistRow(
+    rank: Int,
+    stat: ArtistListeningStats,
+    onClick: () -> Unit
+) {
+    val theme = LocalAdaptiveTheme.current
+    val context = LocalContext.current
+    val photoUrl = rememberResolvedArtistPhoto(artistName = stat.artistName)
+    val accent = Color(0xFFF59E0B)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(theme.cardSurface.copy(alpha = 0.78f))
+            .border(0.8.dp, theme.border.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "#$rank",
+            color = if (rank <= 3) accent else theme.secondaryText,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(28.dp)
+        )
+
+        if (!photoUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context).data(photoUrl).size(120).build(),
+                contentDescription = stat.artistName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stat.artistName.take(1).uppercase(),
+                    color = accent,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stat.artistName,
+                color = theme.primaryText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${stat.playCount} play${if (stat.playCount == 1) "" else "s"} · ${stat.uniqueTrackCount} song${if (stat.uniqueTrackCount == 1) "" else "s"} · ${formatHistoryListenTime(stat.listeningMs)}",
+                color = theme.secondaryText,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "View artist songs",
+            tint = theme.secondaryText.copy(alpha = 0.65f),
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+private fun formatRelativeAgoLive(epochMs: Long, nowMs: Long): String {
+    val minsAgo = ((nowMs - epochMs).coerceAtLeast(0L) / 60_000L)
+    return when {
+        minsAgo < 1L -> "Just now"
+        minsAgo < 60L -> "${minsAgo}m ago"
+        minsAgo < 1440L -> {
+            val h = minsAgo / 60L
+            val m = minsAgo % 60L
+            if (m > 0L) "${h}h ${m}m ago" else "${h}h ago"
+        }
+        else -> "${minsAgo / 1440L}d ago"
+    }
+}
+
+private fun formatHistoryListenTime(ms: Long): String {
+    val mins = (ms / 60_000L).coerceAtLeast(0L)
+    val hrs = mins / 60L
+    val remMins = mins % 60L
+    return when {
+        hrs > 0L -> "${hrs}h ${remMins}m"
+        mins > 0L -> "${mins}m"
+        else -> "<1m"
     }
 }
 

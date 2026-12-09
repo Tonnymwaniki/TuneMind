@@ -6,12 +6,12 @@
         <item name="colorOnPrimary">@color/black</item>
         <item name="colorSecondary">@color/tunemind_cyan</item>
         <item name="colorOnSecondary">@color/black</item>
-        <item name="android:windowBackground">#07020F</item>
-        <item name="android:colorBackground">#07020F</item>
+        <item name="android:windowBackground">#001311</item>
+        <item name="android:colorBackground">#001311</item>
         <item name="colorSurface">@color/tunemind_surface_l1</item>
         <item name="colorOnSurface">@color/tunemind_text_primary</item>
         <item name="colorOnSurfaceVariant">@color/tunemind_text_secondary</item>
-        <item name="android:statusBarColor">#07020F</item>
-        <item name="android:navigationBarColor">#07020F</item>
+        <item name="android:statusBarColor">#001311</item>
+        <item name="android:navigationBarColor">#001311</item>
     </style>
 </resources>

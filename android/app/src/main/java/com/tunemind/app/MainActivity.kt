@@ -1863,6 +1863,15 @@ open class MainActivity : ComponentActivity() {
                                 onToggleTrackFresh = { t, a, pkg, uri, id ->
                                     vm.toggleTrackFreshStatus(t, a, pkg, uri, id)
                                 },
+                                onSaveTrackToLibrary = { title, artist, sourcePkg, album, durationMs ->
+                                    vm.saveTrackToCrossAppLiked(
+                                        title = title,
+                                        artist = artist,
+                                        sourcePkg = sourcePkg,
+                                        album = album,
+                                        durationMs = durationMs
+                                    )
+                                },
                                 onOpenGuide = {
                                     openGuideSection(com.tunemind.app.ui.components.TuneMindGuideSection.LIBRARY_CARDS)
                                 }
@@ -2330,6 +2339,23 @@ open class MainActivity : ComponentActivity() {
                         },
                         onInspectUniversalCard = { card ->
                             inspectedChatUniversalCard = card
+                        },
+                        savedTrackKeys = remember(crossAppLibraryTracks) {
+                            crossAppLibraryTracks
+                                .filter { it.isLiked }
+                                .map { com.tunemind.app.domain.model.TrackIdentityResolver.buildNormalizedMatchKey(it.title, it.artist) }
+                                .toSet()
+                        },
+                        onSaveChatTrack = { trackItem ->
+                            vm.saveTrackToCrossAppLiked(
+                                title = trackItem.title,
+                                artist = trackItem.artist,
+                                sourcePkg = trackItem.source_player ?: selectedTargetPlayer,
+                                trackId = trackItem.track_id,
+                                album = trackItem.album,
+                                albumArtUrl = trackItem.album_art_url,
+                                durationMs = trackItem.duration_ms ?: 0L
+                            )
                         }
                     )
 

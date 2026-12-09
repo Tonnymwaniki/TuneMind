@@ -8,15 +8,15 @@
             <solid android:color="@android:color/transparent" />
         </shape>
     </item>
-    <!-- Crisp 112dp centered TuneMind Concept 2B emblem -->
+    <!-- Crisp 146dp centered TuneMind avatar emblem inside 180dp splash safe zone -->
     <item
-        android:width="112dp"
-        android:height="112dp"
+        android:width="146dp"
+        android:height="146dp"
         android:gravity="center">
         <bitmap
             android:antialias="true"
             android:filter="true"
             android:gravity="fill"
-            android:src="@drawable/ic_tunemind_logo" />
+            android:src="@drawable/ic_launcher_foreground_art" />
     </item>
 </layer-list>

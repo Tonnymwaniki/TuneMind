@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item
-        android:left="16dp"
-        android:top="16dp"
-        android:right="16dp"
-        android:bottom="16dp">
+        android:left="12dp"
+        android:top="12dp"
+        android:right="12dp"
+        android:bottom="12dp">
         <bitmap
             android:antialias="true"
             android:filter="true"
             android:gravity="fill"
-            android:src="@drawable/ic_tunemind_logo" />
+            android:src="@drawable/ic_launcher_foreground_art" />
     </item>
 </layer-list>

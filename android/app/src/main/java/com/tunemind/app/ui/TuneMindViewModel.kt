@@ -957,30 +957,26 @@ class TuneMindViewModel : ViewModel() {
             runCatching {
                 val existing = crossAppDao?.getTrackByKey(canonicalTrackKey)
                 crossAppDao?.setTrackLiked(canonicalTrackKey, liked)
-                val ctx = AppHolder.context
-                if (ctx != null && existing != null && com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnected(ctx)) {
-                    val spotifyUri = existing.trackId.takeIf { it.startsWith("spotify:track:") }
-                    if (liked) {
-                        com.tunemind.app.provider.SpotifyPremiumConnectManager.likeTrackOnSpotify(
-                            context = ctx,
-                            title = existing.title,
-                            artist = existing.artist,
-                            spotifyUri = spotifyUri
-                        )
+                existing?.let {
+                    _libraryActionFeedback.value = if (liked) {
+                        "Saved \"${it.title}\" to TuneMind Library"
                     } else {
-                        com.tunemind.app.provider.SpotifyPremiumConnectManager.unlikeTrackOnSpotify(
-                            context = ctx,
-                            title = existing.title,
-                            artist = existing.artist,
-                            spotifyUri = spotifyUri
-                        )
+                        "Removed \"${it.title}\" from Saved"
                     }
                 }
             }
         }
     }
 
-    fun saveTrackToCrossAppLiked(title: String, artist: String, sourcePkg: String? = null, trackId: String? = null) {
+    fun saveTrackToCrossAppLiked(
+        title: String,
+        artist: String,
+        sourcePkg: String? = null,
+        trackId: String? = null,
+        album: String? = null,
+        albumArtUrl: String? = null,
+        durationMs: Long = 0L
+    ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return
         val cleanArtist = artist.trim().ifBlank { "Unknown Artist" }
@@ -989,17 +985,17 @@ class TuneMindViewModel : ViewModel() {
                 val dao = crossAppDao ?: return@launch
                 val key = TrackIdentityResolver.buildNormalizedMatchKey(cleanTitle, cleanArtist)
                 val existing = dao.getTrackByKey(key)
-                val newLikedState = if (existing != null) !existing.isLiked else true
+                val newSavedState = if (existing != null) !existing.isLiked else true
                 if (existing != null) {
-                    dao.setTrackLiked(key, newLikedState)
-                    _libraryActionFeedback.value = if (newLikedState) {
-                        "Saved \"$cleanTitle\" to Liked"
+                    dao.setTrackLiked(key, newSavedState)
+                    _libraryActionFeedback.value = if (newSavedState) {
+                        "Saved \"$cleanTitle\" to TuneMind Library"
                     } else {
-                        "Removed \"$cleanTitle\" from Liked"
+                        "Removed \"$cleanTitle\" from Saved"
                     }
                 } else {
                     val now = System.currentTimeMillis()
-                    val pkg = sourcePkg?.takeIf { it.isNotBlank() } ?: "unknown_player"
+                    val pkg = sourcePkg?.takeIf { it.isNotBlank() } ?: "com.tunemind.app"
                     dao.upsertLibraryTrack(
                         CrossAppTrackEntity(
                             canonicalTrackKey = key,
@@ -1007,6 +1003,9 @@ class TuneMindViewModel : ViewModel() {
                                 ?: TrackIdentityResolver.buildDeterministicTrackId(cleanTitle, cleanArtist),
                             title = cleanTitle,
                             artist = cleanArtist,
+                            album = album?.trim().orEmpty(),
+                            albumArtUrl = albumArtUrl,
+                            durationMs = durationMs.coerceAtLeast(0L),
                             primarySourcePackage = pkg,
                             sourcePackagesCsv = pkg,
                             isLiked = true,
@@ -1016,28 +1015,7 @@ class TuneMindViewModel : ViewModel() {
                         )
                     )
                     visualRepo?.enqueueVisualEnrichment(listOf(cleanTitle to cleanArtist))
-                    _libraryActionFeedback.value = "Saved \"$cleanTitle\" to Liked"
-                }
-
-                // 2-way sync with Spotify Liked Songs when Spotify is connected
-                val ctx = AppHolder.context
-                if (ctx != null && com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnected(ctx)) {
-                    val spotifyUri = (trackId ?: existing?.trackId)?.takeIf { it.startsWith("spotify:track:") }
-                    if (newLikedState) {
-                        com.tunemind.app.provider.SpotifyPremiumConnectManager.likeTrackOnSpotify(
-                            context = ctx,
-                            title = cleanTitle,
-                            artist = cleanArtist,
-                            spotifyUri = spotifyUri
-                        )
-                    } else {
-                        com.tunemind.app.provider.SpotifyPremiumConnectManager.unlikeTrackOnSpotify(
-                            context = ctx,
-                            title = cleanTitle,
-                            artist = cleanArtist,
-                            spotifyUri = spotifyUri
-                        )
-                    }
+                    _libraryActionFeedback.value = "Saved \"$cleanTitle\" to TuneMind Library"
                 }
             }
         }
