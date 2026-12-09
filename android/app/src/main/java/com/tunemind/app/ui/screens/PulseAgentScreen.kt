@@ -1,6 +1,8 @@
 package com.tunemind.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -46,6 +48,10 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -58,6 +64,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -602,6 +610,8 @@ fun AgentCompanionOverlay(
     chatMessages: List<com.tunemind.app.domain.voice.AgentChatMessage> = emptyList(),
     thinkingSteps: List<com.tunemind.app.domain.voice.AgentReasoningStep> = emptyList(),
     savedThreads: List<com.tunemind.app.data.local.ChatThreadRecord> = emptyList(),
+    chatManager: com.tunemind.app.domain.voice.AgentVoiceManager? = null,
+    chatAccountLabel: String? = null,
     activeThreadId: String = "",
     currentTrackPlayerLabel: String? = null,
     defaultPlayerName: String = "Your Music App",
@@ -630,6 +640,9 @@ fun AgentCompanionOverlay(
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
+    LaunchedEffect(drawerState.isOpen, chatManager) {
+        if (drawerState.isOpen) chatManager?.refreshChatHistory()
+    }
 
     BackHandler(enabled = drawerState.isOpen) {
         drawerScope.launch { drawerState.close() }
@@ -641,6 +654,8 @@ fun AgentCompanionOverlay(
         drawerContent = {
             ChatHistoryDrawerSheet(
                 savedThreads = savedThreads,
+                chatManager = chatManager,
+                accountLabel = chatAccountLabel,
                 activeThreadId = activeThreadId,
                 onStartNewChat = {
                     onClearChat()
@@ -830,6 +845,9 @@ fun AgentCompanionOverlay(
                     onInspectUniversalCard = onInspectUniversalCard,
                     savedTrackKeys = savedTrackKeys,
                     onSaveTrack = onSaveChatTrack,
+                    chatManager = chatManager,
+                    activeThread = savedThreads.firstOrNull { it.id == activeThreadId },
+                    threadKey = activeThreadId,
                     modifier = Modifier.weight(1f)
                 )
             } else {
@@ -1154,6 +1172,8 @@ fun AgentCompanionOverlay(
 @Composable
 private fun ChatHistoryDrawerSheet(
     savedThreads: List<com.tunemind.app.data.local.ChatThreadRecord>,
+    chatManager: com.tunemind.app.domain.voice.AgentVoiceManager?,
+    accountLabel: String?,
     activeThreadId: String,
     onStartNewChat: () -> Unit,
     onSelectThread: (String) -> Unit,
@@ -1163,6 +1183,119 @@ private fun ChatHistoryDrawerSheet(
     val colors = LocalAdaptiveTheme.current
     val primaryAccent = colors.primaryAccent
     val glassBorder = colors.border.copy(alpha = 0.45f)
+    val legacy = chatManager?.importableChats?.collectAsState()?.value.orEmpty()
+    val status = chatManager?.chatSyncStatus?.collectAsState()?.value.orEmpty()
+    val settings = chatManager?.chatPreferences?.collectAsState()?.value
+    var search by remember { mutableStateOf("") }
+    var importing by remember(accountLabel) { mutableStateOf(false) }
+    var selected by remember(accountLabel) { mutableStateOf(emptySet<String>()) }
+    var deleting by remember { mutableStateOf<com.tunemind.app.data.local.ChatThreadRecord?>(null) }
+    var renaming by remember { mutableStateOf<com.tunemind.app.data.local.ChatThreadRecord?>(null) }
+    var titleDraft by remember { mutableStateOf("") }
+    var privacyOpen by remember(accountLabel) { mutableStateOf(false) }
+    var deleteConfirmation by remember(accountLabel) { mutableStateOf<String?>(null) }
+    var exportContent by remember(accountLabel) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val actionScope = rememberCoroutineScope()
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val data = exportContent
+        exportContent = null
+        if (uri != null && data != null) actionScope.launch(Dispatchers.IO) {
+            runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(data.toByteArray()) } }
+                .onFailure {
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(context, "Could not save the Chat export.", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+        }
+    }
+    val visibleThreads = savedThreads.filter { it.title.contains(search.trim(), ignoreCase = true) }
+
+    if (privacyOpen && accountLabel != null && chatManager != null) {
+        AlertDialog(
+            onDismissRequest = { privacyOpen = false },
+            title = { Text("Chat data and privacy") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Your chats sync to $accountLabel. TuneMind sends conversation context to its AI provider to generate replies.")
+                    TextButton(onClick = {
+                        chatManager.exportChatHistory {
+                            exportContent = it
+                            export.launch("tunemind-chat-history.json")
+                        }
+                    }) { Text("Export Chat data") }
+                    TextButton(onClick = { privacyOpen = false; deleteConfirmation = "" }) { Text("Delete Chat history") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { privacyOpen = false }) { Text("Done") } }
+        )
+    }
+    deleteConfirmation?.let { typed ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmation = null },
+            title = { Text("Delete all Chat conversations?") },
+            text = {
+                Column {
+                    Text("This permanently deletes the conversations saved in $accountLabel. Type DELETE to confirm.")
+                    OutlinedTextField(typed, { deleteConfirmation = it }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(enabled = typed == "DELETE", onClick = {
+                deleteConfirmation = null
+                chatManager?.clearAccountChatHistory()
+            }) { Text("Delete history") } },
+            dismissButton = { TextButton(onClick = { deleteConfirmation = null }) { Text("Cancel") } }
+        )
+    }
+    if (importing && accountLabel != null) {
+        AlertDialog(
+            onDismissRequest = { importing = false },
+            title = { Text("Import chats from this device") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text("Import selected conversations into $accountLabel.")
+                    legacy.forEach { thread ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(thread.id in selected, onCheckedChange = { checked ->
+                                selected = if (checked) selected + thread.id else selected - thread.id
+                            })
+                            Text(thread.title)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = selected.isNotEmpty(), onClick = {
+                    chatManager?.importChatHistory(selected)
+                    importing = false
+                }) { Text("Import selected") }
+            },
+            dismissButton = { TextButton(onClick = { importing = false }) { Text("Cancel") } }
+        )
+    }
+    deleting?.let { thread ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete conversation?") },
+            text = { Text(thread.title) },
+            confirmButton = { TextButton(onClick = { onDeleteThread(thread.id); deleting = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
+        )
+    }
+    renaming?.let { thread ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename conversation") },
+            text = { OutlinedTextField(titleDraft, { titleDraft = it.take(80) }, singleLine = true) },
+            confirmButton = {
+                TextButton(enabled = titleDraft.isNotBlank(), onClick = {
+                    chatManager?.renameChatThread(thread.id, titleDraft)
+                    renaming = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } }
+        )
+    }
 
     ModalDrawerSheet(
         drawerContainerColor = colors.recessedBackground,
@@ -1236,7 +1369,30 @@ private fun ChatHistoryDrawerSheet(
                 )
             }
 
-            if (savedThreads.isEmpty()) {
+            if (accountLabel != null) {
+                OutlinedTextField(
+                    value = search, onValueChange = { search = it }, singleLine = true,
+                    label = { Text("Search conversations") }, modifier = Modifier.fillMaxWidth()
+                )
+                if (legacy.isNotEmpty()) {
+                    TextButton(onClick = { selected = emptySet(); importing = true }) { Text("Import chats from this device") }
+                }
+                if (status.isNotBlank()) {
+                    TextButton(onClick = { chatManager?.refreshChatHistory() }) { Text("Retry Chat sync") }
+                    Text(status, fontSize = 12.sp)
+                }
+                if (settings != null) {
+                    TextButton(onClick = { chatManager?.updateChatPreferences(settings.copy(showActivity = !settings.showActivity)) }) {
+                        Text(if (settings.showActivity) "Hide tool activity" else "Show tool activity")
+                    }
+                    TextButton(onClick = { chatManager?.updateChatPreferences(settings.copy(showSummary = !settings.showSummary)) }) {
+                        Text(if (settings.showSummary) "Hide approach summaries" else "Show approach summaries")
+                    }
+                }
+                TextButton(onClick = { privacyOpen = true }) { Text("Chat privacy") }
+            }
+
+            if (visibleThreads.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1244,7 +1400,11 @@ private fun ChatHistoryDrawerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Your TuneMind conversations auto-save here so you can pick up anytime.",
+                        text = when {
+                            accountLabel == null -> "Sign in to TuneMind to keep your conversations across devices."
+                            search.isNotBlank() -> "No matching conversations."
+                            else -> "Your TuneMind conversations appear here."
+                        },
                         color = colors.textMuted,
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
@@ -1256,9 +1416,9 @@ private fun ChatHistoryDrawerSheet(
                 val now = System.currentTimeMillis()
                 val dayMs = 24L * 60L * 60L * 1000L
                 val startOfToday = now - (now % dayMs)
-                val today = savedThreads.filter { it.updatedAtMs >= startOfToday }
-                val yesterday = savedThreads.filter { it.updatedAtMs in (startOfToday - dayMs) until startOfToday }
-                val earlier = savedThreads.filter { it.updatedAtMs < startOfToday - dayMs }
+                val today = visibleThreads.filter { it.updatedAtMs >= startOfToday }
+                val yesterday = visibleThreads.filter { it.updatedAtMs in (startOfToday - dayMs) until startOfToday }
+                val earlier = visibleThreads.filter { it.updatedAtMs < startOfToday - dayMs }
                 val sections = listOf(
                     "Today" to today,
                     "Yesterday" to yesterday,
@@ -1316,8 +1476,11 @@ private fun ChatHistoryDrawerSheet(
                                             fontSize = 11.sp
                                         )
                                     }
+                                    if (chatManager != null) {
+                                        TextButton(onClick = { titleDraft = thread.title; renaming = thread }) { Text("Rename") }
+                                    }
                                     IconButton(
-                                        onClick = { onDeleteThread(thread.id) },
+                                        onClick = { deleting = thread },
                                         modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(

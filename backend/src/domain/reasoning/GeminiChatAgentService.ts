@@ -21,7 +21,8 @@ import {
   musicGraphDeclarations,
   musicGraphTools,
 } from '../../musicGraph/tools';
-import type { GraphCtx, GraphState, GraphTraceStep } from '../../musicGraph/tools/common';
+import type { GraphConnections, GraphCtx, GraphState, GraphTraceStep, JourneyTrack, SongStory } from '../../musicGraph/tools/common';
+import type { EraSnapshot, LifeMoment } from '../../musicGraph/tools/chatContext';
 import { stripDisallowedLyricFields } from '../../musicGraph/lib/lyricSafety';
 import { isMusicGraphConfigured } from '../../musicGraph/lib/env';
 
@@ -52,6 +53,10 @@ export interface ChatProgressEvent {
 }
 
 export interface ChatAgentRequest {
+  mode_hint?: string;
+  region?: string;
+  regenerate?: boolean;
+  show_summary?: boolean;
   user_id?: string;
   user_email?: string;
   user_name?: string;
@@ -216,6 +221,12 @@ export interface ChatAgentResponse {
     cards?: any[];
     song?: any;
   } | null;
+  song_story?: SongStory;
+  graph_connections?: GraphConnections;
+  journey_tracks?: JourneyTrack[];
+  era_snapshots?: EraSnapshot[];
+  life_timeline?: LifeMoment[];
+  approach_summary?: string;
   trace?: GraphTraceStep[];
   agent_tool_call?: {
     action: string;
@@ -462,6 +473,10 @@ export class GeminiChatAgentService {
               description: '2 to 3 concise, context-specific follow-up prompts the user might tap next (max 6 words each).',
               items: { type: 'string' }
             },
+            approach_summary: {
+              type: 'string',
+              description: 'Optional one-sentence public summary of what sources were checked and any limitations.'
+            },
             action: {
               type: 'string',
               enum: ['NONE', 'PLAY_TRACK_NOW', 'CREATE_TUNEMIND_PLAYLIST', 'ADD_TO_TUNEMIND_PLAYLIST', 'QUARANTINE_TO_VAULT', 'RESTORE_FROM_VAULT'],
@@ -485,9 +500,13 @@ CORE REASONING PRINCIPLES:
    - Analyze what the question truly needs, call the right tool(s), inspect results, and even compare across tools when helpful!
    - Examples:
      * Asking about downloaded/local phone music or offline playback -> call \`query_local_device_library\`.
-     * Asking when they played a song, how many times, which app, or asking for a song's memory/life story -> call \`inspect_universal_song_card\` (plus \`query_local_device_library\` if checking phone storage).
+     * Asking about their own plays, listening history, or memories of a song -> call \`inspect_universal_song_card\` (plus \`query_local_device_library\` if checking phone storage).
+     * Asking about an indexed song's own story, samples, covers, credits or genre -> call \`lookup_entity\` with type "song", then \`get_song_story\` with the matched ID. Use an identified song ID from the conversation when available. Ask which recording the user means if the match is ambiguous.
      * Asking why they're tired of music, what's resting, what's fresh, what's in For You, or listening stats -> call \`query_tunemind_ecosystem\`.
      * Asking for trending/top charts globally or in a country/genre -> call \`search_global_songs_and_charts(mode="charts", ...)\`.
+     * Asking what was popular in a historical year or comparing eras -> call \`get_era_snapshot\` for each requested year. State coverage and the chart name. Chart ranks cannot establish a cause for a trend.
+     * Asking to recall their private saved memories or open their timeline -> call \`get_life_timeline\`. Treat moment notes as the listener’s own words.
+     * If asked about community recollections, call \`get_community_memories\` and visibly label each one "Community memory, unverified". A recollection does not verify the cause of a trend.
      * Asking for a specific song, artist catalog, recommendations, or lyrics stuck in their head -> call \`search_global_songs_and_charts(mode="song_search" | "lyrics_detective", ...)\`.
      * Sharing a strong preference ("I love late-night alté, stop giving me drill") or asking to create/save a playlist -> call \`update_tunemind_memory_and_playlists\` first! If creating a playlist from songs mentioned earlier (e.g. "make a playlist for these two songs"), pass every referenced song in \`tracks\`, give it a fitting playlist title (or the user's exact requested name), call \`update_tunemind_memory_and_playlists(operation="create_playlist", ...)\`, then pass those same songs to \`submit_chat_response\` with \`display_mode: "playlist"\`, \`playlist_name\`, and \`action: "CREATE_TUNEMIND_PLAYLIST"\`.
    - Multi-step comparisons are encouraged! For instance: *"Compare what I have saved locally vs what's in my Resting Vault"* -> call both \`query_local_device_library\` and \`query_tunemind_ecosystem(scope="vault_resting")\`.
@@ -517,16 +536,20 @@ CORE REASONING PRINCIPLES:
    - When the user describes lyrics, a vibe, or a half-remembered song, call \`search_lyrics\` and \`semantic_search\` first (and fall back to \`search_global_songs_and_charts\` if Music Graph index returns empty).
    - Pick the best next question via \`propose_next_question\`, then end your narrowing turn by calling \`ask_user\` with at most 3 \`show_ids\` and ONE clear question + 2–4 options.
    - On follow-up replies, call \`filter_candidates\` then \`ask_user\`. When the user confirms a song ("that's it"), call \`confirm_match\`.
-   - For questions about samples, collaborators, producers, members, genres, themes, or artist paths, call \`lookup_entity\` then \`get_relations\` or \`find_path\`.
+   - When a listener rejects a candidate, resolve its ID from the current shortlist and pass it in \`filter_candidates.exclude_ids\`.
+   - For questions about artist connections or paths between entities, call \`lookup_entity\` then \`get_relations\` or \`find_path\`. For a listening journey between two entities, look up both and call \`build_journey\`. The journey card preserves the returned order. Read each edge in stored subject → relation → object order. "A sampled B" means A used B, regardless of traversal order.
+   - When \`get_song_story\` returns data, summarize the supported highlights in plain language and let the story card show details. If the index is sparse, name what is missing. A link missing from the index may exist elsewhere.
    - Edges/tags with provenance \`"inferred"\` are AI-generated guesses — ALWAYS say **"AI-inferred"** when mentioning them. Treat \`"fact"\` edges as sourced data.
-   - NEVER output or quote full song lyrics from any source. Keep replies concise and match the user's language (English, Swahili, or Sheng).
+   - NEVER quote song lyrics in replies. Keep replies concise and match the user's language (English, Swahili, or Sheng).
 
 Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \`confirm_match\` during Music Graph song-detective narrowing).`;
   }
 
   public async runChatTurn(
     req: ChatAgentRequest,
-    onProgress?: (ev: ChatProgressEvent) => void
+    onProgress?: (ev: ChatProgressEvent) => void,
+    verifiedGraphUserId?: string,
+    signal?: AbortSignal
   ): Promise<ChatAgentResponse> {
     const emit = (ev: ChatProgressEvent) => {
       try {
@@ -586,7 +609,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         },
         rankedLists: [],
         trace: [],
-        userId,
+        userId: verifiedGraphUserId,
         lastQuery: req.last_query || userMessage,
         turns: Number(req.turns || 0) + 1
       },
@@ -595,8 +618,26 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
 
     const compactBrief = this.buildCompactContextBrief(req);
     const messages = this.buildMultiTurnMessages(req.chat_history, userMessage, compactBrief);
-    const tools = this.getTools();
-    const systemPrompt = this.getSystemPrompt() + PROMPT_INJECTION_BOUNDARY;
+    const writeTools = new Set(['update_tunemind_memory_and_playlists', 'confirm_match']);
+    const readOnly = req.regenerate === true;
+    const tools = this.getTools().filter((tool) => !readOnly || !writeTools.has(tool.name));
+    const modes = new Map([
+      ['find', 'Prioritize identifying the song and refining the shortlist.'],
+      ['explore', 'Prioritize song stories and verified Music Graph relationships.'],
+      ['time', 'Prioritize chart evidence. Distinguish current charts from historical coverage and say when a period has no evidence.'],
+      ['personal', 'Prioritize the listener’s TuneMind history and distinguish observed listening from inference.'],
+    ]);
+    const region = typeof req.region === 'string' && /^[A-Z]{2}$/.test(req.region) ? req.region : '';
+    const systemPrompt = [
+      this.getSystemPrompt(),
+      modes.get(req.mode_hint ?? '') ?? '',
+      readOnly ? 'This is an alternate answer to an earlier turn. Do not perform writes or request playback actions.' : '',
+      req.show_summary === true
+        ? 'When submitting the reply, include one short approach_summary sentence describing the sources checked and any limitations. Keep private reasoning out of it.'
+        : '',
+      region ? `Default chart region: ${region}. Honor a different region if explicitly requested.` : '',
+      PROMPT_INJECTION_BOUNDARY,
+    ].join('\n');
 
     let finalDecision: any = null;
     let modelUsed = isGeminiActive() ? 'gemini-flash-lite-latest' : 'gpt-4o';
@@ -604,6 +645,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     const turnStartedMs = Date.now();
 
     for (let step = 0; step < 6; step++) {
+      signal?.throwIfAborted();
       emit({
         type: 'status',
         label: step === 0 ? 'Reasoning across your TuneMind context…' : 'Synthesizing verified findings…'
@@ -611,11 +653,12 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
 
       let response: any;
       if (isGeminiActive()) {
-        response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600);
+        response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600, signal ? { signal } : undefined);
       } else {
-        response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600);
+        response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600, signal ? { signal } : undefined);
       }
       modelUsed = response?.model || modelUsed;
+      signal?.throwIfAborted();
       const contentBlocks = Array.isArray(response?.content) ? response.content : [];
       const textPart = contentBlocks
         .filter((b: any) => b?.type === 'text' && typeof b.text === 'string')
@@ -641,6 +684,12 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       const toolResults = await Promise.all(
         toolUseBlocks.map(async (toolCall: any) => {
           const toolName = String(toolCall.name || '');
+          if (readOnly && writeTools.has(toolName)) {
+            return {
+              type: 'tool_result', tool_use_id: toolCall.id, name: toolName,
+              content: JSON.stringify({ error: 'This reply can use read-only tools.' }),
+            };
+          }
           const toolInput = toolCall.input || {};
           emit({
             type: 'tool_start',
@@ -703,6 +752,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       }
     }
 
+    signal?.throwIfAborted();
     return await this.finalizeResponse(finalDecision, lastPlainText, modelUsed, req, userId, grounding, supabaseOverride);
   }
 
@@ -754,8 +804,16 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         return input.name ? `Looking up "${input.name}" in Music Graph` : 'Resolving Music Graph entity';
       case 'get_relations':
         return 'Walking Music Graph relationships';
+      case 'get_song_story':
+        return 'Looking up the song’s credits and connections';
+      case 'get_era_snapshot':
+        return 'Looking up historical chart sources';
+      case 'get_life_timeline':
+        return 'Looking up your saved music moments';
       case 'find_path':
         return 'Tracing shortest connection path';
+      case 'build_journey':
+        return 'Building a listening journey';
       case 'filter_candidates':
         return 'Narrowing candidate matches';
       case 'get_media':
@@ -808,6 +866,8 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         return `${Array.isArray(result?.edges) ? result.edges.length : 0} graph relationship(s)`;
       case 'find_path':
         return Array.isArray(result?.steps) ? `Found ${result.steps.length - 1}-hop path` : 'Checked path';
+      case 'build_journey':
+        return Array.isArray(result?.journey) ? `Found ${result.journey.length} journey stops` : 'Checked for journey stops';
       case 'filter_candidates':
         return `${Number(result?.kept ?? 0)} candidate(s) left`;
       case 'get_media':
@@ -1631,7 +1691,9 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     const replyText =
       String(decision?.reply_text || '').trim() ||
       lastPlainText ||
-      'I checked your TuneMind library, let me know what angle you want to explore next.';
+      (grounding.graphCtx.songStory
+        ? 'Here is what the Music Graph has indexed for this song.'
+        : 'I checked your TuneMind library, let me know what angle you want to explore next.');
 
     const displayModeRaw = String(decision?.display_mode || 'none');
     const validModes = ['none', 'track_cards', 'chart_cards', 'universal_card', 'playlist', 'mixed'] as const;
@@ -1699,7 +1761,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       }
     }
 
-    const actionRaw = String(decision?.action || 'NONE').toUpperCase();
+    const actionRaw = req.regenerate === true ? 'NONE' : String(decision?.action || 'NONE').toUpperCase();
     const isPlaylistAction =
       actionRaw === 'CREATE_TUNEMIND_PLAYLIST' || actionRaw === 'ADD_TO_TUNEMIND_PLAYLIST';
     if (grounding.lastCreatedPlaylist && grounding.lastCreatedPlaylist.tracks.length > 0 && displayMode === 'none') {
@@ -1737,7 +1799,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         : null;
 
     // Lightweight background learning trace so TuneMind remembers user questions & chosen songs
-    SupabaseIntelligenceStore.recordAgentIntervention(
+    if (req.regenerate !== true) SupabaseIntelligenceStore.recordAgentIntervention(
       {
         user_id: userId,
         trigger_transcript: req.message,
@@ -1769,6 +1831,13 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       graph_state: grounding.graphCtx.state,
       turns: grounding.graphCtx.turns,
       graph_ui: grounding.graphUi,
+      song_story: grounding.graphUi ? undefined : grounding.graphCtx.songStory,
+      graph_connections: grounding.graphUi || grounding.graphCtx.songStory ? undefined : grounding.graphCtx.connections,
+      journey_tracks: grounding.graphCtx.journey,
+      era_snapshots: grounding.graphCtx.eraSnapshots,
+      life_timeline: grounding.graphCtx.timeline,
+      approach_summary: req.show_summary === true && typeof decision?.approach_summary === 'string'
+        ? decision.approach_summary.trim().slice(0, 350) : undefined,
       trace: grounding.graphCtx.trace,
       agent_tool_call: agentToolCall
     });

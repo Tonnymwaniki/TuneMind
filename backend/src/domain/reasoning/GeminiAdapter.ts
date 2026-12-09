@@ -188,7 +188,7 @@ export async function callGeminiMessagesWithTools(
   messages: any[],
   tools?: any[],
   maxTokens: number = 1400,
-  options?: { jsonMode?: boolean }
+  options?: { jsonMode?: boolean; signal?: AbortSignal }
 ): Promise<any> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
@@ -207,6 +207,7 @@ export async function callGeminiMessagesWithTools(
 
   let lastErr: any = null;
   for (const modelId of candidateModels) {
+    options?.signal?.throwIfAborted();
     try {
       const url = `${GEMINI_BASE_URL}/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const bodyPayload: Record<string, any> = {
@@ -238,7 +239,9 @@ export async function callGeminiMessagesWithTools(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(10_000)
+            signal: options?.signal
+              ? AbortSignal.any([options.signal, AbortSignal.timeout(10_000)])
+              : AbortSignal.timeout(10_000)
           });
           if (!resp.ok) {
             const errText = await resp.text().catch(() => '');
@@ -268,6 +271,7 @@ export async function callGeminiMessagesWithTools(
       cachedWorkingGeminiModel = modelId;
       return convertGeminiResponseToAnthropicShape(json, modelId);
     } catch (err: any) {
+      options?.signal?.throwIfAborted();
       lastErr = err;
       if (cachedWorkingGeminiModel === modelId) {
         cachedWorkingGeminiModel = null;

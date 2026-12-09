@@ -163,7 +163,8 @@ export async function callOpenAIMessagesWithTools(
   systemPrompt: string | undefined,
   messages: any[],
   tools?: any[],
-  maxTokens: number = 1400
+  maxTokens: number = 1400,
+  options?: { signal?: AbortSignal }
 ): Promise<any> {
   const apiKey = getOpenAIApiKey();
   if (!apiKey) {
@@ -185,6 +186,7 @@ export async function callOpenAIMessagesWithTools(
 
   let lastErr: any = null;
   for (const modelId of candidateModels) {
+    options?.signal?.throwIfAborted();
     try {
       const bodyPayload: Record<string, any> = {
         model: modelId,
@@ -211,7 +213,7 @@ export async function callOpenAIMessagesWithTools(
                 Authorization: `Bearer ${apiKey}`
               },
               body: JSON.stringify(bodyPayload),
-              signal: controller.signal
+              signal: options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
             });
             if (!resp.ok) {
               const errText = await resp.text().catch(() => '');
@@ -227,7 +229,7 @@ export async function callOpenAIMessagesWithTools(
             clearTimeout(timer);
           }
         },
-        { maxAttempts: 2, baseDelayMs: 300, maxDelayMs: 2_500 }
+        { maxAttempts: options?.signal ? 1 : 2, baseDelayMs: 300, maxDelayMs: 2_500 }
       );
 
       if (json?.__nonRetryableError) {
@@ -239,6 +241,7 @@ export async function callOpenAIMessagesWithTools(
       cachedWorkingOpenAIModel = modelId;
       return convertOpenAIResponseToInternalShape(json, modelId);
     } catch (err: any) {
+      options?.signal?.throwIfAborted();
       lastErr = err;
       if (cachedWorkingOpenAIModel === modelId) {
         cachedWorkingOpenAIModel = null;

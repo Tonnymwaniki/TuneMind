@@ -224,7 +224,7 @@ router.post('/chat', requireAuthInProduction, chatPerIpRateLimiter, async (req: 
       user_id: effectiveUserId,
       user_email: req.authUser ? identity.userEmail : (payload.user_email || payload.userEmail),
       message: String(payload.message || payload.user_command || '')
-    });
+    }, undefined, req.authUser?.id);
 
     res.json({
       entitlement: quota.entitlement,
@@ -245,8 +245,11 @@ router.post('/chat', requireAuthInProduction, chatPerIpRateLimiter, async (req: 
  * finishing with a single `{ type: "result", payload: ... }` line.
  */
 router.post('/chat-stream', requireAuthInProduction, chatPerIpRateLimiter, async (req: Request, res: Response) => {
+  const abort = new AbortController();
+  const onClose = () => { if (!res.writableEnded) abort.abort(); };
+  res.once('close', onClose);
   const sendLine = (obj: Record<string, any>) => {
-    if (!res.writableEnded) {
+    if (!res.writableEnded && !abort.signal.aborted) {
       res.write(`${JSON.stringify(obj)}\n`);
     }
   };
@@ -316,9 +319,19 @@ router.post('/chat-stream', requireAuthInProduction, chatPerIpRateLimiter, async
       },
       (progressEvent) => {
         sendLine(progressEvent);
-      }
+      },
+      req.authUser?.id,
+      abort.signal
     );
 
+    if (abort.signal.aborted) return;
+    // Only the completed reply is eligible for display. Tool-loop drafts stay server-side.
+    const reply = Array.from(result.reply_text);
+    for (let index = 0; index < reply.length && !abort.signal.aborted; index += 128) {
+      sendLine({ type: 'text_delta', text: reply.slice(index, index + 128).join('') });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    if (abort.signal.aborted) return;
     sendLine({
       type: 'result',
       payload: {
@@ -328,6 +341,7 @@ router.post('/chat-stream', requireAuthInProduction, chatPerIpRateLimiter, async
     });
     res.end();
   } catch (error) {
+    if (abort.signal.aborted) return;
     console.error('[reasoning.ts] Error in /chat-stream:', error);
     if (!res.headersSent) {
       res.status(500).json({
@@ -343,6 +357,7 @@ router.post('/chat-stream', requireAuthInProduction, chatPerIpRateLimiter, async
     res.end();
   } finally {
     if (heartbeat) clearInterval(heartbeat);
+    res.off('close', onClose);
   }
 });
 

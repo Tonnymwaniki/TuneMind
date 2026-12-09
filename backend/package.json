@@ -13,7 +13,8 @@
     "ingest:seed": "tsx scripts/seed-musicbrainz.ts",
     "ingest:lyrics": "tsx scripts/enrich-lyrics.ts",
     "ingest:tag": "tsx scripts/tag-themes.ts",
-    "ingest:embed": "tsx scripts/embed-songs.ts"
+    "ingest:embed": "tsx scripts/embed-songs.ts",
+    "ingest:chat-charts": "tsx scripts/import-chat-charts.ts"
   },
   "engines": {
     "node": ">=20.0.0"

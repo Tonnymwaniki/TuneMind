@@ -22,6 +22,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer as AndroidSpeechRecognizer
 import android.util.Log
 import androidx.core.app.ActivityCompat
+import com.tunemind.app.data.local.ChatCloudSync
+import com.tunemind.app.data.local.ChatHistoryStore
+import com.tunemind.app.data.local.ChatPreferences
+import com.tunemind.app.data.local.ChatThreadRecord
+import com.tunemind.app.domain.execution.PlaylistTrackInput
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -116,9 +121,18 @@ data class AgentChatMessage(
     val graphQuestion: String? = null,
     val graphOptions: List<String> = emptyList(),
     val isConfirmedMatch: Boolean = false,
+    val songStory: ChatSongStory? = null,
+    val connections: ChatConnections? = null,
+    val journeyTracks: List<PlaylistTrackInput> = emptyList(),
+    val eras: List<ChatEraSnapshot> = emptyList(),
+    val moments: List<ChatMusicMoment> = emptyList(),
     val actionTag: String? = null,
     val isFromVoice: Boolean = false,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val parentId: String? = null,
+    val chatStatus: String = "complete",
+    val feedback: Int? = null,
+    val approachSummary: String? = null
 )
 
 class AgentVoiceManager(
@@ -164,22 +178,253 @@ class AgentVoiceManager(
     private val _thinkingStepsFlow = MutableStateFlow<List<AgentReasoningStep>>(emptyList())
     val thinkingStepsFlow: StateFlow<List<AgentReasoningStep>> = _thinkingStepsFlow
 
-    private val _savedChatThreadsFlow = MutableStateFlow(
-        com.tunemind.app.data.local.ChatHistoryStore.loadThreads(context)
-    )
-    val savedChatThreadsFlow: StateFlow<List<com.tunemind.app.data.local.ChatThreadRecord>> = _savedChatThreadsFlow
+    private val chatCloud = ChatCloudSync(context)
+    @Volatile private var chatOwner: String? = null
+    private val _chatOwnerFlow = MutableStateFlow<String?>(null)
+    val chatOwnerFlow: StateFlow<String?> = _chatOwnerFlow
+    private var historySync: Job? = null
+    private var historySyncRequested = false
+    private var clearingChatHistory = false
+    private val _savedChatThreadsFlow = MutableStateFlow<List<ChatThreadRecord>>(emptyList())
+    val savedChatThreadsFlow: StateFlow<List<ChatThreadRecord>> = _savedChatThreadsFlow
+    private val _importableChats = MutableStateFlow<List<ChatThreadRecord>>(emptyList())
+    val importableChats: StateFlow<List<ChatThreadRecord>> = _importableChats
+    private val _chatSyncStatus = MutableStateFlow("")
+    val chatSyncStatus: StateFlow<String> = _chatSyncStatus
+    private val _chatPreferences = MutableStateFlow(ChatPreferences())
+    val chatPreferences: StateFlow<ChatPreferences> = _chatPreferences
 
     private val _activeChatThreadIdFlow = MutableStateFlow(java.util.UUID.randomUUID().toString())
     val activeChatThreadIdFlow: StateFlow<String> = _activeChatThreadIdFlow
 
-    private fun persistCurrentChatThread() {
+    private class ChatTurn(val owner: String?, val threadId: String, val regenerate: Boolean) {
+        val messageId: String = java.util.UUID.randomUUID().toString()
+        @Volatile var call: Call? = null
+    }
+
+    @Volatile private var chatTurn: ChatTurn? = null
+    private val _chatResponding = MutableStateFlow(false)
+    val chatResponding: StateFlow<Boolean> = _chatResponding
+    private val _chatMode = MutableStateFlow("auto")
+    val chatMode: StateFlow<String> = _chatMode
+    fun selectChatMode(mode: String) { _chatMode.value = mode }
+
+    private fun isCurrentChatTurn(turn: ChatTurn): Boolean =
+        chatTurn === turn && chatOwner == turn.owner && _activeChatThreadIdFlow.value == turn.threadId
+
+    @Synchronized
+    fun stopChatResponse() {
+        val turn = chatTurn ?: return
+        turn.call?.cancel()
+        finishInterruptedTurn(turn, "stopped")
+    }
+
+    @Synchronized
+    private fun appendChatDelta(turn: ChatTurn, text: String) {
+        if (!isCurrentChatTurn(turn) || text.isEmpty()) return
+        val current = _chatMessagesFlow.value.find { it.id == turn.messageId }
+        val partial = (current ?: AgentChatMessage(id = turn.messageId, isUser = false, text = ""))
+            .copy(text = (current?.text.orEmpty() + text).take(24_000), chatStatus = "streaming")
+        _chatMessagesFlow.value = _chatMessagesFlow.value.filterNot { it.id == turn.messageId } + partial
+    }
+
+    @Synchronized
+    private fun finishInterruptedTurn(turn: ChatTurn, status: String, message: String? = null): Boolean {
+        if (!isCurrentChatTurn(turn)) return false
+        chatTurn = null
+        _chatResponding.value = false
+        _thinkingStepsFlow.value = emptyList()
+        _agentState.value = AgentState.IDLE
+        val partial = _chatMessagesFlow.value.find { it.id == turn.messageId }
+        _chatMessagesFlow.value = _chatMessagesFlow.value.filterNot { it.id == turn.messageId } +
+            AgentChatMessage(id = turn.messageId, isUser = false, text = partial?.text.orEmpty(),
+                flowNote = message, chatStatus = status)
+        persistCurrentChatThread()
+        return true
+    }
+
+    @Synchronized
+    private fun persistCurrentChatThread(title: String? = null) {
+        val owner = chatOwner ?: return
+        if (clearingChatHistory) return
         val msgs = _chatMessagesFlow.value
         if (msgs.isEmpty()) return
-        _savedChatThreadsFlow.value = com.tunemind.app.data.local.ChatHistoryStore.upsertThread(
-            context = context,
-            threadId = _activeChatThreadIdFlow.value,
-            messages = msgs
-        )
+        val rows = ChatHistoryStore.upsertThread(context, owner, _activeChatThreadIdFlow.value, msgs, title)
+        publishChatHistory(rows)
+        refreshChatHistory()
+    }
+
+    private fun publishChatHistory(rows: List<ChatThreadRecord>) {
+        _savedChatThreadsFlow.value = rows.filterNot { it.deleted }
+        val known = rows.mapTo(mutableSetOf()) { it.id }
+        _importableChats.value = ChatHistoryStore.loadImportableThreads(context).filter { it.id !in known }
+    }
+
+    @Synchronized
+    fun bindChatAccount(owner: String?) {
+        if (chatOwner == owner) return
+        stopChatResponse()
+        historySync?.cancel()
+        historySync = null
+        historySyncRequested = false
+        clearingChatHistory = false
+        chatOwner = owner
+        _chatPreferences.value = ChatPreferences()
+        _chatMode.value = "auto"
+        resetActiveChat()
+        if (owner == null) {
+            _savedChatThreadsFlow.value = emptyList()
+            _importableChats.value = emptyList()
+            _chatSyncStatus.value = ""
+            _chatOwnerFlow.value = null
+            return
+        }
+        publishChatHistory(ChatHistoryStore.loadThreads(context, owner))
+        _chatOwnerFlow.value = owner
+        refreshChatHistory()
+        scope.launch {
+            val settings = runCatching { chatCloud.preferences(owner) }.getOrNull() ?: return@launch
+            if (chatOwner == owner) _chatPreferences.value = settings
+        }
+    }
+
+    @Synchronized
+    fun refreshChatHistory() {
+        val owner = chatOwner ?: return
+        historySyncRequested = true
+        if (historySync?.isActive == true) return
+        historySync = scope.launch {
+            while (takeHistorySyncRequest(owner)) {
+                val synced = runCatching { chatCloud.sync(owner) }.isSuccess
+                synchronized(this@AgentVoiceManager) {
+                    if (chatOwner == owner) {
+                        val rows = ChatHistoryStore.loadThreads(context, owner)
+                        publishChatHistory(rows)
+                        if (chatTurn == null) {
+                            val active = rows.firstOrNull { it.id == _activeChatThreadIdFlow.value }
+                            if (active?.deleted == true) resetActiveChat()
+                            else if (active != null) {
+                                val displayedMoments = _chatMessagesFlow.value.associate { it.id to it.moments }
+                                _chatMessagesFlow.value = active.activePath().map { msg ->
+                                    msg.copy(moments = displayedMoments[msg.id].orEmpty())
+                                }
+                            }
+                        }
+                        _chatSyncStatus.value = if (synced) "" else "Chat history will sync when TuneMind reconnects."
+                        if (!synced) historySyncRequested = false
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun takeHistorySyncRequest(owner: String): Boolean {
+        if (chatOwner != owner) return false
+        if (!historySyncRequested) {
+            historySync = null
+            return false
+        }
+        historySyncRequested = false
+        return true
+    }
+
+    @Synchronized
+    fun importChatHistory(ids: Set<String>) {
+        val owner = chatOwner ?: return
+        if (clearingChatHistory) return
+        ChatHistoryStore.stageImport(context, owner, ids)
+        publishChatHistory(ChatHistoryStore.loadThreads(context, owner))
+        refreshChatHistory()
+    }
+
+    fun updateChatPreferences(settings: ChatPreferences) {
+        val owner = chatOwner ?: return
+        _chatPreferences.value = settings
+        scope.launch {
+            runCatching { chatCloud.preferences(owner, settings) }.onFailure {
+                if (chatOwner == owner) _chatSyncStatus.value = "Chat settings could not be synced."
+            }
+        }
+    }
+
+    fun exportChatHistory(onReady: (String) -> Unit) {
+        val owner = chatOwner ?: return
+        scope.launch {
+            val export = runCatching {
+                chatCloud.sync(owner)
+                val threads = ChatHistoryStore.loadThreads(context, owner).filterNot { it.deleted }
+                JSONObject().put("conversations", org.json.JSONArray(threads.map(ChatHistoryStore::encodeThread)))
+                    .put("music_moments", org.json.JSONArray(chatCloud.loadMoments(owner).map { it.toJson() }))
+                    .toString(2)
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (chatOwner != owner) return@withContext
+                if (export != null) onReady(export)
+                else _chatSyncStatus.value = "Could not prepare a complete Chat export. Try again while online."
+            }
+        }
+    }
+
+    fun saveChatMoment(moment: ChatMusicMoment, onComplete: (Boolean) -> Unit) {
+        val owner = chatOwner ?: run { onComplete(false); return }
+        scope.launch {
+            val saved = runCatching { chatCloud.saveMoment(owner, moment) }.isSuccess
+            withContext(Dispatchers.Main) {
+                if (chatOwner == owner) onComplete(saved)
+            }
+        }
+    }
+
+    fun shareCommunityMemory(moment: ChatMusicMoment, onComplete: (Boolean) -> Unit) {
+        val owner = chatOwner ?: run { onComplete(false); return }
+        scope.launch {
+            val submitted = runCatching { chatCloud.shareCommunityMemory(owner, moment) }.isSuccess
+            withContext(Dispatchers.Main) {
+                if (chatOwner == owner) onComplete(submitted)
+            }
+        }
+    }
+
+    fun deleteChatMoment(id: String) {
+        val owner = chatOwner ?: return
+        scope.launch {
+            val removed = runCatching { chatCloud.deleteMoment(owner, id) }.isSuccess
+            synchronized(this@AgentVoiceManager) {
+                if (chatOwner != owner) return@synchronized
+                if (removed) {
+                    _chatMessagesFlow.value = _chatMessagesFlow.value.map { msg ->
+                        msg.copy(moments = msg.moments.filterNot { it.id == id })
+                    }
+                    persistCurrentChatThread()
+                } else {
+                    _chatSyncStatus.value = "Could not delete the music moment."
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun clearAccountChatHistory() {
+        val owner = chatOwner ?: return
+        if (clearingChatHistory) return
+        stopChatResponse()
+        clearingChatHistory = true
+        _chatSyncStatus.value = "Deleting Chat history…"
+        scope.launch {
+            val deleted = runCatching { chatCloud.erase(owner) }.isSuccess
+            synchronized(this@AgentVoiceManager) {
+                if (chatOwner != owner) return@synchronized
+                clearingChatHistory = false
+                if (deleted) {
+                    resetActiveChat()
+                    publishChatHistory(emptyList())
+                    _chatSyncStatus.value = "Chat history deleted."
+                } else {
+                    _chatSyncStatus.value = "Chat history could not be deleted. Try again while online."
+                }
+            }
+        }
     }
 
     @Volatile
@@ -189,8 +434,13 @@ class AgentVoiceManager(
     @Volatile
     private var graphLastQuery: String? = null
 
+    @Synchronized
     fun startNewChat() {
-        persistCurrentChatThread()
+        stopChatResponse()
+        resetActiveChat()
+    }
+
+    private fun resetActiveChat() {
         _activeChatThreadIdFlow.value = java.util.UUID.randomUUID().toString()
         _chatMessagesFlow.value = emptyList()
         _thinkingStepsFlow.value = emptyList()
@@ -199,26 +449,83 @@ class AgentVoiceManager(
         graphLastQuery = null
     }
 
+    @Synchronized
     fun switchToChatThread(threadId: String) {
         val target = _savedChatThreadsFlow.value.firstOrNull { it.id == threadId }
-            ?: com.tunemind.app.data.local.ChatHistoryStore.loadThreads(context).firstOrNull { it.id == threadId }
             ?: return
-        persistCurrentChatThread()
+        stopChatResponse()
         _activeChatThreadIdFlow.value = target.id
-        _chatMessagesFlow.value = target.messages
+        _chatMessagesFlow.value = target.activePath()
         _thinkingStepsFlow.value = emptyList()
         graphCandidateIds = emptyList()
         graphTurnCount = 0
         graphLastQuery = null
     }
 
+    @Synchronized
     fun deleteChatThread(threadId: String) {
-        _savedChatThreadsFlow.value = com.tunemind.app.data.local.ChatHistoryStore.deleteThread(context, threadId)
+        val owner = chatOwner ?: return
         if (_activeChatThreadIdFlow.value == threadId) {
-            _activeChatThreadIdFlow.value = java.util.UUID.randomUUID().toString()
-            _chatMessagesFlow.value = emptyList()
-            _thinkingStepsFlow.value = emptyList()
+            stopChatResponse()
+            resetActiveChat()
         }
+        publishChatHistory(ChatHistoryStore.deleteThread(context, owner, threadId))
+        refreshChatHistory()
+    }
+
+    @Synchronized
+    fun renameChatThread(id: String, title: String) {
+        val owner = chatOwner ?: return
+        val thread = _savedChatThreadsFlow.value.firstOrNull { it.id == id } ?: return
+        publishChatHistory(ChatHistoryStore.upsertThread(context, owner, id, thread.activePath(), title))
+        refreshChatHistory()
+    }
+
+    @Synchronized
+    fun chooseChatBranch(messageId: String) {
+        val thread = _savedChatThreadsFlow.value.firstOrNull { it.id == _activeChatThreadIdFlow.value } ?: return
+        if (chatTurn != null) return
+        var leaf = messageId
+        while (true) {
+            val child = thread.messages.lastOrNull { it.parentId == leaf } ?: break
+            leaf = child.id
+        }
+        val path = thread.activePath(leaf)
+        if (path.isEmpty()) return
+        _chatMessagesFlow.value = path
+        graphCandidateIds = emptyList()
+        graphLastQuery = null
+        persistCurrentChatThread()
+    }
+
+    @Synchronized
+    fun editChatMessage(id: String, text: String) {
+        val path = _chatMessagesFlow.value
+        val index = path.indexOfFirst { it.id == id && it.isUser }
+        if (chatTurn != null || index < 0 || text.isBlank()) return
+        _chatMessagesFlow.value = path.take(index)
+        submitChatTextMessage(text)
+    }
+
+    @Synchronized
+    fun regenerateChatMessage(id: String) {
+        val path = _chatMessagesFlow.value
+        val index = path.indexOfFirst { it.id == id && !it.isUser }
+        val prompt = path.take(index.coerceAtLeast(0)).lastOrNull { it.isUser } ?: return
+        if (chatTurn != null || index < 0) return
+        _chatMessagesFlow.value = path.takeWhile { it.id != prompt.id } + prompt
+        graphCandidateIds = emptyList()
+        graphLastQuery = null
+        sendChatTurnToGeminiBackend(prompt.text, regenerate = true)
+    }
+
+    @Synchronized
+    fun reactToChatMessage(id: String, value: Int) {
+        if (chatTurn != null) return
+        _chatMessagesFlow.value = _chatMessagesFlow.value.map {
+            if (it.id == id && !it.isUser) it.copy(feedback = if (it.feedback == value) null else value) else it
+        }
+        persistCurrentChatThread()
     }
 
     @Volatile
@@ -227,9 +534,12 @@ class AgentVoiceManager(
     @Volatile
     private var clientPendingProposedTrack: PendingProposedTrack? = null
 
+    @Synchronized
     fun submitChatTextMessage(text: String) {
-        val clean = text.trim()
-        if (clean.isBlank()) return
+        val clean = text.trim().take(1000)
+        if (clean.isBlank() || chatTurn != null || clearingChatHistory) return
+        val session = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(context).sessionFlow.value
+        if (session.userId.takeIf { session.isSupabaseAuthenticated && it.isNotBlank() } != chatOwner) return
         stopMicrophoneStream()
         stopNativeSpeechRecognizer()
         executionEngine.stopSpeaking()
@@ -3807,9 +4117,14 @@ class AgentVoiceManager(
      * streams real tool-calling progress events + multi-turn history (with prior shown tracks),
      * local MediaStore audio files, Vault/Fresh/For You snapshots, and selective rich cards.
      */
-    private fun sendChatTurnToGeminiBackend(userText: String) {
+    @Synchronized
+    private fun sendChatTurnToGeminiBackend(userText: String, regenerate: Boolean = false) {
         val cleaned = userText.trim()
-        if (cleaned.isBlank()) return
+        if (cleaned.isBlank() || chatTurn != null) return
+        val turn = ChatTurn(chatOwner, _activeChatThreadIdFlow.value, regenerate)
+        val historyWindow = _chatMessagesFlow.value.dropLast(1).takeLast(10)
+        chatTurn = turn
+        _chatResponding.value = true
         lastUserTranscript = cleaned
         lastTurnOriginatedFromChatText = false
         setThinkingState()
@@ -3841,10 +4156,13 @@ class AgentVoiceManager(
                     else -> "Late Night"
                 }
 
-                val historyWindow = _chatMessagesFlow.value.dropLast(1).takeLast(10)
                 val vaultKeys = vaultList.map { "${it.title.trim().lowercase()}::${it.artist.trim().lowercase()}" }.toSet()
 
                 val bodyJson = JSONObject().apply {
+                    put("mode_hint", _chatMode.value)
+                    put("region", _chatPreferences.value.region)
+                    put("show_summary", _chatPreferences.value.showSummary)
+                    put("regenerate", regenerate)
                     if (authSession.userId.isNotBlank()) put("user_id", authSession.userId)
                     authSession.email?.takeIf { it.isNotBlank() }?.let { put("user_email", it) }
                     put("message", cleaned)
@@ -3975,17 +4293,25 @@ class AgentVoiceManager(
 
                 val baseUrl = com.tunemind.app.domain.network.BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
                 val mediaType = "application/json; charset=utf-8".toMediaType()
-                val accessToken = runCatching { authMgr.getAccessToken() }.getOrDefault("")
+                val accessToken = if (turn.owner == null) "" else authMgr.ensureFreshAccessToken()
                 val bodyString = bodyJson.toString()
 
                 fun executeEndpoint(url: String): okhttp3.Response {
+                    val active = authMgr.sessionFlow.value
+                    check(active.userId.takeIf { active.isSupabaseAuthenticated && it.isNotBlank() } == turn.owner)
+                    check(turn.owner == null || accessToken.isNotBlank())
                     val b = Request.Builder()
                         .url(url)
                         .post(bodyString.toRequestBody(mediaType))
                     if (accessToken.isNotBlank()) {
                         b.header("Authorization", "Bearer $accessToken")
                     }
-                    return reasoningHttpClient.newCall(b.build()).execute()
+                    val call = reasoningHttpClient.newCall(b.build())
+                    synchronized(this@AgentVoiceManager) {
+                        check(isCurrentChatTurn(turn))
+                        turn.call = call
+                    }
+                    return call.execute()
                 }
 
                 var resp = executeEndpoint("$baseUrl/api/v1/reasoning/chat-stream")
@@ -3999,12 +4325,12 @@ class AgentVoiceManager(
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
 
                 if (respOk && contentType.contains("ndjson")) {
-                    var handledResult = false
                     resp.use { r ->
                         val reader = r.body?.charStream()?.buffered()
                         if (reader != null) {
                             var line: String?
                             while (reader.readLine().also { line = it } != null) {
+                                if (!isCurrentChatTurn(turn)) return@launch
                                 val trimmed = line?.trim().orEmpty()
                                 if (trimmed.isBlank()) continue
                                 val ev = runCatching { JSONObject(trimmed) }.getOrNull() ?: continue
@@ -4020,9 +4346,10 @@ class AgentVoiceManager(
                                     }
                                     "result" -> {
                                         val payloadJson = ev.optJSONObject("payload") ?: continue
-                                        handledResult = true
-                                        handleChatBackendResponseJson(payloadJson)
+                                        handleChatBackendResponseJson(payloadJson, turn)
+                                        return@launch
                                     }
+                                    "text_delta" -> appendChatDelta(turn, ev.optString("text"))
                                     "error" -> {
                                         val errCode = ev.optInt("statusCode", 500)
                                         if (errCode == 402 || errCode == 429) {
@@ -4030,15 +4357,7 @@ class AgentVoiceManager(
                                                 com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
                                             }
                                             val errMsg = ev.optString("message", "Start your TuneMind Pro trial to continue AI chat.")
-                                            _thinkingStepsFlow.value = emptyList()
-                                            _agentState.value = AgentState.IDLE
-                                            _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
-                                                isUser = false,
-                                                text = errMsg,
-                                                isFromVoice = false
-                                            )
-                                            persistCurrentChatThread()
-                                            if (errCode == 402) {
+                                            if (finishInterruptedTurn(turn, "error", errMsg) && errCode == 402) {
                                                 mainHandler.post { onProTrialRequired?.invoke(errMsg) }
                                             }
                                             return@launch
@@ -4049,7 +4368,6 @@ class AgentVoiceManager(
                             }
                         }
                     }
-                    if (handledResult) return@launch
                     throw IllegalStateException("Reasoning stream ended before a result arrived.")
                 }
 
@@ -4057,7 +4375,7 @@ class AgentVoiceManager(
                 resp.close()
 
                 if (respOk && !respStr.isNullOrBlank()) {
-                    handleChatBackendResponseJson(JSONObject(respStr))
+                    handleChatBackendResponseJson(JSONObject(respStr), turn)
                     return@launch
                 }
 
@@ -4068,15 +4386,7 @@ class AgentVoiceManager(
                     }
                     val errMsg = errJson?.optString("message", "Start your TuneMind Pro trial to continue AI chat.")
                         ?: "Start your TuneMind Pro trial to continue AI chat."
-                    _thinkingStepsFlow.value = emptyList()
-                    _agentState.value = AgentState.IDLE
-                    _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
-                        isUser = false,
-                        text = errMsg,
-                        isFromVoice = false
-                    )
-                    persistCurrentChatThread()
-                    if (respCode == 402) {
+                    if (finishInterruptedTurn(turn, "error", errMsg) && respCode == 402) {
                         mainHandler.post { onProTrialRequired?.invoke(errMsg) }
                     }
                     return@launch
@@ -4086,15 +4396,10 @@ class AgentVoiceManager(
                     ?.takeIf { it.isNotBlank() }
                 throw IllegalStateException(serverMsg ?: "Backend returned HTTP $respCode")
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (!isCurrentChatTurn(turn)) return@launch
                 Log.w(TAG, "Chat backend request failed: ${e.message}")
-                _thinkingStepsFlow.value = emptyList()
-                _agentState.value = AgentState.IDLE
-                _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
-                    isUser = false,
-                    text = "I couldn't reach the TuneMind reasoning server right now (${e.message ?: "network issue"}). Please check your connection or backend server and try again.",
-                    isFromVoice = false
-                )
-                persistCurrentChatThread()
+                finishInterruptedTurn(turn, "error", "TuneMind couldn’t finish this reply. Check your connection and retry.")
             }
         }
     }
@@ -4129,7 +4434,9 @@ class AgentVoiceManager(
         return out
     }
 
-    private fun handleChatBackendResponseJson(json: JSONObject) {
+    @Synchronized
+    private fun handleChatBackendResponseJson(json: JSONObject, turn: ChatTurn) {
+        if (!isCurrentChatTurn(turn)) return
         val replyText = json.optString("reply_text", "").trim()
         val stepsArr = json.optJSONArray("reasoning_steps")
         val stepsList = buildList {
@@ -4260,7 +4567,10 @@ class AgentVoiceManager(
 
         _thinkingStepsFlow.value = emptyList()
         _agentState.value = AgentState.IDLE
-        _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+        chatTurn = null
+        _chatResponding.value = false
+        _chatMessagesFlow.value = _chatMessagesFlow.value.filterNot { it.id == turn.messageId } + AgentChatMessage(
+            id = turn.messageId,
             isUser = false,
             text = replyText,
             reasoningSteps = stepsList,
@@ -4274,11 +4584,17 @@ class AgentVoiceManager(
             graphQuestion = graphQuestion,
             graphOptions = graphOptions,
             isConfirmedMatch = isConfirmedMatch,
+            songStory = ChatSongStory.fromJson(json.optJSONObject("song_story")),
+            connections = ChatConnections.fromJson(json.optJSONObject("graph_connections")),
+            journeyTracks = parseRichTrackArray(json.optJSONArray("journey_tracks")),
+            eras = ChatEraSnapshot.decode(json.optJSONArray("era_snapshots")),
+            moments = ChatMusicMoment.decode(json.optJSONArray("life_timeline")),
+            approachSummary = json.optString("approach_summary").takeIf { it.isNotBlank() && it != "null" },
             isFromVoice = false
         )
         persistCurrentChatThread()
 
-        val toolObj = json.optJSONObject("agent_tool_call")
+        val toolObj = if (turn.regenerate) null else json.optJSONObject("agent_tool_call")
         val action = toolObj?.optString("action", "NONE")?.uppercase().orEmpty()
         if (action.isNotBlank() && action != "NONE") {
             val isPlaylistOp = action == "CREATE_TUNEMIND_PLAYLIST" || action == "ADD_TO_TUNEMIND_PLAYLIST"

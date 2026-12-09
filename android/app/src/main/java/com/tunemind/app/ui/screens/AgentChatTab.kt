@@ -1,5 +1,8 @@
 package com.tunemind.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
@@ -61,11 +64,20 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +91,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -98,7 +111,13 @@ import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.voice.AgentChatMessage
 import com.tunemind.app.domain.voice.AgentReasoningStep
 import com.tunemind.app.domain.voice.AgentState
+import com.tunemind.app.domain.voice.AgentVoiceManager
+import com.tunemind.app.data.local.ChatThreadRecord
 import com.tunemind.app.domain.voice.ChatChartEntry
+import com.tunemind.app.domain.voice.ChatConnections
+import com.tunemind.app.domain.voice.ChatEraSnapshot
+import com.tunemind.app.domain.voice.ChatMusicMoment
+import com.tunemind.app.domain.voice.ChatSongStory
 import com.tunemind.app.domain.voice.ChatUniversalSongCard
 import com.tunemind.app.provider.LocalFilesAudioProvider
 import com.tunemind.app.provider.MusicPlayerAutoLauncher
@@ -110,6 +129,7 @@ import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.SpotifyAttributionBadge
 import com.tunemind.app.ui.components.rememberResolvedTrackMedia
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
+import kotlinx.coroutines.launch
 
 internal fun adaptiveOnAccentColor(accent: Color): Color {
     val luminance = 0.299f * accent.red + 0.587f * accent.green + 0.114f * accent.blue
@@ -133,6 +153,9 @@ fun AgentChatTabContent(
     onInspectUniversalCard: (ChatUniversalSongCard) -> Unit = {},
     savedTrackKeys: Set<String> = emptySet(),
     onSaveTrack: ((PlaylistTrackInput) -> Unit)? = null,
+    chatManager: AgentVoiceManager? = null,
+    activeThread: ChatThreadRecord? = null,
+    threadKey: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -148,17 +171,68 @@ fun AgentChatTabContent(
     val outlineMuted = colors.textMuted
 
     val listState = rememberLazyListState()
-    var composerText by remember { mutableStateOf("") }
+    val scrollScope = rememberCoroutineScope()
+    var composerText by remember(threadKey) { mutableStateOf("") }
+    var editing by remember(threadKey) { mutableStateOf<AgentChatMessage?>(null) }
+    var momentTitle by remember(threadKey) { mutableStateOf<String?>(null) }
+    var communityTitle by remember(threadKey) { mutableStateOf<String?>(null) }
+    var deletingMoment by remember(threadKey) { mutableStateOf<ChatMusicMoment?>(null) }
+    var modeMenu by remember { mutableStateOf(false) }
+    val mode = chatManager?.chatMode?.collectAsState()?.value ?: "auto"
+    val showActivity = chatManager?.chatPreferences?.collectAsState()?.value?.showActivity ?: true
+    val showSummary = chatManager?.chatPreferences?.collectAsState()?.value?.showSummary ?: false
+    val responding = chatManager?.chatResponding?.collectAsState()?.value ?: false
+    var previewQueue by remember(threadKey) { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var previewError by remember(threadKey) { mutableStateOf<String?>(null) }
+    val preview = previewQueue.firstOrNull()
+    val previewId = preview?.first
+    fun advancePreview(finished: Pair<String, String>, failed: Boolean = false) {
+        if (previewQueue.firstOrNull() != finished) return
+        if (failed) previewError = finished.first
+        previewQueue = previewQueue.drop(1)
+    }
+    DisposableEffect(threadKey, preview) {
+        val player = preview?.let { MediaPlayer() }
+        if (preview != null && player != null) {
+            player.setOnCompletionListener { advancePreview(preview) }
+            player.setOnErrorListener { _, _, _ ->
+                advancePreview(preview, failed = true)
+                true
+            }
+            runCatching {
+                player.setDataSource(preview.second)
+                player.setOnPreparedListener {
+                    if (previewQueue.firstOrNull() == preview) {
+                        runCatching { it.start() }.onFailure { advancePreview(preview, failed = true) }
+                    }
+                }
+                player.prepareAsync()
+            }.onFailure { advancePreview(preview, failed = true) }
+        }
+        onDispose { player?.release() }
+    }
+    LaunchedEffect(threadKey, preview) {
+        if (preview != null) {
+            kotlinx.coroutines.delay(30_000)
+            advancePreview(preview)
+        }
+    }
+    val pinned by remember { derivedStateOf {
+        val info = listState.layoutInfo
+        info.totalItemsCount == 0 ||
+            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
+    } }
     var chooserTrack by remember { mutableStateOf<PlaylistTrackInput?>(null) }
 
     val registry = remember(context) { MusicProviderRegistry.getInstance(context) }
     val installedProviders = remember(context) { registry.getInstalledProviders() }
-    val isThinking = agentState == AgentState.THINKING
+    val isThinking = responding || agentState == AgentState.THINKING
 
-    LaunchedEffect(messages.size, isThinking, thinkingSteps.size) {
-        val total = messages.size + (if (isThinking) 1 else 0)
-        if (total > 0) {
-            listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+    val activityVisible = isThinking && showActivity
+    val totalItems = messages.size + if (activityVisible) 1 else 0
+    LaunchedEffect(threadKey, totalItems, messages.lastOrNull()?.text?.length) {
+        if (totalItems > 0 && pinned) {
+            listState.scrollToItem(totalItems - 1)
         }
     }
 
@@ -167,7 +241,68 @@ fun AgentChatTabContent(
         if (clean.isNotBlank() && !isThinking) {
             composerText = ""
             onSendMessage(clean)
+            scrollScope.launch {
+                if (listState.layoutInfo.totalItemsCount > 0) {
+                    listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1)
+                }
+            }
         }
+    }
+
+    val copyText = { text: String ->
+        context.getSystemService(ClipboardManager::class.java)
+            ?.setPrimaryClip(ClipData.newPlainText("TuneMind Chat", text))
+    }
+
+    editing?.let { message ->
+        var edited by remember(message.id) { mutableStateOf(message.text) }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("Edit message") },
+            text = { OutlinedTextField(edited, { edited = it.take(1000) }) },
+            confirmButton = { TextButton(enabled = edited.isNotBlank() && edited != message.text, onClick = {
+                chatManager?.editChatMessage(message.id, edited)
+                editing = null
+            }) { Text("Save and resend") } },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } }
+        )
+    }
+
+    momentTitle?.let { title ->
+        if (chatManager != null) {
+            SaveMusicMomentDialog(
+                title = title,
+                onClose = { momentTitle = null },
+                onSave = chatManager::saveChatMoment
+            )
+        }
+    }
+    communityTitle?.let { title ->
+        if (chatManager != null) {
+            SaveMusicMomentDialog(
+                title = title,
+                community = true,
+                onClose = { communityTitle = null },
+                onSave = { moment, result ->
+                    chatManager.shareCommunityMemory(moment) { submitted ->
+                        if (submitted) android.widget.Toast.makeText(context, "Submitted for review.", android.widget.Toast.LENGTH_SHORT).show()
+                        result(submitted)
+                    }
+                }
+            )
+        }
+    }
+    deletingMoment?.let { moment ->
+        AlertDialog(
+            onDismissRequest = { deletingMoment = null },
+            title = { Text("Delete this music moment?") },
+            text = { Text(moment.title) },
+            confirmButton = { TextButton(onClick = {
+                chatManager?.deleteChatMoment(moment.id)
+                deletingMoment = null
+            }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deletingMoment = null }) { Text("Cancel") } }
+        )
     }
 
     Column(
@@ -385,6 +520,7 @@ fun AgentChatTabContent(
             ) {
                 items(messages, key = { it.id }) { msg ->
                     if (msg.isUser) {
+                        Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -434,6 +570,17 @@ fun AgentChatTabContent(
                                 }
                             }
                         }
+                        ChatBranchActions(
+                            thread = activeThread, messageId = msg.id, enabled = !isThinking,
+                            choose = { chatManager?.chooseChatBranch(it) }
+                        )
+                        Row {
+                            TextButton(onClick = { copyText(msg.text) }) { Text("Copy") }
+                            if (chatManager != null) {
+                                TextButton(enabled = !isThinking, onClick = { editing = msg }) { Text("Edit") }
+                            }
+                        }
+                        }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -467,8 +614,18 @@ fun AgentChatTabContent(
                                 )
                             }
 
-                            // Collapsible completed reasoning trace
-                            if (msg.reasoningSteps.isNotEmpty()) {
+                            if (showSummary && !msg.approachSummary.isNullOrBlank()) {
+                                var expanded by remember(msg.id) { mutableStateOf(false) }
+                                TextButton(onClick = { expanded = !expanded }) {
+                                    Text(if (expanded) "Hide approach summary" else "Approach summary")
+                                }
+                                if (expanded) {
+                                    Text(msg.approachSummary, color = textSecondary)
+                                    Text("A summary written by the model.", color = outlineMuted, fontSize = 11.sp)
+                                }
+                            }
+                            // Collapsible completed tool activity
+                            if (showActivity && msg.reasoningSteps.isNotEmpty()) {
                                 CompletedReasoningTracePill(steps = msg.reasoningSteps)
                             }
 
@@ -480,6 +637,47 @@ fun AgentChatTabContent(
                                     secondaryTextColor = textSecondary,
                                     accentColor = primaryAccent
                                 )
+                            }
+
+                            msg.songStory?.let {
+                                ChatSongStoryCard(it)
+                                if (chatManager != null && msg.id == messages.lastOrNull()?.id) {
+                                    FlowRow {
+                                        TextButton(onClick = { momentTitle = it.title }) { Text("Save as a moment") }
+                                        TextButton(onClick = { communityTitle = it.title }) { Text("Share a community memory") }
+                                    }
+                                }
+                            }
+                            msg.connections?.let { ChatConnectionsCard(it) }
+                            if (msg.journeyTracks.isNotEmpty()) {
+                                val prefix = "${msg.id}:journey:"
+                                val orderedPreviews = msg.journeyTracks.mapIndexedNotNull { index, track ->
+                                    track.preview_url?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                                        ?.let { "$prefix$index" to it }
+                                }
+                                val playingJourney = previewId?.startsWith(prefix) == true
+                                ChatJourneyCard(
+                                    tracks = msg.journeyTracks,
+                                    previewIndex = if (playingJourney) previewId?.removePrefix(prefix)?.toIntOrNull() else null,
+                                    canPreview = orderedPreviews.isNotEmpty(),
+                                    previewUnavailable = previewError?.startsWith(prefix) == true,
+                                    onPlayTrack = { track ->
+                                        previewQueue = emptyList()
+                                        onPlayTrack(track)
+                                    },
+                                    onPreview = {
+                                        previewError = null
+                                        previewQueue = if (playingJourney) emptyList() else orderedPreviews
+                                    }
+                                )
+                            }
+                            msg.eras.forEach { era ->
+                                ChatEraCard(era) { row ->
+                                    if (!isThinking) onSendMessage("Tell me the story of \"${row.title}\" by ${row.artist}.")
+                                }
+                            }
+                            if (msg.moments.isNotEmpty()) {
+                                ChatTimelineCard(msg.moments, onDelete = { deletingMoment = it })
                             }
 
                             // Inline Universal Song Card (rendered selectively when inspecting a track's memory/life)
@@ -557,6 +755,35 @@ fun AgentChatTabContent(
                                                 onSendMessage("Tell me why \"${track.title}\"$by fits and show 2 more like it.")
                                             }
                                         )
+                                        val by = track.artist.takeIf { it.isNotBlank() }?.let { " by $it" }.orEmpty()
+                                        val latest = msg.id == messages.lastOrNull()?.id
+                                        val preview = track.preview_url?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                                        val id = "${msg.id}:$tKey"
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            if (preview != null) {
+                                                TextButton(onClick = {
+                                                    previewError = null
+                                                    previewQueue = if (previewId == id) emptyList() else listOf(id to preview)
+                                                }) { Text(if (previewId == id) "Stop preview" else "Preview") }
+                                            }
+                                            if (latest) {
+                                                TextButton(enabled = !isThinking, onClick = {
+                                                    onSendMessage("Tell me the story of \"${track.title}\"$by.")
+                                                }) { Text("Story") }
+                                                TextButton(enabled = !isThinking, onClick = {
+                                                    onSendMessage("Find more songs like \"${track.title}\"$by.")
+                                                }) { Text("More like this") }
+                                                if (isDetectiveTurn) {
+                                                    TextButton(enabled = !isThinking, onClick = {
+                                                        onSendMessage("Not \"${track.title}\"$by. Exclude it from the shortlist.")
+                                                    }) { Text("Not it") }
+                                                }
+                                                if (msg.isConfirmedMatch && chatManager != null) {
+                                                    TextButton(onClick = { momentTitle = track.title }) { Text("Save as a moment") }
+                                                }
+                                            }
+                                        }
+                                        if (previewError == id) Text("Preview unavailable", color = textSecondary)
                                     }
                                 }
                             }
@@ -613,7 +840,7 @@ fun AgentChatTabContent(
                                     }
                                 }
                             }
-                            if (followUps.isNotEmpty()) {
+                            if (followUps.isNotEmpty() && msg.id == messages.lastOrNull()?.id && !isThinking) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -639,14 +866,60 @@ fun AgentChatTabContent(
                                     }
                                 }
                             }
+                            if (msg.chatStatus == "stopped" || msg.chatStatus == "error") {
+                                Text(msg.flowNote ?: "Stopped", color = textSecondary)
+                                if (msg.chatStatus == "stopped" && msg.id == messages.lastOrNull()?.id) {
+                                    TextButton(enabled = !isThinking, onClick = { onSendMessage("Please continue.") }) {
+                                        Text("Continue")
+                                    }
+                                }
+                            }
+                            if (msg.chatStatus != "streaming" && chatManager != null) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    if (msg.text.isNotBlank()) TextButton(onClick = { copyText(msg.text) }) { Text("Copy") }
+                                    TextButton(enabled = !isThinking, onClick = { chatManager.regenerateChatMessage(msg.id) }) {
+                                        Text(if (msg.chatStatus == "error") "Retry" else "Regenerate")
+                                    }
+                                    if (msg.chatStatus == "complete") {
+                                        TextButton(enabled = !isThinking, onClick = { chatManager.reactToChatMessage(msg.id, 1) }) {
+                                            Text(if (msg.feedback == 1) "Helpful ✓" else "Helpful")
+                                        }
+                                        TextButton(enabled = !isThinking, onClick = { chatManager.reactToChatMessage(msg.id, -1) }) {
+                                            Text(if (msg.feedback == -1) "Not helpful ✓" else "Not helpful")
+                                        }
+                                    }
+                                }
+                                ChatBranchActions(
+                                    thread = activeThread, messageId = msg.id, enabled = !isThinking,
+                                    choose = chatManager::chooseChatBranch
+                                )
+                            }
                         }
                     }
                 }
 
                 // Sleek Real-Time Streamed Reasoning & Tool-Calling Timeline
-                if (isThinking) {
+                if (activityVisible) {
                     item(key = "live_retrieval_stream") {
                         LiveReasoningStream(steps = thinkingSteps)
+                    }
+                }
+            }
+        }
+
+        if (!pinned && totalItems > 0) {
+            TextButton(onClick = { scrollScope.launch { listState.scrollToItem(totalItems - 1) } }) { Text("Jump to latest") }
+        }
+        if (chatManager != null) {
+            val modes = mapOf("auto" to "Auto", "find" to "Find", "explore" to "Explore", "time" to "Time", "personal" to "My life")
+            Box(Modifier.padding(horizontal = 14.dp)) {
+                TextButton(enabled = !isThinking, onClick = { modeMenu = true }) { Text(modes[mode] ?: "Auto") }
+                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                    modes.forEach { (key, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                            chatManager.selectChatMode(key)
+                            modeMenu = false
+                        })
                     }
                 }
             }
@@ -703,7 +976,7 @@ fun AgentChatTabContent(
                     }
                     BasicTextField(
                         value = composerText,
-                        onValueChange = { composerText = it },
+                        onValueChange = { composerText = it.take(1000) },
                         textStyle = TextStyle(
                             color = textPrimary,
                             fontSize = 13.5.sp,
@@ -717,7 +990,9 @@ fun AgentChatTabContent(
                     )
                 }
 
-                if (hasText) {
+                if (responding && chatManager != null) {
+                    TextButton(onClick = chatManager::stopChatResponse) { Text("Stop") }
+                } else if (hasText) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -910,6 +1185,259 @@ private fun LiveReasoningStream(steps: List<AgentReasoningStep>) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SaveMusicMomentDialog(
+    title: String,
+    community: Boolean = false,
+    onClose: () -> Unit,
+    onSave: (ChatMusicMoment, (Boolean) -> Unit) -> Unit
+) {
+    val id = remember(title) { java.util.UUID.randomUUID().toString() }
+    var note by remember(title) { mutableStateOf("") }
+    var dateText by remember(title) { mutableStateOf("") }
+    var saving by remember(title) { mutableStateOf(false) }
+    var error by remember(title) { mutableStateOf(false) }
+    val parsedDate = dateText.takeIf { it.length == 10 }?.let {
+        runCatching { java.time.LocalDate.parse(it) }.getOrNull()
+    }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onClose() },
+        title = { Text(if (community) "Share a memory of $title" else "Save a moment with $title") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (community) "Approved submissions appear as unverified community memories. Leave out personal details and lyrics."
+                    else "This note is private to your account. If you ask Chat to recall it, the note may be sent to the AI provider.")
+                OutlinedTextField(note, { note = it.take(if (community) 500 else 1200) }, label = { Text("Your memory") })
+                if (!community) OutlinedTextField(dateText, { dateText = it.take(10) },
+                    label = { Text("Date (YYYY-MM-DD, optional)") }, singleLine = true)
+                if (error) Text(if (community) "Could not submit the memory. Check your sign-in or daily limit."
+                    else "Could not save the moment. Check your TuneMind sign-in and retry.")
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !saving && note.isNotBlank() && (dateText.isBlank() || parsedDate != null), onClick = {
+                saving = true
+                onSave(ChatMusicMoment(id, title.take(160), note.trim(), parsedDate?.toString())) { saved ->
+                    saving = false
+                    error = !saved
+                    if (saved) onClose()
+                }
+            }) { Text(if (saving) "Saving…" else if (community) "Submit for review" else "Save moment") }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun ChatEraCard(era: ChatEraSnapshot, onStory: (ChatEraSnapshot.ChartRow) -> Unit) {
+    val theme = LocalAdaptiveTheme.current
+    val uriHandler = LocalUriHandler.current
+    val groups = era.charts.groupBy { it.chart }
+    var chart by remember(era.year, era.region) { mutableStateOf(groups.keys.firstOrNull()) }
+    SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${era.year} · ${if (era.region == "GLOBAL") "Worldwide" else era.region}",
+                color = theme.primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (era.coverage == "sourced") "Sourced chart data" else if (era.coverage == "partial") "Partial coverage" else "No chart coverage",
+                color = theme.secondaryText, fontSize = 12.sp)
+            if (groups.isEmpty()) Text("TuneMind has no sourced chart for this year and region.", color = theme.secondaryText)
+            if (groups.size > 1) {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    groups.keys.forEach { key -> TextButton(onClick = { chart = key }) {
+                        Text(key, fontWeight = if (key == chart) FontWeight.Bold else FontWeight.Normal)
+                    } }
+                }
+            } else if (chart != null) Text(chart.orEmpty(), color = theme.secondaryText)
+            val rows = groups[chart].orEmpty()
+            rows.forEach { row ->
+                TextButton(onClick = { onStory(row) }) {
+                    Text("${row.rank}. ${row.title} · ${row.artist}", color = theme.primaryText)
+                }
+            }
+            val sources = rows.map { it.source }.distinct().filter { android.net.Uri.parse(it).scheme == "https" }
+            sources.forEachIndexed { index, url ->
+                TextButton(onClick = { runCatching { uriHandler.openUri(url) } }) {
+                    Text("Source ${index + 1} · ${android.net.Uri.parse(url).host.orEmpty()}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatTimelineCard(moments: List<ChatMusicMoment>, onDelete: (ChatMusicMoment) -> Unit) {
+    val theme = LocalAdaptiveTheme.current
+    SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Your music timeline", color = theme.primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            moments.groupBy { it.date?.take(4) ?: "Undated" }.forEach { (year, entries) ->
+                Text(year, color = theme.primaryAccent, fontWeight = FontWeight.SemiBold)
+                entries.forEach { entry ->
+                    Text(entry.title, color = theme.primaryText, fontWeight = FontWeight.SemiBold)
+                    Text(entry.note, color = theme.secondaryText)
+                    TextButton(onClick = { onDelete(entry) }) { Text("Delete moment") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBranchActions(
+    thread: ChatThreadRecord?,
+    messageId: String,
+    enabled: Boolean,
+    choose: (String) -> Unit
+) {
+    val all = thread?.messages ?: return
+    val message = all.firstOrNull { it.id == messageId } ?: return
+    val siblings = all.filter { it.parentId == message.parentId }
+    if (siblings.size < 2) return
+    val index = siblings.indexOfFirst { it.id == messageId }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(enabled = enabled && index > 0, onClick = { choose(siblings[index - 1].id) }) {
+            Text("Previous")
+        }
+        Text("${index + 1} / ${siblings.size}", color = LocalAdaptiveTheme.current.secondaryText)
+        TextButton(enabled = enabled && index < siblings.lastIndex, onClick = { choose(siblings[index + 1].id) }) {
+            Text("Next")
+        }
+    }
+}
+
+@Composable
+private fun ChatSongStoryCard(story: ChatSongStory) {
+    val colors = LocalAdaptiveTheme.current
+    SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = listOfNotNull(story.title, story.year?.toString()).joinToString(" · "),
+                color = colors.primaryText,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (story.relations.isEmpty()) {
+                Text(
+                    text = "The Music Graph has no indexed relationships for this song yet.",
+                    color = colors.secondaryText,
+                    fontSize = 13.sp
+                )
+            }
+            val sections = story.relations.groupBy { edge ->
+                when {
+                    edge.kind == "sampled" && (edge.sourceId?.let { it == story.songId } ?: (edge.subject == story.title)) -> "Samples"
+                    edge.kind == "sampled" -> "Sampled by"
+                    edge.kind == "covered" -> "Covers"
+                    edge.kind in setOf("performed_by", "featured", "produced_by") -> "Credits"
+                    edge.kind in setOf("about_theme", "has_mood") -> "Themes and mood"
+                    else -> "Connections"
+                }
+            }
+            sections.forEach { (section, edges) ->
+                Text(section, color = colors.primaryAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                edges.forEach { ChatRelationship(it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatJourneyCard(
+    tracks: List<PlaylistTrackInput>,
+    previewIndex: Int?,
+    canPreview: Boolean,
+    previewUnavailable: Boolean,
+    onPlayTrack: (PlaylistTrackInput) -> Unit,
+    onPreview: () -> Unit
+) {
+    val colors = LocalAdaptiveTheme.current
+    SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Listening journey", color = colors.primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (canPreview) {
+                TextButton(onClick = onPreview) {
+                    Text(if (previewIndex != null) "Stop previews" else "Play previews in order")
+                }
+            }
+            if (previewUnavailable) Text("A preview was unavailable", color = colors.secondaryText)
+            tracks.forEachIndexed { index, track ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    if (!track.album_art_url.isNullOrBlank()) {
+                        AsyncImage(
+                            model = track.album_art_url,
+                            contentDescription = null,
+                            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(6.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${index + 1}. ${track.title}", color = colors.primaryText, fontWeight = FontWeight.Medium)
+                        if (track.artist.isNotBlank()) Text(track.artist, color = colors.secondaryText, fontSize = 12.sp)
+                        track.reason?.let { Text(it, color = colors.secondaryText, fontSize = 12.sp) }
+                        if (previewIndex == index) Text("Playing preview", color = colors.primaryText, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { onPlayTrack(track) }) { Text("Play") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatConnectionsCard(connections: ChatConnections) {
+    val colors = LocalAdaptiveTheme.current
+    SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Music connections", color = colors.primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (connections.path.isNotEmpty()) {
+                Text(connections.path.joinToString(" → "), color = colors.secondaryText)
+            }
+            connections.relations.forEach { ChatRelationship(it) }
+        }
+    }
+}
+
+@Composable
+private fun ChatRelationship(edge: ChatSongStory.Relation) {
+    val colors = LocalAdaptiveTheme.current
+    val uriHandler = LocalUriHandler.current
+    val relation = when (edge.kind) {
+                    "sampled" -> "sampled"
+                    "covered" -> "covered"
+                    "performed_by" -> "was performed by"
+                    "featured" -> "featured"
+                    "produced_by" -> "was produced by"
+                    "from_scene" -> "came from the scene"
+                    "influenced_by" -> "was influenced by"
+                    "has_genre" -> "is classified as"
+                    "about_theme" -> "explores"
+                    "has_mood" -> "has a mood of"
+                    else -> edge.kind.replace('_', ' ')
+    }
+    val provenance = when (edge.provenance) {
+                    "inferred" -> "AI-inferred"
+                    "user_confirmed" -> "User-confirmed"
+                    "fact" -> if (edge.sourceApi == "musicbrainz") "MusicBrainz" else "Indexed fact"
+                    else -> "Source unverified"
+    }
+    val source = edge.sourceUrl?.takeIf { it.startsWith("https://musicbrainz.org/") }
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = "${edge.subject} $relation ${edge.target}",
+            color = colors.primaryText, fontSize = 13.sp, lineHeight = 18.sp
+        )
+        if (source != null) {
+            TextButton(onClick = { runCatching { uriHandler.openUri(source) } }) { Text(provenance) }
+        } else {
+            Text(provenance, color = colors.secondaryText, fontSize = 11.sp)
         }
     }
 }

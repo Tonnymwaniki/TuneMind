@@ -1209,10 +1209,18 @@ open class MainActivity : ComponentActivity() {
         val flowAnalysis by agentVoiceManager.flowAnalysisFlow.collectAsState()
         val agentSatiety by agentVoiceManager.agentSatietyFlow.collectAsState()
         val pendingProposedTrack by agentVoiceManager.pendingProposedTrackFlow.collectAsState()
-        val chatMessages by agentVoiceManager.chatMessagesFlow.collectAsState()
-        val thinkingSteps by agentVoiceManager.thinkingStepsFlow.collectAsState()
-        val savedChatThreads by agentVoiceManager.savedChatThreadsFlow.collectAsState()
+        val accountChatMessages by agentVoiceManager.chatMessagesFlow.collectAsState()
+        val accountThinkingSteps by agentVoiceManager.thinkingStepsFlow.collectAsState()
+        val accountChatThreads by agentVoiceManager.savedChatThreadsFlow.collectAsState()
         val activeChatThreadId by agentVoiceManager.activeChatThreadIdFlow.collectAsState()
+        val chatOwner = authSession.userId.takeIf { authSession.isSupabaseAuthenticated && it.isNotBlank() }
+        val boundChatOwner by agentVoiceManager.chatOwnerFlow.collectAsState()
+        val chatMessages = if (boundChatOwner == chatOwner) accountChatMessages else emptyList()
+        val thinkingSteps = if (boundChatOwner == chatOwner) accountThinkingSteps else emptyList()
+        val savedChatThreads = if (boundChatOwner == chatOwner) accountChatThreads else emptyList()
+        androidx.compose.runtime.LaunchedEffect(agentVoiceManager, chatOwner) {
+            agentVoiceManager.bindChatAccount(chatOwner)
+        }
         val liveTranscript by agentVoiceManager.transcriptionFlow.collectAsState(initial = "Say \"Hi TuneMind\" or tap the orb")
 
         var selectedAgentModeTab by remember {
@@ -2278,6 +2286,9 @@ open class MainActivity : ComponentActivity() {
                         chatMessages = chatMessages,
                         thinkingSteps = thinkingSteps,
                         savedThreads = savedChatThreads,
+                        chatManager = agentVoiceManager.takeIf { boundChatOwner == chatOwner },
+                        chatAccountLabel = chatOwner?.takeIf { boundChatOwner == it }
+                            ?.let { authSession.email.ifBlank { authSession.displayName } },
                         activeThreadId = activeChatThreadId,
                         currentTrackPlayerLabel = homeState.nowPlaying?.sourcePackage?.let { pkg ->
                             when {

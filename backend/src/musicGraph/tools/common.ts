@@ -1,5 +1,6 @@
 import type { FunctionDeclaration } from '@google/genai';
 import { getGraphDb } from '../lib/db';
+import type { EraSnapshot, LifeMoment } from './chatContext';
 
 export type GraphState = { candidateIds: string[] };
 
@@ -16,6 +17,48 @@ export type GraphCtx = {
   userId?: string;
   lastQuery?: string;
   turns: number;
+  songStory?: SongStory;
+  connections?: GraphConnections;
+  journey?: JourneyTrack[];
+  eraSnapshots?: EraSnapshot[];
+  timeline?: LifeMoment[];
+};
+
+export type DirectedEdge = {
+  source_id: string;
+  relation: string;
+  target_id: string;
+  reached_id: string;
+  depth: number;
+  confidence: number;
+  provenance: 'fact' | 'inferred' | 'user_confirmed';
+  source_api: string | null;
+};
+
+export type GraphRelation = DirectedEdge & {
+  subject: string;
+  object: string;
+  source_url?: string;
+};
+
+export type GraphConnections = {
+  path: string[];
+  relations: GraphRelation[];
+};
+
+export type JourneyTrack = {
+  track_id: string;
+  title: string;
+  artist: string;
+  reason: string;
+  album_art_url?: string;
+  preview_url?: string;
+  play_url?: string;
+};
+
+export type SongStory = {
+  song: { id: string; title: string; year: number | null };
+  relations: GraphRelation[];
 };
 
 export type GraphTool = {
@@ -110,6 +153,6 @@ export async function hydrateSongs(ids: string[]): Promise<SongCard[]> {
 export async function entityNames(ids: string[]) {
   if (!ids.length) return new Map<string, any>();
   const db = getGraphDb();
-  const { data } = await db.from('entities').select('id,name,type').in('id', ids);
+  const { data } = await db.from('entities').select('id,name,type,mbid').in('id', ids);
   return new Map((data ?? []).map((e: any) => [e.id, e]));
 }

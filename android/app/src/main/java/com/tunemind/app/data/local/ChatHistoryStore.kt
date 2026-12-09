@@ -4,6 +4,9 @@ import android.content.Context
 import com.tunemind.app.domain.execution.PlaylistTrackInput
 import com.tunemind.app.domain.voice.AgentChatMessage
 import com.tunemind.app.domain.voice.ChatChartEntry
+import com.tunemind.app.domain.voice.ChatConnections
+import com.tunemind.app.domain.voice.ChatEraSnapshot
+import com.tunemind.app.domain.voice.ChatSongStory
 import com.tunemind.app.domain.voice.ChatUniversalPlatformCount
 import com.tunemind.app.domain.voice.ChatUniversalSongCard
 import org.json.JSONArray
@@ -14,8 +17,25 @@ data class ChatThreadRecord(
     val title: String,
     val createdAtMs: Long,
     val updatedAtMs: Long,
-    val messages: List<AgentChatMessage>
-)
+    val messages: List<AgentChatMessage>,
+    val activeLeafId: String? = messages.lastOrNull()?.id,
+    val revision: Long = 0,
+    val pendingId: String? = null,
+    val deleted: Boolean = false,
+    val legacyImport: Boolean = false
+) {
+    fun activePath(leafId: String? = activeLeafId): List<AgentChatMessage> {
+        val byId = messages.associateBy { it.id }
+        val seen = mutableSetOf<String>()
+        val path = mutableListOf<AgentChatMessage>()
+        var node = byId[leafId]
+        while (node != null && seen.add(node.id)) {
+            path.add(node)
+            node = byId[node.parentId]
+        }
+        return path.asReversed()
+    }
+}
 
 /**
  * Persists TuneMind Chat & Voice conversation threads locally on-device so conversations
@@ -24,68 +44,119 @@ data class ChatThreadRecord(
 object ChatHistoryStore {
     private const val PREFS_NAME = "tunemind_chat_history_prefs"
     private const val KEY_THREADS = "threads_v1"
-    private const val MAX_THREADS = 30
-    private const val MAX_MESSAGES_PER_THREAD = 50
+    private const val KEY_IMPORTED_LEGACY_IDS = "imported_legacy_chat_ids"
+    private fun key(owner: String?) = if (owner == null) KEY_THREADS else "${KEY_THREADS}_${owner}"
 
-    fun loadThreads(context: Context): List<ChatThreadRecord> {
+    @Synchronized
+    fun loadThreads(context: Context, owner: String? = null): List<ChatThreadRecord> {
         return runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val raw = prefs.getString(KEY_THREADS, null).orEmpty()
+            val raw = prefs.getString(key(owner), null).orEmpty()
             if (raw.isBlank()) return@runCatching emptyList()
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id", "").trim()
-                    if (id.isBlank()) continue
-                    val msgs = decodeMessages(obj.optJSONArray("messages"))
-                    if (msgs.isEmpty()) continue
-                    add(
-                        ChatThreadRecord(
-                            id = id,
-                            title = obj.optString("title", "New conversation").ifBlank { deriveTitle(msgs) },
-                            createdAtMs = obj.optLong("created_at_ms", msgs.firstOrNull()?.timestampMs ?: System.currentTimeMillis()),
-                            updatedAtMs = obj.optLong("updated_at_ms", msgs.lastOrNull()?.timestampMs ?: System.currentTimeMillis()),
-                            messages = msgs
-                        )
-                    )
+                    decodeThread(obj)?.let(::add)
                 }
             }.sortedByDescending { it.updatedAtMs }
         }.getOrDefault(emptyList())
     }
 
+    @Synchronized
     fun upsertThread(
         context: Context,
+        owner: String,
         threadId: String,
-        messages: List<AgentChatMessage>
+        messages: List<AgentChatMessage>,
+        title: String? = null
     ): List<ChatThreadRecord> {
-        val cleanId = threadId.trim().ifBlank { return loadThreads(context) }
-        val existing = loadThreads(context).toMutableList()
-        if (messages.isEmpty()) {
-            existing.removeAll { it.id == cleanId }
-            saveAll(context, existing)
-            return existing
+        val existing = loadThreads(context, owner)
+        if (messages.isEmpty()) return existing
+        val prev = existing.firstOrNull { it.id == threadId }
+        if (prev?.deleted == true) return existing
+        val tree = prev?.messages.orEmpty().associateByTo(linkedMapOf()) { it.id }
+        messages.forEachIndexed { index, msg ->
+            tree[msg.id] = msg.copy(parentId = messages.getOrNull(index - 1)?.id)
         }
-
-        val clippedMessages = messages.takeLast(MAX_MESSAGES_PER_THREAD)
-        val prev = existing.firstOrNull { it.id == cleanId }
         val updated = ChatThreadRecord(
-            id = cleanId,
-            title = deriveTitle(clippedMessages),
-            createdAtMs = prev?.createdAtMs ?: clippedMessages.firstOrNull()?.timestampMs ?: System.currentTimeMillis(),
+            id = threadId,
+            title = title?.trim()?.take(80)?.ifBlank { null } ?: prev?.title ?: deriveTitle(messages),
+            createdAtMs = prev?.createdAtMs ?: messages.first().timestampMs,
             updatedAtMs = System.currentTimeMillis(),
-            messages = clippedMessages
+            messages = tree.values.toList(),
+            activeLeafId = messages.last().id,
+            revision = prev?.revision ?: 0,
+            pendingId = java.util.UUID.randomUUID().toString()
         )
-        existing.removeAll { it.id == cleanId }
-        existing.add(0, updated)
-        val bounded = existing.sortedByDescending { it.updatedAtMs }.take(MAX_THREADS)
-        saveAll(context, bounded)
-        return bounded
+        return store(context, owner, existing, updated)
     }
 
-    fun deleteThread(context: Context, threadId: String): List<ChatThreadRecord> {
-        val next = loadThreads(context).filterNot { it.id == threadId }
-        saveAll(context, next)
+    @Synchronized
+    fun deleteThread(context: Context, owner: String, threadId: String): List<ChatThreadRecord> {
+        val existing = loadThreads(context, owner)
+        val previous = existing.firstOrNull { it.id == threadId } ?: return existing
+        return store(context, owner, existing, previous.copy(
+            deleted = true, messages = emptyList(), activeLeafId = null,
+            pendingId = java.util.UUID.randomUUID().toString()
+        ))
+    }
+
+    @Synchronized
+    fun loadImportableThreads(context: Context): List<ChatThreadRecord> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val imported = prefs.getStringSet(KEY_IMPORTED_LEGACY_IDS, emptySet()).orEmpty()
+        return loadThreads(context).filterNot { it.id in imported }
+    }
+
+    @Synchronized
+    fun stageImport(context: Context, owner: String, ids: Set<String>) {
+        val existing = loadThreads(context, owner)
+        val known = existing.mapTo(mutableSetOf()) { it.id }
+        val imports = loadImportableThreads(context).filter { it.id in ids && known.add(it.id) }
+            .map { it.copy(pendingId = java.util.UUID.randomUUID().toString(), legacyImport = true) }
+        if (imports.isNotEmpty()) saveAll(context, owner, existing + imports, imports.map { it.id })
+    }
+
+    @Synchronized
+    fun forgetAccountCache(context: Context, owner: String) {
+        saveAll(context, owner, emptyList())
+    }
+
+    @Synchronized
+    fun reconcile(
+        context: Context,
+        owner: String,
+        server: ChatThreadRecord,
+        sent: ChatThreadRecord? = null,
+        accepted: Boolean = false
+    ) {
+        val rows = loadThreads(context, owner)
+        val local = rows.firstOrNull { it.id == server.id }
+        if (local != null && local.revision > server.revision) return
+        if (local?.pendingId != null) {
+            if (sent == null) return
+            if (accepted && local.pendingId != sent.pendingId) {
+                store(context, owner, rows, local.copy(revision = server.revision))
+                return
+            }
+            if (!accepted && !server.deleted && !local.deleted && !sent.legacyImport) {
+                val copy = local.copy(
+                    id = java.util.UUID.randomUUID().toString(),
+                    title = (local.title.take(64) + " · device copy"),
+                    revision = 0,
+                    pendingId = java.util.UUID.randomUUID().toString()
+                )
+                saveAll(context, owner, rows.filterNot { it.id == server.id } + listOf(server, copy))
+                return
+            }
+        }
+        store(context, owner, rows, server)
+    }
+
+    private fun store(context: Context, owner: String, rows: List<ChatThreadRecord>, thread: ChatThreadRecord): List<ChatThreadRecord> {
+        val next = (rows.filterNot { it.id == thread.id } + thread).sortedByDescending { it.updatedAtMs }
+        saveAll(context, owner, next)
         return next
     }
 
@@ -97,21 +168,55 @@ object ChatHistoryStore {
         return if (compact.length <= 44) compact else compact.take(41).trimEnd() + "…"
     }
 
-    private fun saveAll(context: Context, threads: List<ChatThreadRecord>) {
+    private fun saveAll(
+        context: Context,
+        owner: String,
+        threads: List<ChatThreadRecord>,
+        importedIds: List<String> = emptyList()
+    ) {
         runCatching {
             val arr = JSONArray()
             threads.forEach { t ->
-                arr.put(JSONObject().apply {
-                    put("id", t.id)
-                    put("title", t.title)
-                    put("created_at_ms", t.createdAtMs)
-                    put("updated_at_ms", t.updatedAtMs)
-                    put("messages", encodeMessages(t.messages))
+                arr.put(encodeThread(t).apply {
+                    put("revision", t.revision)
+                    put("deleted", t.deleted)
+                    put("legacy_import", t.legacyImport)
+                    t.pendingId?.let { put("pending_id", it) }
                 })
             }
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putString(KEY_THREADS, arr.toString()).apply()
+            prefs.edit().apply {
+                putString(key(owner), arr.toString())
+                if (importedIds.isNotEmpty()) {
+                    val imported = prefs.getStringSet(KEY_IMPORTED_LEGACY_IDS, emptySet()).orEmpty()
+                    putStringSet(KEY_IMPORTED_LEGACY_IDS, imported + importedIds)
+                }
+            }.apply()
         }
+    }
+
+    fun encodeThread(t: ChatThreadRecord) = JSONObject().apply {
+        put("id", t.id)
+        put("title", t.title)
+        put("created_at_ms", t.createdAtMs)
+        put("updated_at_ms", t.updatedAtMs)
+        t.activeLeafId?.let { put("active_leaf_id", it) }
+        put("messages", encodeMessages(t.messages))
+    }
+
+    fun decodeThread(o: JSONObject): ChatThreadRecord? {
+        val id = o.optString("id").ifBlank { return null }
+        val messages = decodeMessages(o.optJSONArray("messages"))
+        val deleted = o.optBoolean("deleted")
+        if (messages.isEmpty() && !deleted) return null
+        val created = o.optLong("created_at_ms", messages.firstOrNull()?.timestampMs ?: 0)
+        return ChatThreadRecord(
+            id, o.optString("title").ifBlank { deriveTitle(messages) }, created,
+            o.optLong("updated_at_ms", messages.lastOrNull()?.timestampMs ?: created), messages,
+            o.optString("active_leaf_id").ifBlank { messages.lastOrNull()?.id },
+            o.optLong("revision"), o.optString("pending_id").ifBlank { null }, deleted,
+            o.optBoolean("legacy_import")
+        )
     }
 
     private fun encodeMessages(messages: List<AgentChatMessage>): JSONArray {
@@ -121,12 +226,23 @@ object ChatHistoryStore {
                 put("id", m.id)
                 put("is_user", m.isUser)
                 put("text", m.text)
+                put("parent_id", m.parentId ?: JSONObject.NULL)
+                put("chat_status", m.chatStatus)
+                m.feedback?.let { put("feedback", it) }
+                m.approachSummary?.let { put("approach_summary", it) }
+                if (m.graphOptions.isNotEmpty()) put("graph_options", JSONArray(m.graphOptions))
+                m.graphQuestion?.let { put("graph_question", it) }
+                if (m.isConfirmedMatch) put("confirmed_match", true)
                 if (!m.flowNote.isNullOrBlank()) put("flow_note", m.flowNote)
                 if (m.reasoningSteps.isNotEmpty()) put("reasoning_steps", JSONArray(m.reasoningSteps))
                 if (m.tracks.isNotEmpty()) put("tracks", encodeTracks(m.tracks))
                 if (!m.chartTitle.isNullOrBlank()) put("chart_title", m.chartTitle)
                 if (m.chartEntries.isNotEmpty()) put("chart_entries", encodeCharts(m.chartEntries))
                 m.universalCard?.let { put("universal_card", encodeUniversalCard(it)) }
+                m.songStory?.let { put("song_story", it.toJson()) }
+                m.connections?.let { put("graph_connections", it.toJson()) }
+                if (m.journeyTracks.isNotEmpty()) put("journey_tracks", encodeTracks(m.journeyTracks))
+                if (m.eras.isNotEmpty()) put("era_snapshots", JSONArray(m.eras.map { it.toJson() }))
                 if (!m.playlistName.isNullOrBlank()) put("playlist_name", m.playlistName)
                 if (m.playlistTracks.isNotEmpty()) put("playlist_tracks", encodeTracks(m.playlistTracks))
                 if (m.followUpSuggestions.isNotEmpty()) put("follow_up_suggestions", JSONArray(m.followUpSuggestions))
@@ -149,12 +265,24 @@ object ChatHistoryStore {
                         id = id,
                         isUser = o.optBoolean("is_user", false),
                         text = o.optString("text", ""),
+                        parentId = if (o.has("parent_id")) o.optString("parent_id").takeUnless { it.isBlank() || it == "null" }
+                            else lastOrNull()?.id,
+                        chatStatus = o.optString("chat_status").ifBlank { "complete" },
+                        feedback = o.optInt("feedback").takeIf { it == 1 || it == -1 },
+                        approachSummary = o.optString("approach_summary").ifBlank { null },
+                        graphQuestion = o.optString("graph_question").ifBlank { null },
+                        graphOptions = decodeStringList(o.optJSONArray("graph_options")),
+                        isConfirmedMatch = o.optBoolean("confirmed_match"),
                         flowNote = o.optString("flow_note", "").takeIf { it.isNotBlank() && it != "null" },
                         reasoningSteps = decodeStringList(o.optJSONArray("reasoning_steps")),
                         tracks = decodeTracks(o.optJSONArray("tracks")),
                         chartTitle = o.optString("chart_title", "").takeIf { it.isNotBlank() && it != "null" },
                         chartEntries = decodeCharts(o.optJSONArray("chart_entries")),
                         universalCard = decodeUniversalCard(o.optJSONObject("universal_card")),
+                        songStory = ChatSongStory.fromJson(o.optJSONObject("song_story")),
+                        connections = ChatConnections.fromJson(o.optJSONObject("graph_connections")),
+                        journeyTracks = decodeTracks(o.optJSONArray("journey_tracks")),
+                        eras = ChatEraSnapshot.decode(o.optJSONArray("era_snapshots")),
                         playlistName = o.optString("playlist_name", "").takeIf { it.isNotBlank() && it != "null" },
                         playlistTracks = decodeTracks(o.optJSONArray("playlist_tracks")),
                         followUpSuggestions = decodeStringList(o.optJSONArray("follow_up_suggestions")),
@@ -182,6 +310,10 @@ object ChatHistoryStore {
                 t.ytm_video_id?.let { put("ytm_video_id", it) }
                 t.source_player?.let { put("source_player", it) }
                 t.duration_ms?.let { put("duration_ms", it) }
+                t.preview_url?.let { put("preview_url", it) }
+                t.play_url?.let { put("play_url", it) }
+                t.provenance_label?.let { put("provenance_label", it) }
+                put("is_ai_inferred", t.is_ai_inferred)
             })
         }
         return arr
@@ -206,7 +338,11 @@ object ChatHistoryStore {
                         track_id = o.optString("track_id", "").takeIf { it.isNotBlank() && it != "null" },
                         ytm_video_id = o.optString("ytm_video_id", "").takeIf { it.isNotBlank() && it != "null" },
                         source_player = o.optString("source_player", "").takeIf { it.isNotBlank() && it != "null" },
-                        duration_ms = if (o.has("duration_ms") && !o.isNull("duration_ms")) o.optLong("duration_ms") else null
+                        duration_ms = if (o.has("duration_ms") && !o.isNull("duration_ms")) o.optLong("duration_ms") else null,
+                        preview_url = o.optString("preview_url").ifBlank { null },
+                        play_url = o.optString("play_url").ifBlank { null },
+                        provenance_label = o.optString("provenance_label").ifBlank { null },
+                        is_ai_inferred = o.optBoolean("is_ai_inferred")
                     )
                 )
             }

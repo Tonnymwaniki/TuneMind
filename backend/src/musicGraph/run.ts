@@ -3,7 +3,7 @@ import { generateWithFallback } from './lib/gemini';
 import { getGraphEnv } from './lib/env';
 import { stripDisallowedLyricFields } from './lib/lyricSafety';
 import { musicGraphTools, musicGraphDeclarations } from './tools';
-import type { GraphCtx, GraphState, GraphTraceStep } from './tools/common';
+import type { GraphCtx, GraphState, GraphTraceStep, SongStory } from './tools/common';
 
 export const MUSIC_GRAPH_SYSTEM_PROMPT = `You are TUNEMIND's music detective and research guide.
 
@@ -14,7 +14,9 @@ SONG FINDING
 - If the search returns nothing useful, say so honestly and ask for another detail. Never claim a match you did not retrieve.
 
 EXPLORING
-- For questions about relationships (samples, collaborators, influences, connections between artists), use lookup_entity to get ids, then get_relations or find_path. Explain the result in plain language.
+- For a song's story, its samples, covers or credits, use lookup_entity with type "song", then get_song_story with the matched ID. Ask which recording the user means if the match is ambiguous.
+- For connections between entities, use get_relations or find_path. Read the stored subject and object on each edge. "A sampled B" means A used B, regardless of the order you traversed.
+- If a story is sparse, say what the index supports and where it has no data. Avoid inventing an explanation, date, or credit.
 - Edges with provenance "inferred" are AI-generated guesses. Always say "AI-inferred" when you mention them. Treat "fact" edges as sourced data.
 
 RULES
@@ -45,6 +47,7 @@ export async function runGraphAgent(input: {
   contents: Content[];
   state: GraphState;
   trace: GraphTraceStep[];
+  song_story?: SongStory;
 }> {
   const env = getGraphEnv();
   const ctx: GraphCtx = {
@@ -81,6 +84,7 @@ export async function runGraphAgent(input: {
         contents: trimGraphContents(contents),
         state: ctx.state,
         trace: ctx.trace,
+        song_story: ctx.songStory,
       };
     }
 
@@ -127,10 +131,13 @@ export async function runGraphAgent(input: {
   }
 
   return {
-    text: 'I could not narrow it down. Can you tell me more about the song?',
+    text: ctx.songStory
+      ? 'Here is what the Music Graph has indexed for this song.'
+      : 'I could not narrow it down. Can you tell me more about the song?',
     ui: null,
     contents: trimGraphContents(contents),
     state: ctx.state,
     trace: ctx.trace,
+    song_story: ctx.songStory,
   };
 }
