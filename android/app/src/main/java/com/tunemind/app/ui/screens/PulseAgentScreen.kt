@@ -97,6 +97,7 @@ import com.tunemind.app.ui.components.LayeredSongArtistBadge
 import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.SpotifyAvatarCircle
 import com.tunemind.app.ui.components.StudioAmbientBackground
+import com.tunemind.app.ui.components.StudioFeaturePage
 import com.tunemind.app.ui.components.TuneMindAiIntelligenceLoop
 import com.tunemind.app.ui.components.TuneMindSprings
 import com.tunemind.app.ui.components.rememberResolvedTrackMedia
@@ -1212,23 +1213,18 @@ private fun ChatHistoryDrawerSheet(
     val visibleThreads = savedThreads.filter { it.title.contains(search.trim(), ignoreCase = true) }
 
     if (privacyOpen && accountLabel != null && chatManager != null) {
-        AlertDialog(
-            onDismissRequest = { privacyOpen = false },
-            title = { Text("Chat data and privacy") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Your chats sync to $accountLabel. TuneMind sends conversation context to its AI provider to generate replies.")
-                    TextButton(onClick = {
-                        chatManager.exportChatHistory {
-                            exportContent = it
-                            export.launch("tunemind-chat-history.json")
-                        }
-                    }) { Text("Export Chat data") }
-                    TextButton(onClick = { privacyOpen = false; deleteConfirmation = "" }) { Text("Delete Chat history") }
+        StudioFeaturePage("Chat data and privacy", onBack = { privacyOpen = false }) {
+            Text("Your chats sync to $accountLabel. TuneMind sends conversation context to its AI provider to generate replies.", color = colors.secondaryText)
+            Button(onClick = {
+                chatManager.exportChatHistory {
+                    exportContent = it
+                    export.launch("tunemind-chat-history.json")
                 }
-            },
-            confirmButton = { TextButton(onClick = { privacyOpen = false }) { Text("Done") } }
-        )
+            }) { Text("Export chats") }
+            TextButton(onClick = { privacyOpen = false; deleteConfirmation = "" }) {
+                Text("Delete chat history", color = colors.error)
+            }
+        }
     }
     deleteConfirmation?.let { typed ->
         AlertDialog(
@@ -1248,30 +1244,23 @@ private fun ChatHistoryDrawerSheet(
         )
     }
     if (importing && accountLabel != null) {
-        AlertDialog(
-            onDismissRequest = { importing = false },
-            title = { Text("Import chats from this device") },
-            text = {
-                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    Text("Import selected conversations into $accountLabel.")
-                    legacy.forEach { thread ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(thread.id in selected, onCheckedChange = { checked ->
-                                selected = if (checked) selected + thread.id else selected - thread.id
-                            })
-                            Text(thread.title)
-                        }
+        StudioFeaturePage("Import chats", onBack = { importing = false }) {
+            Text("Select conversations to import into $accountLabel.", color = colors.secondaryText)
+            Button(enabled = selected.isNotEmpty(), onClick = {
+                chatManager?.importChatHistory(selected)
+                importing = false
+            }) { Text("Import selected (${selected.size})") }
+            Column {
+                legacy.forEach { thread ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(thread.id in selected, onCheckedChange = { checked ->
+                            selected = if (checked) selected + thread.id else selected - thread.id
+                        })
+                        Text(thread.title, color = colors.primaryText)
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(enabled = selected.isNotEmpty(), onClick = {
-                    chatManager?.importChatHistory(selected)
-                    importing = false
-                }) { Text("Import selected") }
-            },
-            dismissButton = { TextButton(onClick = { importing = false }) { Text("Cancel") } }
-        )
+            }
+        }
     }
     deleting?.let { thread ->
         AlertDialog(

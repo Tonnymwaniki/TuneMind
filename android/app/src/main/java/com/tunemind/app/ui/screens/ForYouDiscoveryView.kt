@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -1516,69 +1517,25 @@ fun ForYouDiscoveryModeStrip() {
     LaunchedEffect(Unit) {
         com.tunemind.app.domain.retention.DiscoveryPreferenceStore.getMode(context)
     }
-    val amber = Color(0xFFF59E0B)
-
-    SoftGlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        accentTint = amber,
-        cornerRadius = 18.dp,
-        contentPadding = PaddingValues(12.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "DISCOVERY MODE",
-                    color = amber,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp
+    val theme = LocalAdaptiveTheme.current
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Discovery mode", color = theme.primaryText, fontWeight = FontWeight.SemiBold)
+        StudioChips {
+            com.tunemind.app.domain.retention.DiscoveryMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = currentMode == mode,
+                    onClick = {
+                        com.tunemind.app.domain.retention.DiscoveryPreferenceStore.setMode(context, mode)
+                        scope.launch {
+                            com.tunemind.app.domain.retention.RetentionAnalyticsClient.track(
+                                context, "discovery_preference_changed", "for_you", mode.wireValue
+                            )
+                        }
+                    },
+                    label = { Text(mode.label) }
                 )
-                Text(
-                    text = currentMode.tagline,
-                    color = Color.White.copy(alpha = 0.62f),
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                com.tunemind.app.domain.retention.DiscoveryMode.entries.forEach { mode ->
-                    val selected = currentMode == mode
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) amber.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
-                        border = BorderStroke(1.dp, if (selected) amber else Color.White.copy(alpha = 0.12f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                com.tunemind.app.domain.retention.DiscoveryPreferenceStore.setMode(context, mode)
-                                scope.launch {
-                                    com.tunemind.app.domain.retention.RetentionAnalyticsClient.track(
-                                        context,
-                                        "discovery_preference_changed",
-                                        "for_you",
-                                        mode.wireValue
-                                    )
-                                }
-                            }
-                    ) {
-                        Text(
-                            text = mode.label,
-                            color = if (selected) amber else Color.White.copy(alpha = 0.8f),
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(vertical = 8.dp).wrapContentWidth(Alignment.CenterHorizontally)
-                        )
-                    }
-                }
             }
         }
+        Text(currentMode.tagline, color = theme.secondaryText, fontSize = 12.sp)
     }
 }

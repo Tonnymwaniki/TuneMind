@@ -5,34 +5,38 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.tunemind.app.data.auth.TuneMindAccountStorage
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.local.*
 import com.tunemind.app.domain.execution.PlaylistTrackInput
 import com.tunemind.app.domain.memory.*
 import com.tunemind.app.ui.TuneMindViewModel
-import com.tunemind.app.ui.components.SoftGlassCard
-import com.tunemind.app.ui.components.StudioAmbientBackground
+import com.tunemind.app.ui.components.StudioFeatureHeader
+import com.tunemind.app.ui.components.StudioFeaturePage
+import com.tunemind.app.ui.components.StudioFeatureWindow
+import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.sync.WeeklyShareDropWorker
 import com.tunemind.app.widget.ListeningWidget
@@ -71,10 +75,8 @@ fun ListeningStudio(
     val database = remember(account) { TuneMindDatabase.getInstance(context) }
     val dao = remember(database) { database.listeningHistoryDao() }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        StudioAmbientBackground {
-            ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay)
-        }
+    StudioFeatureWindow(onClose) {
+        ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay)
     }
 }
 
@@ -310,18 +312,8 @@ private fun ListeningStudioContent(
     }
 
     val visibleTabs = if (recording.isBlank()) ListeningStudioTab.entries else listOf(ListeningStudioTab.ACTIVITY, ListeningStudioTab.HISTORY)
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item("header") {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close listening studio", tint = theme.primaryText)
-                }
-                Text(recordingLabel ?: "Listening Studio", Modifier.weight(1f), color = theme.primaryText,
-                    fontWeight = FontWeight.Bold, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        StudioFeatureHeader(recordingLabel ?: "Listening Studio", onClose, actions = {
                 if (recording.isBlank()) TextButton(onClick = {
                     dataOpen = true
                     launchWork {
@@ -329,232 +321,248 @@ private fun ListeningStudioContent(
                         imports = withContext(Dispatchers.IO) { dao.imports() }
                     }
                 }) { Text("Data") }
-            }
-        }
-        item("tabs") {
-            StudioChips {
-                visibleTabs.forEach { choice -> FilterChip(selected = choice == tab, onClick = {
+        }, modifier = Modifier.fillMaxWidth())
+        Row(
+            Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            visibleTabs.forEach { choice ->
+                val selected = choice == tab
+                Column(Modifier.selectable(selected, role = Role.Tab, onClick = {
                     tab = choice
                     if (choice == ListeningStudioTab.HISTORY && recording.isBlank()) period = ListeningPeriod.HISTORY
                     if (choice == ListeningStudioTab.WRAPS && period == ListeningPeriod.HISTORY) period = ListeningPeriod.MONTH
-                }, label = { Text(choice.label) }) }
+                }).width(IntrinsicSize.Min), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(choice.label, Modifier.padding(horizontal = 10.dp, vertical = 13.dp),
+                        color = if (selected) theme.primaryAccent else theme.secondaryText,
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Box(Modifier.fillMaxWidth().height(2.dp)
+                        .background(if (selected) theme.primaryAccent else androidx.compose.ui.graphics.Color.Transparent))
+                }
             }
         }
-        item("range") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                StudioChips {
-                    ListeningPeriod.entries.forEach { choice -> FilterChip(
-                        selected = period == choice,
-                        onClick = { if (choice == ListeningPeriod.CUSTOM) pickRange = true else period = choice },
-                        label = { Text(choice.label) }
-                    ) }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(caption, Modifier.weight(1f), color = theme.secondaryText, fontSize = 13.sp)
-                    Box {
-                        TextButton(onClick = { sourceMenu = true }) { Text(source.ifBlank { "All players" }, maxLines = 1) }
-                        DropdownMenu(expanded = sourceMenu, onDismissRequest = { sourceMenu = false }) {
-                            (listOf("") + sources).forEach { item -> DropdownMenuItem(
-                                text = { Text(item.ifBlank { "All players" }) },
-                                onClick = { source = item; sourceMenu = false }
-                            ) }
-                        }
-                    }
-                }
-                if (period !in listOf(ListeningPeriod.CUSTOM, ListeningPeriod.HISTORY)) {
+        HorizontalDivider(color = theme.border)
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item("range") {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     StudioChips {
-                        TextButton(onClick = { date = moveListeningPeriod(anchor, period, -1).toString() }) {
-                            Text("Previous ${period.label.lowercase()}")
-                        }
-                        TextButton(enabled = dates.second < today, onClick = {
-                            date = minOf(today, moveListeningPeriod(anchor, period, 1)).toString()
-                        }) { Text("Next ${period.label.lowercase()}") }
-                        if (anchor != today) TextButton(onClick = { date = today.toString() }) { Text("Current") }
+                        ListeningPeriod.entries.forEach { choice -> FilterChip(
+                            selected = period == choice,
+                            onClick = { if (choice == ListeningPeriod.CUSTOM) pickRange = true else period = choice },
+                            label = { Text(choice.label) }
+                        ) }
                     }
-                }
-            }
-        }
-        status?.let { message ->
-            item("status") {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, Modifier.weight(1f), color = theme.primaryText)
-                    TextButton(onClick = { status = null }) { Text("Dismiss") }
-                }
-            }
-        }
-        when (tab) {
-            ListeningStudioTab.RANKINGS -> {
-                item("rank-filters") {
-                    Column {
-                        StudioChips {
-                            listOf("songs", "artists", "albums", "genres", "players").forEach { kind ->
-                                FilterChip(selected = dimension == kind, onClick = { dimension = kind },
-                                    label = { Text(kind.replaceFirstChar { it.uppercase() }) })
-                            }
-                        }
-                        StudioChips {
-                            FilterChip(selected = !byTime, onClick = { byTime = false }, label = { Text("By plays") })
-                            FilterChip(selected = byTime, onClick = { byTime = true }, label = { Text("By playback time") })
-                        }
-                        Text("Rankings use available play records. Unknown album and genre entries are omitted.",
-                            color = theme.secondaryText, fontSize = 12.sp)
-                        if (previousRanks.isNotEmpty()) Text(
-                            "Arrows show movement for entries in the previous period’s top 50.",
-                            color = theme.secondaryText, fontSize = 12.sp
-                        )
-                    }
-                }
-                items(ranks.size, key = { ranks[it].itemKey }) { i ->
-                    val rank = ranks[i]
-                    StudioRankRow(i + 1, rank, byTime, previousRanks[rank.itemKey], onOpen = { focus = rank })
-                }
-                if (!rankLimitReached && ranks.isNotEmpty()) item("rank-more") {
-                    TextButton(enabled = !changingPage, onClick = ::loadNextPage) { Text("Load more · ${ranks.size} shown") }
-                }
-                if (ranks.isEmpty() && !loading) item("empty-rank") { StudioEmpty("No ranked entries in this period.") }
-            }
-            ListeningStudioTab.HISTORY -> {
-                item("search") {
-                    OutlinedTextField(value = query, onValueChange = { query = it.take(160) },
-                        label = { Text("Search songs, artists, or albums") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (groupName.isNotBlank()) TextButton(onClick = {
-                        groupKind = ""; groupKey = ""; groupName = ""
-                    }) { Text("Clear $groupName filter") }
-                }
-                items(timeline, key = { it.playLogId }) { row ->
-                    StudioHistoryRow(row, zone, onEdit = { editing = row }, onPlay = onPlay)
-                }
-                if (timelineHasMore) item("history-more") {
-                    TextButton(enabled = !changingPage, onClick = ::loadNextPage) { Text("Load earlier plays") }
-                }
-                if (timeline.isEmpty() && !loading) item("empty-history") { StudioEmpty("No saved plays match these filters.") }
-            }
-            ListeningStudioTab.ACTIVITY, ListeningStudioTab.WRAPS -> {
-                if (tab == ListeningStudioTab.WRAPS) item("archive") {
-                    StudioChips {
-                        (0L..5L).forEach { offset ->
-                            val month = YearMonth.from(today).minusMonths(offset)
-                            FilterChip(selected = period == ListeningPeriod.MONTH && YearMonth.from(anchor) == month,
-                                onClick = { period = ListeningPeriod.MONTH; date = month.atDay(1).toString() },
-                                label = { Text(month.format(DateTimeFormatter.ofPattern("MMM yy"))) })
-                        }
-                    }
-                }
-                review?.let { stats ->
-                    item("summary") {
-                        StudioOverview(
-                            stats, comparison, if (tab == ListeningStudioTab.WRAPS) "Listening recap" else "Listening activity",
-                            if (period == ListeningPeriod.YEAR) "the same dates last year" else "the preceding period"
-                        )
-                    }
-                    if (tab == ListeningStudioTab.ACTIVITY) {
-                        item("charts") { StudioCharts(stats, minOf(dates.second, today), onDate = { chosen ->
-                            date = chosen.toString()
-                            period = ListeningPeriod.DAY
-                            tab = ListeningStudioTab.HISTORY
-                        }) }
-                        item("patterns") { StudioPatterns(stats, today, recording.isNotBlank()) }
-                    } else {
-                        item("wrap-highlights") {
-                            StudioSection("Period highlights") {
-                                wrapRanks.forEach { (kind, rows) ->
-                                    if (rows.isNotEmpty()) {
-                                        Text("Top $kind", color = theme.primaryAccent, fontWeight = FontWeight.Medium)
-                                        rows.forEachIndexed { index, row ->
-                                            Text("${index + 1}. ${row.title} · ${row.plays} plays", color = theme.primaryText)
-                                        }
-                                    }
-                                }
-                                TextButton(
-                                    enabled = stats.plays > 0 && !launchBusy.value,
-                                    onClick = {
-                                        launchBusy.value = true
-                                        launchWork { shareListeningWrap(context, caption, stats) }
-                                    }
-                                ) { Text("Share recap image") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(caption, Modifier.weight(1f), color = theme.secondaryText, fontSize = 13.sp)
+                        Box {
+                            TextButton(onClick = { sourceMenu = true }) { Text(source.ifBlank { "All players" }, maxLines = 1) }
+                            DropdownMenu(expanded = sourceMenu, onDismissRequest = { sourceMenu = false }) {
+                                (listOf("") + sources).forEach { item -> DropdownMenuItem(
+                                    text = { Text(item.ifBlank { "All players" }) },
+                                    onClick = { source = item; sourceMenu = false }
+                                ) }
                             }
                         }
                     }
+                    if (period !in listOf(ListeningPeriod.CUSTOM, ListeningPeriod.HISTORY)) {
+                        StudioChips {
+                            TextButton(onClick = { date = moveListeningPeriod(anchor, period, -1).toString() }) {
+                                Text("Previous ${period.label.lowercase()}")
+                            }
+                            TextButton(enabled = dates.second < today, onClick = {
+                                date = minOf(today, moveListeningPeriod(anchor, period, 1)).toString()
+                            }) { Text("Next ${period.label.lowercase()}") }
+                            if (anchor != today) TextButton(onClick = { date = today.toString() }) { Text("Current") }
+                        }
+                    }
                 }
             }
-            ListeningStudioTab.MEMORIES -> {
-                review?.let { stats ->
-                    item("milestones") { StudioRecords(stats) }
-                    item("memory-actions") {
-                        StudioSection("Listen back") {
+            status?.let { message ->
+                item("status") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, Modifier.weight(1f), color = theme.primaryText)
+                        TextButton(onClick = { status = null }) { Text("Dismiss") }
+                    }
+                }
+            }
+            when (tab) {
+                ListeningStudioTab.RANKINGS -> {
+                    item("rank-filters") {
+                        Column {
                             StudioChips {
-                                listOf("One month ago" to today.minusMonths(1), "One year ago" to today.minusYears(1)).forEach { (label, day) ->
-                                    OutlinedButton(onClick = { date = day.toString(); period = ListeningPeriod.DAY; tab = ListeningStudioTab.HISTORY }) {
-                                        Text(label)
-                                    }
-                                }
-                                (2L..4L).forEach { years ->
-                                    OutlinedButton(onClick = { date = today.minusYears(years).toString(); period = ListeningPeriod.DAY; tab = ListeningStudioTab.HISTORY }) {
-                                        Text("On this day · ${today.year - years}")
-                                    }
+                                listOf("songs", "artists", "albums", "genres", "players").forEach { kind ->
+                                    FilterChip(selected = dimension == kind, onClick = { dimension = kind },
+                                        label = { Text(kind.replaceFirstChar { it.uppercase() }) })
                                 }
                             }
                             StudioChips {
-                                listOf("songs" to "Song", "artists" to "Artist", "albums" to "Album").forEach { (kind, label) ->
-                                    OutlinedButton(onClick = {
-                                        launchWork {
-                                            val chosen = withContext(Dispatchers.IO) { repo.random(activeRange, source, kind) }
-                                            if (chosen == null) status = "No ${label.lowercase()} to pick."
-                                            else {
-                                                randomPick = withContext(Dispatchers.IO) {
-                                                    if (kind == "songs") dao.page(activeRange.startMs, activeRange.endMs, source, "", chosen.itemKey, activeRange.endMs, "", 1).firstOrNull()
-                                                    else null
-                                                }
-                                                if (randomPick == null) status = chosen.title
+                                FilterChip(selected = !byTime, onClick = { byTime = false }, label = { Text("By plays") })
+                                FilterChip(selected = byTime, onClick = { byTime = true }, label = { Text("By playback time") })
+                            }
+                            Text("Rankings use available play records. Unknown album and genre entries are omitted.",
+                                color = theme.secondaryText, fontSize = 12.sp)
+                            if (previousRanks.isNotEmpty()) Text(
+                                "Arrows show movement for entries in the previous period’s top 50.",
+                                color = theme.secondaryText, fontSize = 12.sp
+                            )
+                        }
+                    }
+                    items(ranks.size, key = { ranks[it].itemKey }) { i ->
+                        val rank = ranks[i]
+                        StudioRankRow(i + 1, rank, byTime, previousRanks[rank.itemKey], onOpen = { focus = rank })
+                    }
+                    if (!rankLimitReached && ranks.isNotEmpty()) item("rank-more") {
+                        TextButton(enabled = !changingPage, onClick = ::loadNextPage) { Text("Load more · ${ranks.size} shown") }
+                    }
+                    if (ranks.isEmpty() && !loading) item("empty-rank") { StudioEmpty("No ranked entries in this period.") }
+                }
+                ListeningStudioTab.HISTORY -> {
+                    item("search") {
+                        OutlinedTextField(value = query, onValueChange = { query = it.take(160) },
+                            label = { Text("Search songs, artists, or albums") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        if (groupName.isNotBlank()) TextButton(onClick = {
+                            groupKind = ""; groupKey = ""; groupName = ""
+                        }) { Text("Clear $groupName filter") }
+                    }
+                    items(timeline, key = { it.playLogId }) { row ->
+                        StudioHistoryRow(row, zone, onEdit = { editing = row }, onPlay = onPlay)
+                    }
+                    if (timelineHasMore) item("history-more") {
+                        TextButton(enabled = !changingPage, onClick = ::loadNextPage) { Text("Load earlier plays") }
+                    }
+                    if (timeline.isEmpty() && !loading) item("empty-history") { StudioEmpty("No saved plays match these filters.") }
+                }
+                ListeningStudioTab.ACTIVITY, ListeningStudioTab.WRAPS -> {
+                    if (tab == ListeningStudioTab.WRAPS) item("archive") {
+                        StudioChips {
+                            (0L..5L).forEach { offset ->
+                                val month = YearMonth.from(today).minusMonths(offset)
+                                FilterChip(selected = period == ListeningPeriod.MONTH && YearMonth.from(anchor) == month,
+                                    onClick = { period = ListeningPeriod.MONTH; date = month.atDay(1).toString() },
+                                    label = { Text(month.format(DateTimeFormatter.ofPattern("MMM yy"))) })
+                            }
+                        }
+                    }
+                    review?.let { stats ->
+                        item("summary") {
+                            StudioOverview(
+                                stats, comparison, if (tab == ListeningStudioTab.WRAPS) "Listening recap" else "Listening activity",
+                                if (period == ListeningPeriod.YEAR) "the same dates last year" else "the preceding period"
+                            )
+                        }
+                        if (tab == ListeningStudioTab.ACTIVITY) {
+                            item("charts") { StudioCharts(stats, minOf(dates.second, today), onDate = { chosen ->
+                                date = chosen.toString()
+                                period = ListeningPeriod.DAY
+                                tab = ListeningStudioTab.HISTORY
+                            }) }
+                            item("patterns") { StudioPatterns(stats, today, recording.isNotBlank()) }
+                        } else {
+                            item("wrap-highlights") {
+                                StudioSection("Period highlights") {
+                                    wrapRanks.forEach { (kind, rows) ->
+                                        if (rows.isNotEmpty()) {
+                                            Text("Top $kind", color = theme.primaryAccent, fontWeight = FontWeight.Medium)
+                                            rows.forEachIndexed { index, row ->
+                                                Text("${index + 1}. ${row.title} · ${row.plays} plays", color = theme.primaryText)
                                             }
                                         }
-                                    }) { Text("Random $label") }
+                                    }
+                                    TextButton(
+                                        enabled = stats.plays > 0 && !launchBusy.value,
+                                        onClick = {
+                                            launchBusy.value = true
+                                            launchWork { shareListeningWrap(context, caption, stats) }
+                                        }
+                                    ) { Text("Share recap image") }
                                 }
                             }
-                            randomPick?.let { StudioHistoryRow(it, zone, onEdit = { editing = it }, onPlay = onPlay) }
-                            if (forgotten.isNotEmpty()) {
-                                Text("Forgotten favourites", color = theme.primaryAccent)
-                                forgotten.forEach { item ->
-                                    TextButton(onClick = {
-                                        groupKind = "songs"; groupKey = item.itemKey; groupName = item.title
-                                        period = ListeningPeriod.HISTORY
-                                        query = ""
-                                        tab = ListeningStudioTab.HISTORY
-                                    }) { Text("${item.title} · ${item.plays} recorded plays") }
-                                }
-                            }
-                            if (fresh.isNotEmpty()) Text("${fresh.size} recently recovered in Fresh", color = theme.secondaryText)
-                            TextButton(onClick = { widgetOpen = true }) { Text("Set up a home-screen widget") }
-                            TextButton(onClick = { tasteOpen = true }) { Text("Compare tastes privately") }
-                            TextButton(onClick = {
-                                launchWork {
-                                    val next = !milestonesEnabled
-                                    val plays = withContext(Dispatchers.IO) { dao.countedPlays() }
-                                    if (owner != TuneMindAccountStorage.resolveActivePartitionKey(context)) return@launchWork
-                                    WeeklyShareDropWorker.setMilestonesEnabled(context, next, plays)
-                                    milestonesEnabled = next
-                                    if (next && !WeeklyShareDropWorker.hasNotificationPermission(context)) {
-                                        status = "Milestone reminders will appear when TuneMind has notification permission."
+                        }
+                    }
+                }
+                ListeningStudioTab.MEMORIES -> {
+                    review?.let { stats ->
+                        item("milestones") { StudioRecords(stats) }
+                        item("memory-actions") {
+                            StudioSection("Listen back") {
+                                StudioChips {
+                                    listOf("One month ago" to today.minusMonths(1), "One year ago" to today.minusYears(1)).forEach { (label, day) ->
+                                        OutlinedButton(onClick = { date = day.toString(); period = ListeningPeriod.DAY; tab = ListeningStudioTab.HISTORY }) {
+                                            Text(label)
+                                        }
+                                    }
+                                    (2L..4L).forEach { years ->
+                                        OutlinedButton(onClick = { date = today.minusYears(years).toString(); period = ListeningPeriod.DAY; tab = ListeningStudioTab.HISTORY }) {
+                                            Text("On this day · ${today.year - years}")
+                                        }
                                     }
                                 }
-                            }) { Text(if (milestonesEnabled) "Turn off milestone reminders" else "Notify me at play milestones") }
-                            if (vm != null && ranks.isNotEmpty()) TextButton(onClick = {
-                                vm.createOrAddToTuneMindPlaylistAsync(
-                                    name = "Listening recap · $caption",
-                                    description = "Top plays from your TuneMind listening history",
-                                    tracks = ranks.map { PlaylistTrackInput(it.title, it.artist) },
-                                    appendIfExists = true
-                                )
-                                status = "Saving to TuneMind Playlists…"
-                            }) { Text("Save top songs as a playlist") }
+                                StudioChips {
+                                    listOf("songs" to "Song", "artists" to "Artist", "albums" to "Album").forEach { (kind, label) ->
+                                        OutlinedButton(onClick = {
+                                            launchWork {
+                                                val chosen = withContext(Dispatchers.IO) { repo.random(activeRange, source, kind) }
+                                                if (chosen == null) status = "No ${label.lowercase()} to pick."
+                                                else {
+                                                    randomPick = withContext(Dispatchers.IO) {
+                                                        if (kind == "songs") dao.page(activeRange.startMs, activeRange.endMs, source, "", chosen.itemKey, activeRange.endMs, "", 1).firstOrNull()
+                                                        else null
+                                                    }
+                                                    if (randomPick == null) status = chosen.title
+                                                }
+                                            }
+                                        }) { Text("Random $label") }
+                                    }
+                                }
+                                randomPick?.let { StudioHistoryRow(it, zone, onEdit = { editing = it }, onPlay = onPlay) }
+                                if (forgotten.isNotEmpty()) {
+                                    Text("Forgotten favourites", color = theme.primaryAccent)
+                                    forgotten.forEach { item ->
+                                        TextButton(onClick = {
+                                            groupKind = "songs"; groupKey = item.itemKey; groupName = item.title
+                                            period = ListeningPeriod.HISTORY
+                                            query = ""
+                                            tab = ListeningStudioTab.HISTORY
+                                        }) { Text("${item.title} · ${item.plays} recorded plays") }
+                                    }
+                                }
+                                if (fresh.isNotEmpty()) Text("${fresh.size} recently recovered in Fresh", color = theme.secondaryText)
+                                TextButton(onClick = { widgetOpen = true }) { Text("Set up a home-screen widget") }
+                                TextButton(onClick = { tasteOpen = true }) { Text("Compare tastes privately") }
+                                TextButton(onClick = {
+                                    launchWork {
+                                        val next = !milestonesEnabled
+                                        val plays = withContext(Dispatchers.IO) { dao.countedPlays() }
+                                        if (owner != TuneMindAccountStorage.resolveActivePartitionKey(context)) return@launchWork
+                                        WeeklyShareDropWorker.setMilestonesEnabled(context, next, plays)
+                                        milestonesEnabled = next
+                                        if (next && !WeeklyShareDropWorker.hasNotificationPermission(context)) {
+                                            status = "Milestone reminders will appear when TuneMind has notification permission."
+                                        }
+                                    }
+                                }) { Text(if (milestonesEnabled) "Turn off milestone reminders" else "Notify me at play milestones") }
+                                if (vm != null && ranks.isNotEmpty()) TextButton(onClick = {
+                                    vm.createOrAddToTuneMindPlaylistAsync(
+                                        name = "Listening recap · $caption",
+                                        description = "Top plays from your TuneMind listening history",
+                                        tracks = ranks.map { PlaylistTrackInput(it.title, it.artist) },
+                                        appendIfExists = true
+                                    )
+                                    status = "Saving to TuneMind Playlists…"
+                                }) { Text("Save top songs as a playlist") }
+                            }
                         }
                     }
                 }
             }
+            if (loading) item("loading") { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+            } }
         }
-        if (loading) item("loading") { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(24.dp))
-        } }
     }
 
     if (pickRange) StudioDateDialog(from, to, today, onClose = { pickRange = false }) { start, end ->
@@ -564,20 +572,21 @@ private fun ListeningStudioContent(
         pickRange = false
     }
     if (widgetOpen) {
-        AlertDialog(onDismissRequest = { widgetOpen = false }, title = { Text("Home-screen widget") },
-            text = {
-                Column {
-                    Text("The selected listening detail will be visible on your home screen.")
-                    ListeningWidgetType.entries.forEach { type ->
-                        TextButton(onClick = {
-                            val pinned = ListeningWidget.requestPin(context, type)
-                            widgetOpen = false
-                            if (!pinned) status = "Add the TuneMind Listening widget from your home screen’s widget picker."
-                        }) { Text(type.label) }
+        StudioFeaturePage("Home-screen widget", onBack = { widgetOpen = false }) {
+            Text("Choose the listening detail visible on your home screen.", color = theme.secondaryText)
+            ListeningWidgetType.entries.forEach { type ->
+                ListItem(
+                    headlineContent = { Text(type.label) },
+                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    modifier = Modifier.clickable {
+                        val pinned = ListeningWidget.requestPin(context, type)
+                        widgetOpen = false
+                        if (!pinned) status = "Add the TuneMind Listening widget from your home screen’s widget picker."
                     }
-                }
-            },
-            confirmButton = { TextButton(onClick = { widgetOpen = false }) { Text("Close") } })
+                )
+                HorizontalDivider(color = theme.border)
+            }
+        }
     }
     if (tasteOpen) StudioTasteDialog(context, onClose = { tasteOpen = false })
     editing?.let { row ->
@@ -592,27 +601,19 @@ private fun ListeningStudioContent(
         })
     }
     focus?.let { rank ->
-        AlertDialog(onDismissRequest = { focus = null }, title = { Text(rank.title) },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        StudioFeaturePage(rank.title, onBack = { focus = null }) {
                 Text(listOf(rank.artist, rank.album, "${rank.plays} plays", studioDuration(rank.estimatedMs))
-                    .filter { it.isNotBlank() }.joinToString(" · "))
+                    .filter { it.isNotBlank() }.joinToString(" · "), color = theme.secondaryText)
                 focusReview?.let { detail ->
-                    Text("${detail.songs} songs · ${detail.days.size} recorded days")
-                    if (detail.first != null && detail.last != null) {
-                        Text("${detail.first.format(studioDate)} to ${detail.last.format(studioDate)}")
-                    }
-                    detail.peakHour?.let { hour -> Text("Busiest hour · %02d:00".format(hour)) }
+                    StudioOverview(detail, null, "Listening activity", "")
+                    StudioPatterns(detail, today, dimension == "songs", includeDiscoveries = false)
                 }
-            } },
-            confirmButton = { TextButton(onClick = {
-                if (dimension == "genres") query = rank.title
-                else {
-                    groupKind = dimension; groupKey = rank.itemKey; groupName = rank.title; query = ""
-                }
+            Button(onClick = {
+                groupKind = dimension; groupKey = rank.itemKey; groupName = rank.title; query = ""
                 tab = ListeningStudioTab.HISTORY
                 focus = null
-            }) { Text("See plays") } },
-            dismissButton = { TextButton(onClick = { focus = null }) { Text("Close") } })
+            }) { Text("See plays") }
+        }
     }
     if (dataOpen) {
         StudioDataDialog(
@@ -637,16 +638,17 @@ private fun ListeningStudioContent(
         )
     }
     preview?.let { file ->
-        AlertDialog(onDismissRequest = { preview = null }, title = { Text("Import listening history") },
-            text = { Text("${file.rows.size} eligible rows and ${file.rejected} skipped. Existing play IDs are kept. The import stays on this device.") },
-            confirmButton = { TextButton(enabled = file.rows.isNotEmpty(), onClick = {
+        StudioFeaturePage("Import listening history", onBack = { preview = null }) {
+            Text("${file.rows.size} eligible plays · ${file.rejected} skipped", style = MaterialTheme.typography.titleMedium, color = theme.primaryText)
+            Text("Existing plays are kept. Imported plays stay on this device.", color = theme.secondaryText)
+            Button(enabled = file.rows.isNotEmpty(), onClick = {
                 preview = null
                 launchWork {
                     val count = withContext(Dispatchers.IO) { dao.insertImports(file.rows).count { it != -1L } }
                     status = "Imported $count plays. ${file.rows.size - count} already existed."
                 }
-            }) { Text("Import") } },
-            dismissButton = { TextButton(onClick = { preview = null }) { Text("Cancel") } })
+            }) { Text("Import") }
+        }
     }
     importUndo?.let { batch ->
         AlertDialog(onDismissRequest = { importUndo = null }, title = { Text("Undo this import?") },
@@ -682,11 +684,10 @@ internal fun StudioChips(content: @Composable RowScope.() -> Unit) {
 @Composable
 internal fun StudioSection(title: String, content: @Composable ColumnScope.() -> Unit) {
     val theme = LocalAdaptiveTheme.current
-    SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, color = theme.primaryText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            content()
-        }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HorizontalDivider(color = theme.border)
+        StudioSectionHeader(title)
+        content()
     }
 }
 
@@ -726,18 +727,19 @@ private fun StudioHistoryRow(
     val stamp = remember(row.playedAtMs, zone) {
         Instant.ofEpochMilli(row.playedAtMs).atZone(zone).format(DateTimeFormatter.ofPattern("d MMM · HH:mm"))
     }
-    SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(row.title, color = theme.primaryText, fontWeight = FontWeight.SemiBold)
                 Text(listOf(row.artist, row.album).filter { it.isNotBlank() }.joinToString(" · "),
                     color = theme.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("$stamp · ${row.sourceAppName}", color = theme.secondaryText, fontSize = 12.sp)
             }
-            if (onPlay != null && row.importBatchId == null) TextButton(onClick = { onPlay(row.title, row.artist, null, row.sourcePackage) }) {
-                Text("Play")
+            if (onPlay != null && row.importBatchId == null) IconButton(onClick = { onPlay(row.title, row.artist, null, row.sourcePackage) }) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play ${row.title}", tint = theme.primaryText)
             }
-            IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, contentDescription = "Edit play") }
+            IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, contentDescription = "Edit play", tint = theme.secondaryText) }
         }
+        HorizontalDivider(color = theme.border)
     }
 }

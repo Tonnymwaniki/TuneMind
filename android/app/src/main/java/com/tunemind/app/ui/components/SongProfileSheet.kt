@@ -314,7 +314,7 @@ fun UniversalSongMemoryProfileSheet(
                         Icon(
                             imageVector = Icons.Rounded.Share,
                             contentDescription = "Share Universal Song Link",
-                            tint = Color(0xFFF59E0B),
+                            tint = theme.primaryAccent,
                             modifier = Modifier.size(21.dp)
                         )
                     }

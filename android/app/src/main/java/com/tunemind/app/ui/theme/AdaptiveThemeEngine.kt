@@ -36,6 +36,15 @@ object AdaptiveThemeEngine {
         energy: Float? = null,
         valence: Float? = null
     ): MusicalMood {
+        if (energy != null && valence != null && energy in 0f..1f && valence in 0f..1f) {
+            return when {
+                energy > 0.7f -> if (valence > 0.6f) MusicalMood.ENERGETIC else MusicalMood.INTENSE
+                energy <= 0.4f && valence > 0.5f -> MusicalMood.CALM
+                energy <= 0.45f && valence <= 0.5f -> MusicalMood.REFLECTIVE
+                valence > 0.7f -> MusicalMood.UPLIFTING
+                else -> MusicalMood.UNKNOWN
+            }
+        }
         val combined = "${title ?: ""} ${artist ?: ""} ${genre ?: ""}".lowercase()
 
         return when {
@@ -152,7 +161,9 @@ object AdaptiveThemeEngine {
             .coerceIn(0.20f, 0.85f)
 
         val movement = moodProfile?.visualMovement ?: basePalette.name
-        val animDuration = if (preferences.reducedMotion) 200 else 750
+        val animDuration = if (preferences.reducedMotion) 0 else 750
+        val primaryText = if (preferences.highContrast) Color.White else basePalette.primaryText
+        val secondaryText = if (preferences.highContrast) Color(0xFFE2E8F0) else basePalette.secondaryText
 
         return AdaptiveThemeState(
             timePeriod = timePeriod,
@@ -163,8 +174,8 @@ object AdaptiveThemeEngine {
             secondaryBackground = secondaryBackground,
             cardSurface = cardSurface,
             elevatedSurface = basePalette.elevatedSurface,
-            primaryText = basePalette.primaryText,
-            secondaryText = basePalette.secondaryText,
+            primaryText = primaryText,
+            secondaryText = secondaryText,
             primaryAccent = primaryAccent,
             secondaryAccent = secondaryAccent,
             highlight = highlight,
@@ -180,8 +191,8 @@ object AdaptiveThemeEngine {
             copperAccent = basePalette.copperAccent,
             accentLight = primaryAccent,
             accentSoft = primaryAccent.copy(alpha = 0.15f),
-            textMuted = basePalette.secondaryText.copy(alpha = 0.7f),
-            textDisabled = basePalette.secondaryText.copy(alpha = 0.4f),
+            textMuted = secondaryText.copy(alpha = 0.7f),
+            textDisabled = secondaryText.copy(alpha = 0.4f),
             success = Color(0xFF10B981),
             warning = Color(0xFFFFB000),
             error = Color(0xFFFF2A55),

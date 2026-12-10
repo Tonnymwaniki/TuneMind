@@ -11,8 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,7 +19,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,15 +33,16 @@ import com.tunemind.app.data.local.ListeningImportBatch
 import com.tunemind.app.domain.memory.ListeningBucket
 import com.tunemind.app.domain.memory.ListeningReview
 import com.tunemind.app.domain.memory.TasteCard
+import com.tunemind.app.ui.components.StudioFeaturePage
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal fun studioDuration(ms: Long): String {
     if (ms <= 0) return "—"
@@ -57,13 +55,11 @@ internal fun studioDuration(ms: Long): String {
 internal fun StudioOverview(review: ListeningReview, comparison: ListeningReview?, heading: String, comparisonLabel: String) {
     val theme = LocalAdaptiveTheme.current
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(
-            Brush.linearGradient(listOf(theme.primaryAccent.copy(alpha = 0.26f), theme.cardSurface))
-        ).padding(18.dp),
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(heading, color = theme.secondaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Text(studioDuration(review.playbackMs), color = theme.primaryText, fontSize = 38.sp, fontWeight = FontWeight.Bold)
+        Text(studioDuration(review.playbackMs), color = theme.primaryAccent, style = MaterialTheme.typography.displaySmall)
         Text("Playback time from ${review.knownDuration} of ${review.plays} plays · ${review.measuredPlays} include corroborated intervals",
             color = theme.secondaryText, fontSize = 12.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -245,7 +241,7 @@ private fun StudioDistribution(title: String, buckets: Map<String, ListeningBuck
 }
 
 @Composable
-internal fun StudioPatterns(stats: ListeningReview, today: LocalDate, singleSong: Boolean) {
+internal fun StudioPatterns(stats: ListeningReview, today: LocalDate, singleSong: Boolean, includeDiscoveries: Boolean = !singleSong) {
     val theme = LocalAdaptiveTheme.current
     StudioSection(if (singleSong) "This song in your history" else "Listening patterns") {
         val best = stats.peakHour
@@ -256,7 +252,7 @@ internal fun StudioPatterns(stats: ListeningReview, today: LocalDate, singleSong
         StudioDetail("Recorded skips", stats.skipped.toString())
         StudioDetail("Days since latest recorded play", stats.last?.let { java.time.temporal.ChronoUnit.DAYS.between(it, today).toString() } ?: "—")
         StudioDetail("Longest gap between saved play dates", stats.longestGapDays?.let { "$it days" } ?: "—")
-        if (!singleSong) {
+        if (includeDiscoveries) {
             StudioDetail("Tracks first seen in this history", stats.currentFirstPlays.toString())
             StudioDetail("Artists first seen in this history", stats.currentFirstArtists.toString())
             StudioDetail("Artist diversity", studioPercent(stats.artistDiversity))
@@ -307,15 +303,11 @@ internal fun StudioDateDialog(from: String, to: String, today: LocalDate, onClos
     val first = runCatching { LocalDate.parse(start) }.getOrNull()
     val last = runCatching { LocalDate.parse(end) }.getOrNull()
     val valid = first != null && last != null && first <= last && last <= today && first.year >= 1900
-    AlertDialog(
-        onDismissRequest = onClose, title = { Text("Custom date range") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(start, { start = it.take(10) }, label = { Text("From · YYYY-MM-DD") }, singleLine = true)
-            OutlinedTextField(end, { end = it.take(10) }, label = { Text("To · YYYY-MM-DD") }, singleLine = true)
-        } },
-        confirmButton = { TextButton(enabled = valid, onClick = { if (first != null && last != null) onApply(first, last) }) { Text("Apply") } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } }
-    )
+    StudioFeaturePage("Custom date range", onClose) {
+        OutlinedTextField(start, { start = it.take(10) }, label = { Text("From · YYYY-MM-DD") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(end, { end = it.take(10) }, label = { Text("To · YYYY-MM-DD") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(enabled = valid, onClick = { if (first != null && last != null) onApply(first, last) }) { Text("Apply dates") }
+    }
 }
 
 @Composable
@@ -326,23 +318,22 @@ internal fun StudioCorrectionDialog(
     var artist by remember(row.playLogId) { mutableStateOf(row.artist) }
     var album by remember(row.playLogId) { mutableStateOf(row.album) }
     var removing by remember(row.playLogId) { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onClose, title = { Text(if (removing) "Remove this play?" else "Correct a play") },
-        text = {
-            if (removing) Text("This play will be excluded from this device’s listening history. You can restore it from Data.")
-            else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedTextField(title, { title = it.take(500) }, label = { Text("Song") }, singleLine = true)
-                OutlinedTextField(artist, { artist = it.take(500) }, label = { Text("Artist") }, singleLine = true)
-                OutlinedTextField(album, { album = it.take(500) }, label = { Text("Album") }, singleLine = true)
-                TextButton(onClick = { removing = true }) { Text("Remove play") }
-            }
-        },
-        confirmButton = { TextButton(enabled = removing || title.isNotBlank(), onClick = {
-            if (removing) onSave(row.title, row.artist, row.album, true)
-            else onSave(title.trim(), artist.trim(), album.trim(), false)
-        }) { Text(if (removing) "Remove" else "Save") } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } }
-    )
+    val theme = LocalAdaptiveTheme.current
+    StudioFeaturePage("Edit play", onClose) {
+        OutlinedTextField(title, { title = it.take(500) }, label = { Text("Song") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(artist, { artist = it.take(500) }, label = { Text("Artist") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(album, { album = it.take(500) }, label = { Text("Album") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(enabled = title.isNotBlank(), onClick = { onSave(title.trim(), artist.trim(), album.trim(), false) }) { Text("Save changes") }
+        HorizontalDivider(color = theme.border)
+        TextButton(onClick = { removing = true }) { Text("Remove play", color = theme.error) }
+        if (removing) AlertDialog(
+            onDismissRequest = { removing = false },
+            title = { Text("Remove this play?") },
+            text = { Text("This play will be hidden on this device. You can restore it from Data.") },
+            confirmButton = { TextButton(onClick = { onSave(row.title, row.artist, row.album, true) }) { Text("Remove", color = theme.error) } },
+            dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } }
+        )
+    }
 }
 
 @Composable
@@ -355,78 +346,73 @@ internal fun StudioDataDialog(
     onRestore: (String) -> Unit,
     onUndoImport: (ListeningImportBatch) -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onClose, title = { Text("Listening data") },
-        text = {
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("Use a TuneMind file you own. Import and corrections apply to this device.")
-                TextButton(onClick = onImport) { Text("Preview a history import") }
+    val theme = LocalAdaptiveTheme.current
+    StudioFeaturePage("Listening data", onClose) {
+                Text("Imports and corrections apply on this device.", color = theme.secondaryText)
+                Button(onClick = onImport) { Text("Import a TuneMind file") }
+                StudioSection("Export history") {
                 StudioChips {
                     ListeningFileFormat.entries.forEach { file ->
                         TextButton(onClick = { onExport(file) }) { Text("Export ${file.label}") }
                     }
                 }
-                if (corrections.isNotEmpty()) Text("Recent corrections")
+                }
+                if (corrections.isNotEmpty()) StudioSection("Recent corrections") {
                 corrections.forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(row.title.orEmpty().ifBlank { "Saved play" }, Modifier.weight(1f))
+                        Text(row.title.orEmpty().ifBlank { "Saved play" }, Modifier.weight(1f), color = theme.primaryText)
                         TextButton(onClick = { onRestore(row.playLogId) }) { Text("Restore") }
                     }
                 }
-                if (imports.isNotEmpty()) Text("Imports on this device")
+                }
+                if (imports.isNotEmpty()) StudioSection("Imports on this device") {
                 imports.forEach { batch ->
                     val day = InstantFormatter.localDate(batch.firstMs)
                     Row(Modifier.fillMaxWidth()) {
-                        Text("${batch.rows} plays from $day", Modifier.weight(1f))
+                        Text("${batch.rows} plays from $day", Modifier.weight(1f), color = theme.primaryText)
                         TextButton(onClick = { onUndoImport(batch) }) { Text("Undo") }
                     }
                 }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done") } }
-    )
+                }
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StudioTasteDialog(context: Context, onClose: () -> Unit) {
+    val theme = LocalAdaptiveTheme.current
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var received by remember { mutableStateOf("") }
     val peer = remember(received) { TasteCard.decode(received) }
     val match = peer?.let { TasteCard.compare(selected, it) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Private taste comparison") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Choose what to share. The card contains only the genres you select.")
-                TasteCard.choices.chunked(4).forEach { group ->
-                    StudioChips {
-                        group.forEach { genre ->
+    StudioFeaturePage("Compare tastes", onClose) {
+        StudioSection("Your genres") {
+                Text("Your card shares only the genres you select.", color = theme.secondaryText)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TasteCard.choices.forEach { genre ->
                             FilterChip(selected = genre in selected, onClick = {
                                 selected = if (genre in selected) selected - genre else selected + genre
                             }, label = { Text(genre) })
-                        }
                     }
                 }
-                if (selected.isNotEmpty()) TextButton(onClick = {
+                Button(enabled = selected.isNotEmpty(), onClick = {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, TasteCard.encode(selected))
                     }
                     context.startActivity(Intent.createChooser(share, "Share selected genres"))
                 }) { Text("Share my taste card") }
+        }
+        StudioSection("Compare with a friend") {
                 OutlinedTextField(received, { received = it.take(512) }, label = { Text("Paste a friend's taste card") },
                     modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4)
-                if (received.isNotBlank() && peer == null) Text("Use the complete TuneMind taste card text.")
+                if (received.isNotBlank() && peer == null) Text("Paste the complete TuneMind taste card.", color = theme.secondaryText)
                 if (match != null && peer != null) {
-                    Text("$match% overlap in selected genres", fontWeight = FontWeight.SemiBold)
-                    Text((peer intersect selected).sorted().joinToString().ifBlank { "No genres selected in common" })
+                    Text("$match% genre overlap", style = MaterialTheme.typography.headlineSmall, color = theme.primaryAccent)
+                    Text((peer intersect selected).sorted().joinToString().ifBlank { "No selected genres in common" }, color = theme.secondaryText)
                 }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done") } }
-    )
+        }
+    }
 }
 
 private object InstantFormatter {

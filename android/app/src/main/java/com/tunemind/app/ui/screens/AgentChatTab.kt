@@ -49,9 +49,9 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -61,17 +61,18 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -106,13 +107,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.tunemind.app.data.local.ChatThreadRecord
 import com.tunemind.app.domain.execution.PlaylistTrackInput
 import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.voice.AgentChatMessage
 import com.tunemind.app.domain.voice.AgentReasoningStep
 import com.tunemind.app.domain.voice.AgentState
 import com.tunemind.app.domain.voice.AgentVoiceManager
-import com.tunemind.app.data.local.ChatThreadRecord
 import com.tunemind.app.domain.voice.ChatChartEntry
 import com.tunemind.app.domain.voice.ChatConnections
 import com.tunemind.app.domain.voice.ChatEraSnapshot
@@ -127,6 +128,7 @@ import com.tunemind.app.ui.components.MusicPlayerChooserSheet
 import com.tunemind.app.ui.components.MusicPlayerUiHelper
 import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.SpotifyAttributionBadge
+import com.tunemind.app.ui.components.StudioFeaturePage
 import com.tunemind.app.ui.components.rememberResolvedTrackMedia
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.launch
@@ -256,16 +258,14 @@ fun AgentChatTabContent(
 
     editing?.let { message ->
         var edited by remember(message.id) { mutableStateOf(message.text) }
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text("Edit message") },
-            text = { OutlinedTextField(edited, { edited = it.take(1000) }) },
-            confirmButton = { TextButton(enabled = edited.isNotBlank() && edited != message.text, onClick = {
+        StudioFeaturePage("Edit message", onBack = { editing = null }) {
+            OutlinedTextField(edited, { edited = it.take(1000) }, label = { Text("Message") },
+                modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 10)
+            Button(enabled = edited.isNotBlank() && edited != message.text, onClick = {
                 chatManager?.editChatMessage(message.id, edited)
                 editing = null
-            }) { Text("Save and resend") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } }
-        )
+            }) { Text("Save and resend") }
+        }
     }
 
     momentTitle?.let { title ->
@@ -1196,6 +1196,7 @@ private fun SaveMusicMomentDialog(
     onClose: () -> Unit,
     onSave: (ChatMusicMoment, (Boolean) -> Unit) -> Unit
 ) {
+    val theme = LocalAdaptiveTheme.current
     val id = remember(title) { java.util.UUID.randomUUID().toString() }
     var note by remember(title) { mutableStateOf("") }
     var dateText by remember(title) { mutableStateOf("") }
@@ -1204,22 +1205,18 @@ private fun SaveMusicMomentDialog(
     val parsedDate = dateText.takeIf { it.length == 10 }?.let {
         runCatching { java.time.LocalDate.parse(it) }.getOrNull()
     }
-    AlertDialog(
-        onDismissRequest = { if (!saving) onClose() },
-        title = { Text(if (community) "Share a memory of $title" else "Save a moment with $title") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    StudioFeaturePage(if (community) "Share a memory" else "Save a music moment", onBack = { if (!saving) onClose() }) {
+                Text(title, color = theme.primaryText, fontWeight = FontWeight.SemiBold)
                 Text(if (community) "Approved submissions appear as unverified community memories. Leave out personal details and lyrics."
-                    else "This note is private to your account. If you ask Chat to recall it, the note may be sent to the AI provider.")
-                OutlinedTextField(note, { note = it.take(if (community) 500 else 1200) }, label = { Text("Your memory") })
+                    else "This note is private to your account. If you ask Chat to recall it, the note may be sent to the AI provider.",
+                    color = theme.secondaryText)
+                OutlinedTextField(note, { note = it.take(if (community) 500 else 1200) }, label = { Text("Your memory") },
+                    modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 10)
                 if (!community) OutlinedTextField(dateText, { dateText = it.take(10) },
-                    label = { Text("Date (YYYY-MM-DD, optional)") }, singleLine = true)
+                    label = { Text("Date (YYYY-MM-DD, optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (error) Text(if (community) "Could not submit the memory. Check your sign-in or daily limit."
-                    else "Could not save the moment. Check your TuneMind sign-in and retry.")
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = !saving && note.isNotBlank() && (dateText.isBlank() || parsedDate != null), onClick = {
+                    else "Could not save the moment. Check your TuneMind sign-in and retry.", color = theme.error)
+            Button(enabled = !saving && note.isNotBlank() && (dateText.isBlank() || parsedDate != null), onClick = {
                 saving = true
                 onSave(ChatMusicMoment(id, title.take(160), note.trim(), parsedDate?.toString())) { saved ->
                     saving = false
@@ -1227,9 +1224,7 @@ private fun SaveMusicMomentDialog(
                     if (saved) onClose()
                 }
             }) { Text(if (saving) "Saving…" else if (community) "Submit for review" else "Save moment") }
-        },
-        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
-    )
+    }
 }
 
 @Composable

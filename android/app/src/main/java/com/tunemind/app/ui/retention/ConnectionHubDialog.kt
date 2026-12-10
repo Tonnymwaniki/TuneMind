@@ -13,23 +13,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -42,14 +37,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.local.TuneMindDatabase
 import com.tunemind.app.domain.network.BackendEndpointManager
@@ -65,14 +57,17 @@ import com.tunemind.app.domain.wrap.WrapShareExporter
 import com.tunemind.app.domain.wrap.WrapSharePrivacyConfig
 import com.tunemind.app.domain.wrap.WrapStatisticsAggregator
 import com.tunemind.app.domain.wrap.WrapVisualType
+import com.tunemind.app.ui.components.StudioScreenPage
+import com.tunemind.app.ui.components.StudioSectionHeader
+import com.tunemind.app.ui.theme.LocalAdaptiveTheme
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 
 private suspend fun buildDerivedCompatibilitySummary(context: Context): JSONObject = withContext(Dispatchers.IO) {
     val db = TuneMindDatabase.getInstance(context)
@@ -182,7 +177,7 @@ private suspend fun callConnectionApi(
  * Consent-based Musical Compatibility & (feature-flagged) Private Music Circles dialog.
  */
 @Composable
-fun ConnectionHubDialog(onDismiss: () -> Unit) {
+fun CompatibilityScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val circlesEnabled = remember(context) {
@@ -196,262 +191,223 @@ fun ConnectionHubDialog(onDismiss: () -> Unit) {
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    val amber = Color(0xFFF59E0B)
-    val cyan = Color(0xFF38BDF8)
+    val theme = LocalAdaptiveTheme.current
+    val amber = theme.primaryAccent
+    val cyan = theme.secondaryAccent
+    StudioScreenPage("Compatibility", onBack) {
+        Text(
+            text = "Compare a summary of your last 30 days with a friend. You can withdraw consent and delete the comparison at any time.",
+            color = theme.secondaryText,
+            fontSize = 12.sp,
+        )
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(Color(0xFF1A120A), Color(0xFF070504))))
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("MUSICAL COMPATIBILITY", color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                    Text("Compare Musical DNA", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
-                }
-            }
-
-            Text(
-                text = "Consent-based comparison using only derived top-artist, song, genre, and Musical DNA summaries from the last 30 days. Raw listening logs are never shared, and you can withdraw consent anytime.",
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 12.sp,
-            )
-
-            // 1. Create Compatibility Invite
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color.White.copy(alpha = 0.05f),
-                border = BorderStroke(1.dp, amber.copy(alpha = 0.3f)),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Invite a Friend to Compare", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Button(
-                        enabled = !busy,
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                statusMsg = null
-                                val summary = buildDerivedCompatibilitySummary(context)
-                                val displayName = TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.displayName
-                                val payload = JSONObject().apply {
-                                    if (displayName.isNotBlank()) put("displayName", displayName.take(36))
-                                    put("periodLabel", "Last 30 Days")
-                                    put("expiresInDays", 7)
-                                    put("explicitConsent", true)
-                                    put("summary", summary)
-                                }
-                                val (code, resp) = callConnectionApi(context, "POST", "/api/v1/compatibility/invites", payload)
-                                busy = false
-                                if (code in 200..299 && resp != null) {
-                                    inviteCodeCreated = resp.optString("code")
-                                    RetentionAnalyticsClient.track(context, "compatibility_invite_created", "connection_hub")
-                                    statusMsg = "Invite code created (expires in 7 days)."
-                                } else {
-                                    statusMsg = resp?.optString("message")?.ifBlank { null } ?: "Sign in to create a compatibility invite."
-                                }
+        // 1. Create Compatibility Invite
+        HorizontalDivider(color = theme.border)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StudioSectionHeader("Send an invite")
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            statusMsg = null
+                            val summary = buildDerivedCompatibilitySummary(context)
+                            val displayName = TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.displayName
+                            val payload = JSONObject().apply {
+                                if (displayName.isNotBlank()) put("displayName", displayName.take(36))
+                                put("periodLabel", "Last 30 Days")
+                                put("expiresInDays", 7)
+                                put("explicitConsent", true)
+                                put("summary", summary)
                             }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = amber, contentColor = Color.Black),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (busy) "Creating Invite…" else "Generate 7-Day Invite Code", fontWeight = FontWeight.Bold)
-                    }
-
-                    inviteCodeCreated?.let { code ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Code: $code", color = amber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            OutlinedButton(onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("TuneMind Compatibility Code", code))
-                                Toast.makeText(context, "Invite code copied", Toast.LENGTH_SHORT).show()
-                            }) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Copy", color = Color.White, fontSize = 12.sp)
+                            val (code, resp) = callConnectionApi(context, "POST", "/api/v1/compatibility/invites", payload)
+                            busy = false
+                            if (code in 200..299 && resp != null) {
+                                inviteCodeCreated = resp.optString("code")
+                                RetentionAnalyticsClient.track(context, "compatibility_invite_created", "connection_hub")
+                                statusMsg = "Invite code created (expires in 7 days)."
+                            } else {
+                                statusMsg = resp?.optString("message")?.ifBlank { null } ?: "Sign in to create a compatibility invite."
                             }
                         }
-                    }
-                }
-            }
-
-            // 2. Accept an Invite Code
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color.White.copy(alpha = 0.05f),
-                border = BorderStroke(1.dp, cyan.copy(alpha = 0.3f)),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Accept a Friend's Invite Code", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                        value = inputCode,
-                        onValueChange = { inputCode = it.trim() },
-                        label = { Text("Enter invite code") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        enabled = !busy && inputCode.length >= 6,
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                statusMsg = null
-                                val summary = buildDerivedCompatibilitySummary(context)
-                                val displayName = TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.displayName
-                                val payload = JSONObject().apply {
-                                    if (displayName.isNotBlank()) put("displayName", displayName.take(36))
-                                    put("explicitConsent", true)
-                                    put("summary", summary)
-                                }
-                                val (code, resp) = callConnectionApi(context, "POST", "/api/v1/compatibility/invites/$inputCode/accept", payload)
-                                busy = false
-                                if (code in 200..299 && resp != null) {
-                                    comparisonId = resp.optString("comparisonId")
-                                    comparisonJson = resp.optJSONObject("result")
-                                    RetentionAnalyticsClient.track(context, "compatibility_completed", "connection_hub")
-                                    statusMsg = "Compatibility calculated!"
-                                } else {
-                                    statusMsg = resp?.optString("error") ?: "Could not accept invite."
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color.Black),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Consent & Compare Music", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            // 3. Comparison Result + Shareable Card + Consent Withdrawal
-            comparisonJson?.let { res ->
-                val sufficient = res.optBoolean("sufficientData", false)
-                val score = if (res.isNull("score")) null else res.optInt("score")
-                val sharedArtistsArr = res.optJSONArray("sharedArtists") ?: JSONArray()
-                val sharedSongsArr = res.optJSONArray("sharedSongs") ?: JSONArray()
-                val sharedArtists = (0 until sharedArtistsArr.length()).map { sharedArtistsArr.optString(it) }
-                val sharedSongs = (0 until sharedSongsArr.length()).map { sharedSongsArr.optString(it) }
-
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF1F160C),
-                    border = BorderStroke(1.dp, amber.copy(alpha = 0.5f)),
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = amber, contentColor = theme.primaryBackground),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("OBSERVED MUSICAL SIMILARITY", color = amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = if (sufficient && score != null) "$score% Musical Match" else "Insufficient Listening Data",
-                            color = Color.White,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Black,
-                        )
-                        Text(res.optString("note"), color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp)
-                        if (sharedArtists.isNotEmpty()) {
-                            Text("Shared Artists (${sharedArtists.size}): ${sharedArtists.take(5).joinToString(", ")}", color = Color.White, fontSize = 13.sp)
-                        }
-                        if (sharedSongs.isNotEmpty()) {
-                            Text("Shared Songs (${sharedSongs.size}): ${sharedSongs.take(4).joinToString(", ")}", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
-                        }
+                    Text(if (busy) "Creating Invite…" else "Create invite code", fontWeight = FontWeight.Bold)
+                }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            if (sufficient && score != null) {
-                                Button(
-                                    onClick = {
-                                        scope.launch {
-                                            val card = WrapCard(
-                                                templateId = "compat_share_card",
-                                                category = WrapCardCategory.MUSICAL_DNA,
-                                                metricFamily = WrapMetricFamily.DNA,
-                                                visualType = WrapVisualType.HERO_STAT,
-                                                eyebrow = "MUSICAL COMPATIBILITY",
-                                                headline = "Observed Musical Similarity",
-                                                heroValue = "$score%",
-                                                heroUnit = "musical overlap",
-                                                narrative = "${sharedArtists.size} shared artists & ${sharedSongs.size} shared songs over the last 30 days.",
-                                                items = sharedArtists.take(3).map { WrapCardItem(it, "Shared artist", "") },
-                                            )
-                                            val uri = WrapShareExporter.exportCardToCacheUri(
-                                                context,
-                                                card,
-                                                WrapPeriodResolver.resolveCurrentWeekPreview(),
-                                                null,
-                                                WrapSharePrivacyConfig(),
-                                            )
-                                            if (uri != null) {
-                                                RetentionAnalyticsClient.track(context, "compatibility_card_exported", "connection_hub")
-                                                WrapShareExporter.shareViaSystemSheet(context, uri, "We scored $score% musical similarity on TuneMind! https://tunemind.co")
-                                            }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = amber, contentColor = Color.Black),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Share Card", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                            comparisonId?.let { cid ->
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val (code, _) = callConnectionApi(context, "DELETE", "/api/v1/compatibility/$cid")
-                                            if (code in 200..299) {
-                                                comparisonId = null
-                                                comparisonJson = null
-                                                statusMsg = "Consent withdrawn & comparison deleted."
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Withdraw", color = Color(0xFFF87171), fontSize = 12.sp)
-                                }
-                            }
+                inviteCodeCreated?.let { code ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Code: $code", color = amber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        OutlinedButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("TuneMind Compatibility Code", code))
+                            Toast.makeText(context, "Invite code copied", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = theme.primaryText, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Copy", color = theme.primaryText, fontSize = 12.sp)
                         }
                     }
                 }
-            }
-
-            if (circlesEnabled) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.05f),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("Private Music Circles (Beta Enabled)", color = amber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "Private circles (up to 20 members, minimum 3 contributors for privacy-safe aggregates) are active via /api/v1/circles.",
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-            }
-
-            statusMsg?.let { Text(it, color = amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-            Spacer(Modifier.height(16.dp))
         }
+
+        // 2. Accept an Invite Code
+        HorizontalDivider(color = theme.border)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StudioSectionHeader("Accept an invite")
+                OutlinedTextField(
+                    value = inputCode,
+                    onValueChange = { inputCode = it.trim() },
+                    label = { Text("Enter invite code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    enabled = !busy && inputCode.length >= 6,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            statusMsg = null
+                            val summary = buildDerivedCompatibilitySummary(context)
+                            val displayName = TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.displayName
+                            val payload = JSONObject().apply {
+                                if (displayName.isNotBlank()) put("displayName", displayName.take(36))
+                                put("explicitConsent", true)
+                                put("summary", summary)
+                            }
+                            val (code, resp) = callConnectionApi(context, "POST", "/api/v1/compatibility/invites/$inputCode/accept", payload)
+                            busy = false
+                            if (code in 200..299 && resp != null) {
+                                comparisonId = resp.optString("comparisonId")
+                                comparisonJson = resp.optJSONObject("result")
+                                RetentionAnalyticsClient.track(context, "compatibility_completed", "connection_hub")
+                                statusMsg = "Compatibility calculated!"
+                            } else {
+                                statusMsg = resp?.optString("error") ?: "Could not accept invite."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = theme.primaryBackground),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Accept and compare", fontWeight = FontWeight.Bold)
+                }
+        }
+
+        // 3. Comparison Result + Shareable Card + Consent Withdrawal
+        comparisonJson?.let { res ->
+            val sufficient = res.optBoolean("sufficientData", false)
+            val score = if (res.isNull("score")) null else res.optInt("score")
+            val sharedArtistsArr = res.optJSONArray("sharedArtists") ?: JSONArray()
+            val sharedSongsArr = res.optJSONArray("sharedSongs") ?: JSONArray()
+            val sharedArtists = (0 until sharedArtistsArr.length()).map { sharedArtistsArr.optString(it) }
+            val sharedSongs = (0 until sharedSongsArr.length()).map { sharedSongsArr.optString(it) }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = theme.elevatedSurface,
+                border = BorderStroke(1.dp, amber.copy(alpha = 0.5f)),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("OBSERVED MUSICAL SIMILARITY", color = amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (sufficient && score != null) "$score% Musical Match" else "Insufficient Listening Data",
+                        color = theme.primaryText,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                    Text(res.optString("note"), color = theme.secondaryText, fontSize = 12.sp)
+                    if (sharedArtists.isNotEmpty()) {
+                        Text("Shared Artists (${sharedArtists.size}): ${sharedArtists.take(5).joinToString(", ")}", color = theme.primaryText, fontSize = 13.sp)
+                    }
+                    if (sharedSongs.isNotEmpty()) {
+                        Text("Shared Songs (${sharedSongs.size}): ${sharedSongs.take(4).joinToString(", ")}", color = theme.primaryText, fontSize = 13.sp)
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (sufficient && score != null) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val card = WrapCard(
+                                            templateId = "compat_share_card",
+                                            category = WrapCardCategory.MUSICAL_DNA,
+                                            metricFamily = WrapMetricFamily.DNA,
+                                            visualType = WrapVisualType.HERO_STAT,
+                                            eyebrow = "MUSICAL COMPATIBILITY",
+                                            headline = "Observed Musical Similarity",
+                                            heroValue = "$score%",
+                                            heroUnit = "musical overlap",
+                                            narrative = "${sharedArtists.size} shared artists & ${sharedSongs.size} shared songs over the last 30 days.",
+                                            items = sharedArtists.take(3).map { WrapCardItem(it, "Shared artist", "") },
+                                        )
+                                        val uri = WrapShareExporter.exportCardToCacheUri(
+                                            context,
+                                            card,
+                                            WrapPeriodResolver.resolveCurrentWeekPreview(),
+                                            null,
+                                            WrapSharePrivacyConfig(),
+                                        )
+                                        if (uri != null) {
+                                            RetentionAnalyticsClient.track(context, "compatibility_card_exported", "connection_hub")
+                                            WrapShareExporter.shareViaSystemSheet(context, uri, "We scored $score% musical similarity on TuneMind! https://tunemind.co")
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = amber, contentColor = theme.primaryBackground),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share Card", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                        comparisonId?.let { cid ->
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val (code, _) = callConnectionApi(context, "DELETE", "/api/v1/compatibility/$cid")
+                                        if (code in 200..299) {
+                                            comparisonId = null
+                                            comparisonJson = null
+                                            statusMsg = "Consent withdrawn & comparison deleted."
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = null, tint = theme.error, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Withdraw", color = theme.error, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (circlesEnabled) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = theme.elevatedSurface,
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Private Music Circles (Beta Enabled)", color = amber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Private circles (up to 20 members, minimum 3 contributors for privacy-safe aggregates) are active via /api/v1/circles.",
+                        color = theme.secondaryText,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+
+        statusMsg?.let { Text(it, color = amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
     }
 }

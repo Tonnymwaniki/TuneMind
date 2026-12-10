@@ -1,0 +1,129 @@
+package com.tunemind.app.ui.components
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.tunemind.app.ui.theme.LocalAdaptiveTheme
+
+/** Full-window feature surface for destinations reached from both screens and sheets. */
+@Composable
+fun StudioFeatureWindow(onBack: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    Dialog(
+        onDismissRequest = onBack,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        StudioAmbientBackground(content = content)
+    }
+}
+
+@Composable
+fun StudioFeaturePage(
+    title: String,
+    onBack: () -> Unit,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    StudioFeatureWindow(onBack) {
+        StudioPageContent(title, onBack, actions, content)
+    }
+}
+
+@Composable
+fun StudioScreenPage(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    StudioAmbientBackground {
+        StudioPageContent(title, onBack, null, content)
+    }
+}
+
+@Composable
+private fun StudioPageContent(
+    title: String,
+    onBack: () -> Unit,
+    actions: (@Composable RowScope.() -> Unit)?,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        StudioFeatureHeader(title, onBack, actions, Modifier.widthIn(max = 680.dp).fillMaxWidth())
+        Column(
+            modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().weight(1f)
+                .verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun StudioFeatureHeader(
+    title: String,
+    onBack: () -> Unit,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalAdaptiveTheme.current
+    Column(modifier) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = theme.primaryText)
+            }
+            Text(
+                title, Modifier.weight(1f), color = theme.primaryText, style = MaterialTheme.typography.titleLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            actions?.invoke(this)
+        }
+        HorizontalDivider(color = theme.border)
+    }
+}
+
+@Composable
+fun StudioDestinationRow(
+    title: String,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null
+) {
+    val theme = LocalAdaptiveTheme.current
+    ListItem(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        headlineContent = { Text(title) },
+        supportingContent = subtitle?.let { { Text(it) } },
+        leadingContent = icon?.let { { Icon(it, contentDescription = null, tint = theme.primaryAccent) } },
+        trailingContent = {
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = theme.secondaryText)
+        },
+        colors = ListItemDefaults.colors(
+            containerColor = Color.Transparent,
+            headlineColor = theme.primaryText,
+            supportingColor = theme.secondaryText
+        )
+    )
+    HorizontalDivider(color = theme.border)
+}

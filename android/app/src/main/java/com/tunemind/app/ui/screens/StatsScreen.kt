@@ -47,6 +47,7 @@ import com.tunemind.app.ui.components.SpotifyAvatarCircle
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioHairlineDivider
 import com.tunemind.app.ui.components.StudioSectionHeader
+import com.tunemind.app.ui.components.StudioDestinationRow
 import com.tunemind.app.ui.components.TuneMindTrackCard
 import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.components.bouncyClickable
@@ -150,25 +151,12 @@ fun StatsScreen(
             }
 
             item(key = "listening_studio_entry") {
-                SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Listening Studio", color = LocalAdaptiveTheme.current.primaryText, fontWeight = FontWeight.SemiBold)
-                            TextButton(onClick = { openWrapStory = true }) {
-                                Text("Sunday Wrap Story →", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        StudioChips {
-                            listOf(ListeningStudioTab.ACTIVITY, ListeningStudioTab.RANKINGS, ListeningStudioTab.WRAPS,
-                                ListeningStudioTab.MEMORIES).forEach { entry ->
-                                TextButton(onClick = { listeningStudio = entry }) { Text(entry.label) }
-                            }
-                        }
-                    }
+                Column {
+                    StudioDestinationRow(
+                        "Listening Studio", onClick = { listeningStudio = ListeningStudioTab.ACTIVITY },
+                        subtitle = "Activity, rankings, history and recaps"
+                    )
+                    StudioDestinationRow("Sunday Wrap", onClick = { openWrapStory = true })
                 }
             }
 

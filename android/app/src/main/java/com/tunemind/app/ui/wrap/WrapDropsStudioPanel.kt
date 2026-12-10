@@ -116,8 +116,8 @@ fun WrapDropsStudioPanel() {
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { cards.size.coerceAtLeast(1) })
     val activeCard = cards.getOrNull(pagerState.currentPage.coerceIn(0, (cards.size - 1).coerceAtLeast(0)))
 
-    val amber = Color(0xFFF59E0B)
-    val whatsAppGreen = Color(0xFF25D366)
+    val amber = theme.primaryAccent
+    val whatsAppGreen = theme.success
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Sunday · Monthly · Yearly switcher right at the top
@@ -141,13 +141,13 @@ fun WrapDropsStudioPanel() {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = snap.payload.period.label,
-                        color = Color.White,
+                        color = theme.primaryText,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "${snap.payload.period.dateRangeLabel} · ${snap.payload.cards.size} cards · Free",
-                        color = Color.White.copy(alpha = 0.62f),
+                        text = "${snap.payload.period.dateRangeLabel}",
+                        color = theme.secondaryText,
                         fontSize = 12.sp,
                     )
                 }
@@ -169,13 +169,13 @@ fun WrapDropsStudioPanel() {
                     }
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.08f),
+                        color = theme.border,
                         modifier = Modifier.clickable { scope.launch { loadSelected(forceRegenerate = true) } },
                     ) {
                         Icon(
                             Icons.Rounded.Refresh,
                             contentDescription = "Refresh Wrap",
-                            tint = Color.White.copy(alpha = 0.85f),
+                            tint = theme.primaryText,
                             modifier = Modifier.padding(7.dp).size(16.dp),
                         )
                     }
@@ -191,14 +191,14 @@ fun WrapDropsStudioPanel() {
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(color = amber)
-                        Text("Generating your ${selectedType.displayName}…", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                        Text("Generating your ${selectedType.displayName}…", color = theme.secondaryText, fontSize = 13.sp)
                     }
                 }
             }
             snapshot == null || cards.isEmpty() -> {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
-                    color = Color.White.copy(alpha = 0.05f),
+                    color = theme.border,
                     border = BorderStroke(1.dp, amber.copy(alpha = 0.25f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -210,13 +210,13 @@ fun WrapDropsStudioPanel() {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = amber, modifier = Modifier.size(30.dp))
                         Text(
                             text = "Your ${selectedType.displayName} is building",
-                            color = Color.White,
+                            color = theme.primaryText,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
                             text = "Keep playing songs in Spotify, YouTube Music, Boomplay, or phone audio. Your Sunday, Monthly, and Yearly shareable cards unlock automatically as listening evidence grows.",
-                            color = Color.White.copy(alpha = 0.68f),
+                            color = theme.secondaryText,
                             fontSize = 13.sp,
                         )
                     }
@@ -251,7 +251,7 @@ fun WrapDropsStudioPanel() {
                                 .height(6.dp)
                                 .width(if (active) 20.dp else 6.dp)
                                 .clip(CircleShape)
-                                .background(if (active) amber else Color.White.copy(alpha = 0.24f)),
+                                .background(if (active) amber else theme.border),
                         )
                     }
                 }
@@ -291,11 +291,11 @@ fun WrapDropsStudioPanel() {
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, tint = Color(0xFF041008), modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Share, contentDescription = null, tint = theme.primaryBackground, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (isExporting) "Rendering 9:16 Card…" else "Share to WhatsApp / Status",
-                        color = Color(0xFF041008),
+                        color = theme.primaryBackground,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
@@ -320,7 +320,7 @@ fun WrapDropsStudioPanel() {
                     ) {
                         Icon(Icons.Rounded.Tune, contentDescription = null, tint = amber, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Privacy & Link", color = Color(0xFFF8FAFC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("Privacy & Link", color = theme.primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
                     OutlinedButton(
@@ -347,19 +347,19 @@ fun WrapDropsStudioPanel() {
                         },
                         enabled = !isExporting,
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        border = BorderStroke(1.dp, theme.border),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Rounded.Public, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Public, contentDescription = null, tint = theme.secondaryAccent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("IG / X / All", color = Color(0xFFF8FAFC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("IG / X / All", color = theme.primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color.White.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                        color = theme.border,
+                        border = BorderStroke(1.dp, theme.border),
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(14.dp))
@@ -381,7 +381,7 @@ fun WrapDropsStudioPanel() {
                             },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Download, contentDescription = "Save PNG", tint = Color(0xFFF8FAFC), modifier = Modifier.size(19.dp))
+                            Icon(Icons.Rounded.Download, contentDescription = "Save PNG", tint = theme.primaryText, modifier = Modifier.size(19.dp))
                         }
                     }
                 }
@@ -421,12 +421,13 @@ private fun WrapDropCarouselCard(
     dateRangeLabel: String,
     dna: MusicalDnaProfile,
 ) {
-    val accent = remember(card.accentHex) {
-        runCatching { Color(android.graphics.Color.parseColor(card.accentHex)) }.getOrDefault(Color(0xFFF59E0B))
+    val theme = LocalAdaptiveTheme.current
+    val accent = remember(card.accentHex, theme.primaryAccent) {
+        runCatching { Color(android.graphics.Color.parseColor(card.accentHex)) }.getOrDefault(theme.primaryAccent)
     }
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = Color(0xFF140F0A),
+        color = theme.cardSurface,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -436,8 +437,8 @@ private fun WrapDropCarouselCard(
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            Color(0xFF1E140B),
-                            Color(0xFF0D0906),
+                            theme.elevatedSurface,
+                            theme.secondaryBackground,
                         )
                     )
                 )
@@ -458,14 +459,14 @@ private fun WrapDropCarouselCard(
                 )
                 Text(
                     text = dateRangeLabel,
-                    color = Color.White.copy(alpha = 0.56f),
+                    color = theme.secondaryText,
                     fontSize = 11.sp,
                 )
             }
 
             Text(
                 text = card.headline,
-                color = Color.White,
+                color = theme.primaryText,
                 fontSize = 23.sp,
                 lineHeight = 27.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -491,7 +492,7 @@ private fun WrapDropCarouselCard(
                     if (card.heroUnit.isNotBlank()) {
                         Text(
                             text = card.heroUnit,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = theme.secondaryText,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(bottom = 6.dp),
                         )
@@ -505,14 +506,14 @@ private fun WrapDropCarouselCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.White.copy(alpha = 0.055f))
+                                    .background(theme.border)
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = item.label,
-                                    color = Color.White,
+                                    color = theme.primaryText,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -535,7 +536,7 @@ private fun WrapDropCarouselCard(
 
             Text(
                 text = card.narrative,
-                color = Color.White.copy(alpha = 0.84f),
+                color = theme.primaryText,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 maxLines = 3,

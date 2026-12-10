@@ -114,13 +114,9 @@ fun WeeklyReportScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 androidx.compose.material3.Button(
-                    onClick = { showWrapStory = true },
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFF59E0B),
-                        contentColor = Color.Black
-                    )
+                    onClick = { showWrapStory = true }
                 ) {
-                    Text("Play Sunday Wrap Story", fontWeight = FontWeight.Bold)
+                    Text("Play Sunday Wrap")
                 }
                 androidx.compose.material3.TextButton(onClick = { showArchive = true }) {
                     Text("Browse archive")

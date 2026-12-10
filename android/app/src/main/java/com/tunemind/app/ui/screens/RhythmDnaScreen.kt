@@ -61,9 +61,7 @@ import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.retention.RetentionFeatureFlags
 import com.tunemind.app.domain.wrap.WrapPeriodType
 import com.tunemind.app.ui.retention.ArtistJourneyDialog
-import com.tunemind.app.ui.retention.ConnectionHubDialog
 import com.tunemind.app.ui.retention.DailyIntelligenceOverviewCard
-import com.tunemind.app.ui.retention.MusicTimeMachineDialog
 import com.tunemind.app.ui.wrap.WrapStoryDialog
 import com.tunemind.app.domain.model.TrackMemoryEntry
 import com.tunemind.app.ui.HearingInsightsState
@@ -76,6 +74,7 @@ import com.tunemind.app.ui.components.SpotifyAvatarCircle
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioHairlineDivider
 import com.tunemind.app.ui.components.StudioSectionHeader
+import com.tunemind.app.ui.components.StudioDestinationRow
 import com.tunemind.app.ui.components.TuneMindTrackCard
 import com.tunemind.app.ui.components.UniversalSongMemoryProfileSheet
 import com.tunemind.app.ui.components.rememberResolvedArtistPhoto
@@ -103,7 +102,7 @@ fun RhythmDnaScreen(
     selectedTargetPlayer: String,
     themePreferences: ThemePreferences,
     onUpdateThemePreferences: (ThemePreferences) -> Unit,
-    onSelectTargetPlayer: (String) -> Unit,
+    onOpenOverviewDestination: (FlowOverviewDestination) -> Unit,
     onPlayTrack: (title: String, artist: String, spotifyUri: String?, sourcePackage: String) -> Unit,
     onAskAgentAboutTrack: (title: String, artist: String, freshnessPercent: Int, spotifyUri: String?) -> Unit,
     onSyncAtmosphereToTrack: (title: String, artist: String) -> Unit,
@@ -258,8 +257,9 @@ fun RhythmDnaScreen(
     // 0 = Recently Played, 1 = Most Played, 2 = Top Artists, 3 = Daily Replay
     var historyFilterMode by rememberSaveable { mutableStateOf(0) }
     var selectedHistoryArtist by remember { mutableStateOf<ArtistListeningStats?>(null) }
-    var showTimeMachine by remember { mutableStateOf(false) }
-    var showConnectionHub by remember { mutableStateOf(false) }
+    val dailyInsightsEnabled = RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_DAILY_INTELLIGENCE)
+    val timeMachineEnabled = RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_TIME_MACHINE)
+    val compatibilityEnabled = RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_MUSICAL_COMPATIBILITY)
     var showOverviewWrapStory by remember { mutableStateOf(false) }
     var artistJourneyTarget by remember { mutableStateOf<String?>(null) }
 
@@ -917,33 +917,20 @@ fun RhythmDnaScreen(
 
                     // TAB 0: OVERVIEW — Thoughtful Dimensional Cards + Clean Spacing
                     else -> {
-                        val dayGroups = remember(cleanPlayHistory, clockEpochMs) {
-                            val calNow = Calendar.getInstance().apply { timeInMillis = clockEpochMs }
-                            val nowDay = calNow.get(Calendar.DAY_OF_YEAR)
-                            val nowYear = calNow.get(Calendar.YEAR)
-                            cleanPlayHistory.groupBy { ev ->
-                                val c = Calendar.getInstance().apply { timeInMillis = ev.playedAtMs }
-                                val dy = c.get(Calendar.DAY_OF_YEAR)
-                                val yr = c.get(Calendar.YEAR)
-                                when {
-                                    yr == nowYear && dy == nowDay -> "Today"
-                                    yr == nowYear && dy == nowDay - 1 -> "Yesterday"
-                                    else -> android.text.format.DateFormat.format("EEE, MMM d", ev.playedAtMs).toString()
-                                }
-                            }.entries.toList()
-                        }
-
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 124.dp)
                         ) {
-                            // 0. Daily Music Intelligence + Time Machine & Compatibility launchers
-                            item(key = "overview_daily_intelligence") {
+                            if (dailyInsightsEnabled) item(key = "overview_daily_intelligence") {
+                                val today = java.time.Instant.ofEpochMilli(clockEpochMs)
+                                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
                                 DailyIntelligenceOverviewCard(
-                                    onOpenTimeMachine = { showTimeMachine = true },
-                                    onOpenConnectionHub = { showConnectionHub = true },
-                                    onOpenWrapStory = { showOverviewWrapStory = true },
+                                    today = today,
+                                    onOpenTimeMachine = if (timeMachineEnabled) {
+                                        { onOpenOverviewDestination(FlowOverviewDestination.TIME_MACHINE) }
+                                    } else null,
+                                    onOpenWrapStory = { showOverviewWrapStory = true }
                                 )
                             }
 
@@ -957,49 +944,44 @@ fun RhythmDnaScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier.size(154.dp)
+                                        StudioSectionHeader("Listening rhythm")
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(18.dp)
                                         ) {
-                                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                                phases.forEachIndexed { index, phase ->
-                                                    val isSelected = index == selectedPhaseIndex
-                                                    drawArc(
-                                                        color = phase.color.copy(alpha = if (isSelected) 0.95f else 0.18f),
-                                                        startAngle = phase.startAngle,
-                                                        sweepAngle = phase.sweepAngle,
-                                                        useCenter = false,
-                                                        style = Stroke(
-                                                            width = if (isSelected) 11.dp.toPx() else 6.dp.toPx(),
-                                                            cap = StrokeCap.Round
+                                            Box(Modifier.size(104.dp), contentAlignment = Alignment.Center) {
+                                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                                    phases.forEachIndexed { index, phase ->
+                                                        val selected = index == selectedPhaseIndex
+                                                        drawArc(
+                                                            color = phase.color.copy(alpha = if (selected) 0.95f else 0.22f),
+                                                            startAngle = phase.startAngle,
+                                                            sweepAngle = phase.sweepAngle,
+                                                            useCenter = false,
+                                                            style = Stroke(
+                                                                width = if (selected) 8.dp.toPx() else 4.dp.toPx(),
+                                                                cap = StrokeCap.Round
+                                                            )
                                                         )
-                                                    )
+                                                    }
+                                                }
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Text(activePhasePlays.toString(), color = theme.primaryText,
+                                                        fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("plays", color = theme.secondaryText, fontSize = 12.sp)
                                                 }
                                             }
-
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(
-                                                    text = activePhase.label,
-                                                    color = activePhase.color,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                                Spacer(modifier = Modifier.height(3.dp))
-                                                Text(
-                                                    text = if (activePhasePlays > 0) "$activePhasePlays plays" else "0 plays",
-                                                    color = Color(0xFFF8FAFC),
-                                                    fontSize = 21.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    text = if (activePhasePlays > 0) "${formatListeningDuration(activePhaseMs)} · $dbValue dB" else "${activePhase.hoursLabel} · $dbValue dB",
-                                                    color = Color.White.copy(alpha = 0.62f),
-                                                    fontSize = 12.sp
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(activePhase.label, color = activePhase.color, fontSize = 18.sp,
+                                                    fontWeight = FontWeight.SemiBold)
+                                                Text(activePhase.hoursLabel, color = theme.secondaryText, fontSize = 13.sp)
+                                                if (activePhasePlays > 0) Text(
+                                                    "${formatListeningDuration(activePhaseMs)} playback",
+                                                    color = theme.primaryText, fontSize = 13.sp
                                                 )
                                             }
                                         }
-
-                                        Spacer(modifier = Modifier.height(14.dp))
 
                                         MagicalSegmentedTabs(
                                             tabs = phases.map { MagicalTabItem(it.label, it.color) },
@@ -1052,13 +1034,33 @@ fun RhythmDnaScreen(
                                 }
                             }
 
-                            // 2. Insights 2x2 Interactive Bento Cards
+                            item(key = "overview_explore") {
+                                Column(Modifier.fillMaxWidth()) {
+                                    StudioSectionHeader("Explore")
+                                    if (timeMachineEnabled) StudioDestinationRow(
+                                        title = "Time Machine", subtitle = "Revisit your listening history",
+                                        icon = Icons.Rounded.History,
+                                        onClick = { onOpenOverviewDestination(FlowOverviewDestination.TIME_MACHINE) }
+                                    )
+                                    if (compatibilityEnabled) StudioDestinationRow(
+                                        title = "Compatibility", subtitle = "Compare music tastes with a friend",
+                                        icon = Icons.Rounded.Group,
+                                        onClick = { onOpenOverviewDestination(FlowOverviewDestination.COMPATIBILITY) }
+                                    )
+                                    StudioDestinationRow(
+                                        title = "Playback Output", subtitle = audioRouteLabel,
+                                        icon = Icons.Rounded.Speaker,
+                                        onClick = { onOpenOverviewDestination(FlowOverviewDestination.PLAYBACK_OUTPUT) }
+                                    )
+                                }
+                            }
+
                             item(key = "overview_insights_hub") {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    StudioSectionHeader(title = "Insights")
+                                    StudioSectionHeader(title = "Listening reports")
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1090,7 +1092,7 @@ fun RhythmDnaScreen(
                                             title = "Taste Profile",
                                             value = "${listeningStats.uniqueArtistCount} artists",
                                             icon = Icons.Rounded.PersonOutline,
-                                            accent = Color(0xFFA855F7),
+                                            accent = theme.secondaryAccent,
                                             onClick = onOpenMusicProfile,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -1098,7 +1100,7 @@ fun RhythmDnaScreen(
                                             title = "Listening Stats",
                                             value = "${listeningStats.totalVerifiedPlays} plays",
                                             icon = Icons.Rounded.BarChart,
-                                            accent = Color(0xFF38BDF8),
+                                            accent = theme.info,
                                             onClick = onOpenStats,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -1150,49 +1152,6 @@ fun RhythmDnaScreen(
                                 }
                             }
 
-                            // 6. Playback Output (Compact 2-Column Music Player Selector)
-                            item(key = "overview_playback_output") {
-                                val registry = remember(context) {
-                                    com.tunemind.app.provider.MusicProviderRegistry.getInstance(context)
-                                }
-                                val curatedProviders = remember(registry) {
-                                    com.tunemind.app.ui.components.MusicPlayerUiHelper.filterMusicPlayers(
-                                        context = context,
-                                        rawProviders = registry.getInstalledProviders()
-                                    )
-                                }
-                                var preferredProviderId by remember(registry) {
-                                    mutableStateOf(registry.getPreferredProviderId())
-                                }
-
-                                SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        StudioSectionHeader(
-                                            title = "Playback Output",
-                                            actionLabel = "$audioRouteLabel · $dbValue dB",
-                                            onActionClick = onOpenHearingHealth
-                                        )
-
-                                        com.tunemind.app.ui.components.CompactMusicPlayerGrid(
-                                            providers = curatedProviders,
-                                            isProviderSelected = { provider ->
-                                                preferredProviderId == provider.providerId ||
-                                                    (provider.packageName != "*" && selectedTargetPlayer == provider.packageName)
-                                            },
-                                            onSelectProvider = { provider ->
-                                                preferredProviderId = provider.providerId
-                                                registry.setPreferredProviderId(provider.providerId)
-                                                val pkg = provider.packageName.takeIf { it != "*" } ?: provider.providerId
-                                                onSelectTargetPlayer(pkg)
-                                            },
-                                            context = context
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1372,38 +1331,10 @@ fun RhythmDnaScreen(
                 }
 
                 if (RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_ARTIST_JOURNEY)) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val target = artistStat.artistName
-                                selectedHistoryArtist = null
-                                artistJourneyTarget = target
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = "Artist Journey, Milestones & Follow",
-                                    color = Color(0xFFF59E0B),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
-                        }
-                    }
+                    StudioDestinationRow("Artist journey", onClick = {
+                        selectedHistoryArtist = null
+                        artistJourneyTarget = artistStat.artistName
+                    }, subtitle = "Listening history and milestones")
                 }
 
                 if (artistTracks.isEmpty()) {
@@ -1487,19 +1418,6 @@ fun RhythmDnaScreen(
                 Spacer(modifier = Modifier.height(10.dp))
             }
         }
-    }
-
-    if (showTimeMachine) {
-        MusicTimeMachineDialog(
-            onPlayTrack = { title, artist -> onPlayTrack(title, artist, null, "") },
-            onDismiss = { showTimeMachine = false },
-        )
-    }
-
-    if (showConnectionHub) {
-        ConnectionHubDialog(
-            onDismiss = { showConnectionHub = false },
-        )
     }
 
     artistJourneyTarget?.let { targetArtist ->
@@ -1640,7 +1558,7 @@ private fun FlowInsightCard(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(theme.cardSurface.copy(alpha = 0.72f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+            .border(0.8.dp, theme.border, RoundedCornerShape(14.dp))
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1666,7 +1584,7 @@ private fun FlowInsightCard(
         ) {
             Text(
                 text = title,
-                color = Color(0xFFFAFAFA),
+                color = theme.primaryText,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -1674,7 +1592,7 @@ private fun FlowInsightCard(
             )
             Text(
                 text = value,
-                color = Color.White.copy(alpha = 0.58f),
+                color = theme.secondaryText,
                 fontSize = 11.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

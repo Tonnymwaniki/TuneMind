@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +36,11 @@ import com.tunemind.app.service.TuneMindListenerService
 import com.tunemind.app.ui.AppHolder
 import com.tunemind.app.ui.components.FloatingGlassDock
 import com.tunemind.app.ui.onboarding.OnboardingScreen
+import com.tunemind.app.ui.retention.CompatibilityScreen
+import com.tunemind.app.ui.retention.MusicTimeMachineScreen
 import com.tunemind.app.ui.screens.DopamineVaultScreen
+import com.tunemind.app.ui.screens.FlowOverviewDestination
+import com.tunemind.app.ui.screens.FlowPlaybackOutputScreen
 import com.tunemind.app.ui.screens.PulseAgentScreen
 import com.tunemind.app.ui.screens.RhythmDnaScreen
 import com.tunemind.app.ui.theme.TuneMindTheme
@@ -43,6 +48,14 @@ import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Keep playback and saved pager state mounted while another screen owns the window. */
+private fun Modifier.placeWhenVisible(visible: Boolean): Modifier = layout { measurable, constraints ->
+    val child = measurable.measure(constraints)
+    layout(child.width, child.height) {
+        if (visible) child.placeRelative(0, 0)
+    }
+}
 
 open class MainActivity : ComponentActivity() {
 
@@ -310,6 +323,7 @@ open class MainActivity : ComponentActivity() {
         var requestedScreenPage by remember { mutableStateOf<Int?>(null) }
         var requestedDopamineSubTab by remember { mutableStateOf<Int?>(null) }
         var requestedRhythmSubDeck by remember { mutableStateOf<Int?>(null) }
+        var flowDestination by rememberSaveable(activePartitionKey) { mutableStateOf<FlowOverviewDestination?>(null) }
         var showSettingsScreen by remember { mutableStateOf(false) }
         var openSpotifySetupInSettings by remember { mutableStateOf(false) }
         var showProfileScreen by remember { mutableStateOf(false) }
@@ -1563,7 +1577,8 @@ open class MainActivity : ComponentActivity() {
                 )
             }
 
-            val hasOverlayOpen = showLegalScreen ||
+            val hasOverlayOpen = flowDestination != null ||
+                showLegalScreen ||
                 showSupportScreen ||
                 showNotificationsScreen ||
                 showSettingsScreen ||
@@ -1611,6 +1626,7 @@ open class MainActivity : ComponentActivity() {
                     showNowPlayingScreen -> showNowPlayingScreen = false
                     showSearchScreen -> showSearchScreen = false
                     showProfileScreen -> showProfileScreen = false
+                    flowDestination != null -> flowDestination = null
                 }
             }
 
@@ -1623,7 +1639,8 @@ open class MainActivity : ComponentActivity() {
                     state = pagerState,
                     beyondViewportPageCount = 1,
                     key = { it },
-                    modifier = Modifier.fillMaxSize()
+                    userScrollEnabled = flowDestination == null,
+                    modifier = Modifier.fillMaxSize().placeWhenVisible(flowDestination == null)
                 ) { page ->
                     when (page) {
                         0 -> {
@@ -1821,9 +1838,13 @@ open class MainActivity : ComponentActivity() {
                                 onUpdateThemePreferences = { newPrefs ->
                                     vm.updateThemePreferences(newPrefs)
                                 },
-                                onSelectTargetPlayer = { newPkg ->
-                                    selectedTargetPlayer = newPkg
-                                    playerPrefs.edit().putString("target_player_pkg", newPkg).apply()
+                                onOpenOverviewDestination = { destination ->
+                                    flowDestination = destination
+                                    if (destination == FlowOverviewDestination.TIME_MACHINE) coroutineScope.launch {
+                                        com.tunemind.app.domain.retention.RetentionAnalyticsClient.track(
+                                            context, "time_machine_opened", "flow_overview"
+                                        )
+                                    }
                                 },
                                 onPlayTrack = ::playAnyTrack,
                                 onAskAgentAboutTrack = { title, artist, freshness, spotifyUri ->
@@ -1888,7 +1909,7 @@ open class MainActivity : ComponentActivity() {
 
                 // Centered Floating Glass Pill Dock (Consistently visible across all 3 pager tabs)
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = !showAgentCompanionScreen,
+                    visible = !showAgentCompanionScreen && flowDestination == null,
                     enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it },
                     exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it },
                     modifier = Modifier.align(Alignment.BottomCenter)
@@ -2005,6 +2026,27 @@ open class MainActivity : ComponentActivity() {
                         vm.refreshCrossAppIntelligence()
                     }
                 )
+
+                when (flowDestination) {
+                    FlowOverviewDestination.TIME_MACHINE -> MusicTimeMachineScreen(
+                        onPlayTrack = { title, artist -> playAnyTrack(title, artist, null, "") },
+                        onBack = { flowDestination = null }
+                    )
+                    FlowOverviewDestination.COMPATIBILITY -> CompatibilityScreen(
+                        onBack = { flowDestination = null }
+                    )
+                    FlowOverviewDestination.PLAYBACK_OUTPUT -> FlowPlaybackOutputScreen(
+                        hearingInsights = hearingInsights,
+                        selectedTargetPlayer = selectedTargetPlayer,
+                        onSelectTargetPlayer = { newPkg ->
+                            selectedTargetPlayer = newPkg
+                            playerPrefs.edit().putString("target_player_pkg", newPkg).apply()
+                        },
+                        onOpenHearingHealth = { showHearingScreen = true },
+                        onBack = { flowDestination = null }
+                    )
+                    null -> Unit
+                }
 
                 // Fullscreen Search Overlay
                 if (showSearchScreen) {
@@ -2238,6 +2280,7 @@ open class MainActivity : ComponentActivity() {
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .placeWhenVisible(flowDestination == null)
                             .navigationBarsPadding()
                             .padding(bottom = if (hasOverlayOpen) 16.dp else 86.dp)
                     )

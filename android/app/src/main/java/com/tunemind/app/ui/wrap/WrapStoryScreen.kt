@@ -50,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -60,8 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.tunemind.app.domain.wrap.LoadedWrapSnapshot
 import com.tunemind.app.domain.wrap.MusicalDnaProfile
 import com.tunemind.app.domain.wrap.WrapCard
@@ -69,6 +66,9 @@ import com.tunemind.app.domain.wrap.WrapPeriodType
 import com.tunemind.app.domain.wrap.WrapPublicShareClient
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.domain.wrap.WrapVisualType
+import com.tunemind.app.ui.components.StudioDestinationRow
+import com.tunemind.app.ui.components.StudioFeatureWindow
+import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -88,10 +88,7 @@ fun WrapStoryDialog(
     initialSnapshotId: String? = null,
     onDismiss: () -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true),
-    ) {
+    StudioFeatureWindow(onDismiss) {
         WrapStoryScreen(
             initialPeriodType = initialPeriodType,
             initialSnapshotId = initialSnapshotId,
@@ -183,23 +180,12 @@ fun WrapStoryScreen(
 
     val cards = snapshot?.payload?.cards.orEmpty()
     val activeCard = cards.getOrNull(currentIndex)
-    val accentColor = remember(activeCard?.accentHex) {
-        runCatching { Color(android.graphics.Color.parseColor(activeCard?.accentHex ?: "#F59E0B")) }
-            .getOrDefault(Color(0xFFF59E0B))
-    }
+    val theme = LocalAdaptiveTheme.current
+    val accentColor = theme.primaryAccent
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF1A120A),
-                        Color(0xFF0C0906),
-                        Color(0xFF060504),
-                    )
-                )
-            )
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -225,7 +211,7 @@ fun WrapStoryScreen(
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(2.dp)),
                             color = accentColor,
-                            trackColor = Color.White.copy(alpha = 0.2f),
+                            trackColor = theme.border,
                         )
                     }
                 }
@@ -254,7 +240,7 @@ fun WrapStoryScreen(
                         val active = selectedType == type
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = if (active) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                            color = if (active) accentColor.copy(alpha = 0.22f) else theme.border,
                             border = BorderStroke(1.dp, if (active) accentColor else Color.Transparent),
                             modifier = Modifier.clickable {
                                 if (selectedType != type) selectedType = type
@@ -262,7 +248,7 @@ fun WrapStoryScreen(
                         ) {
                             Text(
                                 text = lbl,
-                                color = if (active) accentColor else Color.White.copy(alpha = 0.78f),
+                                color = if (active) accentColor else theme.secondaryText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -273,17 +259,17 @@ fun WrapStoryScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { showArchivePicker = !showArchivePicker }) {
-                        Icon(Icons.Rounded.History, contentDescription = "Wrap Archive", tint = Color.White)
+                        Icon(Icons.Rounded.History, contentDescription = "Wrap Archive", tint = theme.primaryText)
                     }
                     IconButton(onClick = { isPaused = !isPaused }) {
                         Icon(
                             imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                             contentDescription = if (isPaused) "Resume story" else "Pause story",
-                            tint = Color.White,
+                            tint = theme.primaryText,
                         )
                     }
                     IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close Wrap", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = "Close Wrap", tint = theme.primaryText)
                     }
                 }
             }
@@ -310,8 +296,8 @@ fun WrapStoryScreen(
                 when {
                     loading -> {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CircularProgressIndicator(color = Color(0xFFF59E0B))
-                            Text("Crafting your Wrap story…", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
+                            CircularProgressIndicator(color = theme.primaryAccent)
+                            Text("Crafting your Wrap story…", color = theme.secondaryText, fontSize = 14.sp)
                         }
                     }
                     showArchivePicker -> {
@@ -335,13 +321,13 @@ fun WrapStoryScreen(
                         ) {
                             Text(
                                 text = "Not enough listening evidence yet",
-                                color = Color.White,
+                                color = theme.primaryText,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 text = "TuneMind never fabricates listening stats. Play a few songs in any music player on your phone and your ${selectedType.displayName} will unlock automatically — always free.",
-                                color = Color.White.copy(alpha = 0.7f),
+                                color = theme.secondaryText,
                                 fontSize = 14.sp,
                             )
                         }
@@ -389,11 +375,11 @@ fun WrapStoryScreen(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Share, contentDescription = null, tint = theme.primaryBackground, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Share Card",
-                                color = Color.Black,
+                                color = theme.primaryBackground,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
                             )
@@ -402,7 +388,7 @@ fun WrapStoryScreen(
 
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.1f),
+                        color = theme.border,
                         modifier = Modifier.clickable {
                             currentIndex = 0
                             cardProgress = 0f
@@ -412,14 +398,14 @@ fun WrapStoryScreen(
                         Icon(
                             Icons.Rounded.Replay,
                             contentDescription = "Replay Wrap",
-                            tint = Color.White,
+                            tint = theme.primaryText,
                             modifier = Modifier.padding(12.dp).size(20.dp),
                         )
                     }
 
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.1f),
+                        color = theme.border,
                         modifier = Modifier.clickable {
                             scope.launch { loadWrap(selectedType, forceRegenerate = true) }
                         },
@@ -427,7 +413,7 @@ fun WrapStoryScreen(
                         Icon(
                             Icons.Rounded.Refresh,
                             contentDescription = "Regenerate Wrap",
-                            tint = Color.White,
+                            tint = theme.primaryText,
                             modifier = Modifier.padding(12.dp).size(20.dp),
                         )
                     }
@@ -457,9 +443,10 @@ private fun WrapStoryCardStage(
     dna: MusicalDnaProfile,
     accentColor: Color,
 ) {
+    val theme = LocalAdaptiveTheme.current
     Surface(
         shape = RoundedCornerShape(28.dp),
-        color = Color.White.copy(alpha = 0.05f),
+        color = theme.cardSurface,
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxSize()
@@ -487,14 +474,14 @@ private fun WrapStoryCardStage(
                     )
                     Text(
                         text = periodDateRange,
-                        color = Color.White.copy(alpha = 0.58f),
+                        color = theme.secondaryText,
                         fontSize = 11.sp,
                     )
                 }
 
                 Text(
                     text = card.headline,
-                    color = Color.White,
+                    color = theme.primaryText,
                     fontSize = 28.sp,
                     lineHeight = 33.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -534,7 +521,7 @@ private fun WrapStoryCardStage(
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         text = item.label.take(3),
-                                        color = Color.White.copy(alpha = 0.6f),
+                                        color = theme.secondaryText,
                                         fontSize = 9.sp,
                                         maxLines = 1,
                                     )
@@ -549,7 +536,7 @@ private fun WrapStoryCardStage(
                         card.items.take(5).forEach { item ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = Color.White.copy(alpha = 0.06f),
+                                color = theme.border,
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
@@ -559,7 +546,7 @@ private fun WrapStoryCardStage(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = item.label,
-                                            color = Color.White,
+                                            color = theme.primaryText,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -568,7 +555,7 @@ private fun WrapStoryCardStage(
                                         if (item.sublabel.isNotBlank()) {
                                             Text(
                                                 text = item.sublabel,
-                                                color = Color.White.copy(alpha = 0.62f),
+                                                color = theme.secondaryText,
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -598,14 +585,14 @@ private fun WrapStoryCardStage(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = card.narrative,
-                    color = Color.White.copy(alpha = 0.88f),
+                    color = theme.primaryText,
                     fontSize = 16.sp,
                     lineHeight = 22.sp,
                 )
                 if (card.footnote.isNotBlank()) {
                     Text(
                         text = card.footnote,
-                        color = Color.White.copy(alpha = 0.5f),
+                        color = theme.secondaryText,
                         fontSize = 11.sp,
                     )
                 }
@@ -616,6 +603,7 @@ private fun WrapStoryCardStage(
 
 @Composable
 private fun HeroNumberBlock(value: String, unit: String, accentColor: Color, large: Boolean = false) {
+    val theme = LocalAdaptiveTheme.current
     Column {
         Text(
             text = value,
@@ -628,7 +616,7 @@ private fun HeroNumberBlock(value: String, unit: String, accentColor: Color, lar
         if (unit.isNotBlank()) {
             Text(
                 text = unit,
-                color = Color.White.copy(alpha = 0.78f),
+                color = theme.secondaryText,
                 fontSize = if (large) 18.sp else 14.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -643,6 +631,7 @@ private fun WrapArchiveList(
     onSelect: (LoadedWrapSnapshot) -> Unit,
     onClose: () -> Unit,
 ) {
+    val theme = LocalAdaptiveTheme.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -654,7 +643,7 @@ private fun WrapArchiveList(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Wrap Archive", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("Wrap Archive", color = theme.primaryText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = "Back to Story",
                 color = accentColor,
@@ -666,34 +655,16 @@ private fun WrapArchiveList(
         if (archives.isEmpty()) {
             Text(
                 text = "Completed Sunday, Monthly, and Yearly Wraps are archived here automatically.",
-                color = Color.White.copy(alpha = 0.65f),
+                color = theme.secondaryText,
                 fontSize = 13.sp,
             )
         } else {
             archives.forEach { item ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.06f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                    modifier = Modifier.fillMaxWidth().clickable { onSelect(item) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.payload.period.label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text(item.payload.period.dateRangeLabel, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
-                            Text(
-                                text = "${item.payload.totalPlays} plays · ${item.payload.totalMinutes} min · ${item.payload.cards.size} cards",
-                                color = accentColor,
-                                fontSize = 11.sp,
-                            )
-                        }
-                        Text("Open →", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+                StudioDestinationRow(
+                    title = item.payload.period.label,
+                    subtitle = "${item.payload.period.dateRangeLabel} · ${item.payload.totalPlays} plays · ${item.payload.totalMinutes} min",
+                    onClick = { onSelect(item) }
+                )
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.tunemind.app.ui.theme
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Calendar
@@ -8,7 +9,7 @@ class AdaptiveThemeEngineTest {
 
     @Test
     fun testMorningPeriodResolution() {
-        assertEquals(TimePeriod.MORNING, AdaptiveThemeEngine.resolveTimePeriod(5, 0))
+        assertEquals(TimePeriod.MORNING, AdaptiveThemeEngine.resolveTimePeriod(6, 0))
         assertEquals(TimePeriod.MORNING, AdaptiveThemeEngine.resolveTimePeriod(8, 30))
         assertEquals(TimePeriod.MORNING, AdaptiveThemeEngine.resolveTimePeriod(11, 59))
     }
@@ -24,32 +25,36 @@ class AdaptiveThemeEngineTest {
     fun testEveningPeriodResolution() {
         assertEquals(TimePeriod.EVENING, AdaptiveThemeEngine.resolveTimePeriod(17, 0))
         assertEquals(TimePeriod.EVENING, AdaptiveThemeEngine.resolveTimePeriod(19, 45))
-        assertEquals(TimePeriod.EVENING, AdaptiveThemeEngine.resolveTimePeriod(20, 59))
+        assertEquals(TimePeriod.EVENING, AdaptiveThemeEngine.resolveTimePeriod(21, 59))
     }
 
     @Test
     fun testNightPeriodResolution() {
-        assertEquals(TimePeriod.NIGHT, AdaptiveThemeEngine.resolveTimePeriod(21, 0))
+        assertEquals(TimePeriod.NIGHT, AdaptiveThemeEngine.resolveTimePeriod(22, 0))
         assertEquals(TimePeriod.NIGHT, AdaptiveThemeEngine.resolveTimePeriod(23, 59))
         assertEquals(TimePeriod.NIGHT, AdaptiveThemeEngine.resolveTimePeriod(0, 0))
         assertEquals(TimePeriod.NIGHT, AdaptiveThemeEngine.resolveTimePeriod(3, 30))
-        assertEquals(TimePeriod.NIGHT, AdaptiveThemeEngine.resolveTimePeriod(4, 59))
+        assertEquals(TimePeriod.NIGHT, AdaptiveThemeEngine.resolveTimePeriod(5, 59))
     }
 
     @Test
-    fun testPaletteHexValuesMatchSpecification() {
-        // Deep Obsidian Amber — Fixed Foundational Palette
-        assertEquals(0xFF652814, TuneMindColors.MorningPrimaryBackground.value.toLong() shr 32 or (TuneMindColors.MorningPrimaryBackground.value.toLong() and 0xFFFFFFFFL))
-        assertEquals(0xFFC68A46, TuneMindColors.MorningPrimaryAccent.value.toLong() shr 32 or (TuneMindColors.MorningPrimaryAccent.value.toLong() and 0xFFFFFFFFL))
-
-        assertEquals(0xFF652814, TuneMindColors.AfternoonPrimaryBackground.value.toLong() shr 32 or (TuneMindColors.AfternoonPrimaryBackground.value.toLong() and 0xFFFFFFFFL))
-        assertEquals(0xFFC68A46, TuneMindColors.AfternoonPrimaryAccent.value.toLong() shr 32 or (TuneMindColors.AfternoonPrimaryAccent.value.toLong() and 0xFFFFFFFFL))
-
-        assertEquals(0xFF652814, TuneMindColors.EveningPrimaryBackground.value.toLong() shr 32 or (TuneMindColors.EveningPrimaryBackground.value.toLong() and 0xFFFFFFFFL))
-        assertEquals(0xFFC68A46, TuneMindColors.EveningPrimaryAccent.value.toLong() shr 32 or (TuneMindColors.EveningPrimaryAccent.value.toLong() and 0xFFFFFFFFL))
-
-        assertEquals(0xFF652814, TuneMindColors.NightPrimaryBackground.value.toLong() shr 32 or (TuneMindColors.NightPrimaryBackground.value.toLong() and 0xFFFFFFFFL))
-        assertEquals(0xFFC68A46, TuneMindColors.NightPrimaryAccent.value.toLong() shr 32 or (TuneMindColors.NightPrimaryAccent.value.toLong() and 0xFFFFFFFFL))
+    fun testTimeBasedAtmospheresExposeTheirBackgroundAndAccent() {
+        val expected = listOf(
+            Triple(8, Color(0xFF070D14), Color(0xFF38BDF8)),
+            Triple(14, Color(0xFF07100D), Color(0xFF10B981)),
+            Triple(19, Color(0xFF110B08), Color(0xFFF59E0B)),
+            Triple(23, Color(0xFF0B0912), Color(0xFFA78BFA))
+        )
+        val preferences = ThemePreferences(behavior = ThemeBehavior.TIME_BASED)
+        for ((hour, background, accent) in expected) {
+            val calendar = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, 0)
+            }
+            val state = AdaptiveThemeEngine.composeTheme(preferences, calendar)
+            assertEquals(background, state.primaryBackground)
+            assertEquals(accent, state.primaryAccent)
+        }
     }
 
     @Test
@@ -116,6 +121,7 @@ class AdaptiveThemeEngineTest {
     fun testHighContrastIncreasesTextBrightness() {
         val prefs = ThemePreferences(highContrast = true)
         val state = AdaptiveThemeEngine.composeTheme(prefs)
-        assertEquals(androidx.compose.ui.graphics.Color.White, state.primaryText)
+        assertEquals(Color.White, state.primaryText)
+        assertEquals(Color(0xFFE2E8F0), state.secondaryText)
     }
 }
