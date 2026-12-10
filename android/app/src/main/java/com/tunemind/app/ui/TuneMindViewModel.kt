@@ -272,6 +272,9 @@ class TuneMindViewModel : ViewModel() {
     private val _paywallTriggerReason = MutableStateFlow<String?>(null)
     val paywallTriggerReason: StateFlow<String?> = _paywallTriggerReason.asStateFlow()
 
+    private val _paywallFocusTopUps = MutableStateFlow(false)
+    val paywallFocusTopUps: StateFlow<Boolean> = _paywallFocusTopUps.asStateFlow()
+
     @Volatile
     private var billingObserverStarted: Boolean = false
 
@@ -295,22 +298,29 @@ class TuneMindViewModel : ViewModel() {
         }
     }
 
-    fun openPaywall(reason: String? = null) {
+    fun openPaywall(reason: String? = null, focusTopUps: Boolean = false) {
         AppHolder.context?.let {
             com.tunemind.app.billing.TuneMindBillingManager.getInstance(it).clearStatusMessage()
         }
         _paywallTriggerReason.value = reason?.takeIf { it.isNotBlank() }
+        _paywallFocusTopUps.value = focusTopUps
         _showPaywallSheet.value = true
     }
 
     fun dismissPaywall() {
         _showPaywallSheet.value = false
         _paywallTriggerReason.value = null
+        _paywallFocusTopUps.value = false
     }
 
     fun startProPurchase(activity: android.app.Activity, productId: String) {
         com.tunemind.app.billing.TuneMindBillingManager.getInstance(activity)
             .launchSubscriptionPurchase(activity, productId)
+    }
+
+    fun startTopUpPurchase(activity: android.app.Activity, packId: String) {
+        com.tunemind.app.billing.TuneMindBillingManager.getInstance(activity)
+            .launchTopUpPurchase(activity, packId)
     }
 
     fun restoreProPurchases(context: android.content.Context) {
@@ -5400,7 +5410,9 @@ class TuneMindViewModel : ViewModel() {
                     },
                     onBillingRestriction = { code, message ->
                         if (code == "PRO_TRIAL_REQUIRED") {
-                            openPaywall(message)
+                            openPaywall(message, focusTopUps = false)
+                        } else if (code == "PRO_FAIR_USE_REACHED") {
+                            openPaywall(message, focusTopUps = true)
                         }
                     }
                 )

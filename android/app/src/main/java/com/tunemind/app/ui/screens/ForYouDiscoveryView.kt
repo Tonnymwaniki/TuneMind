@@ -86,10 +86,62 @@ fun LazyListScope.forYouDiscoveryItems(
     if (!hasPremium) {
         item("for_you_pro") {
             val theme = LocalAdaptiveTheme.current
-            Column(Modifier.padding(vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("For You is included with Pro", color = theme.primaryText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text("Daily picks and Wildcard drops", color = theme.secondaryText, fontSize = 14.sp)
-                TextButton(onClick = onUpgrade) { Text("View TuneMind Pro", color = theme.primaryAccent) }
+            SoftGlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 14.dp)
+                    .clickable(onClick = onUpgrade)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = theme.primaryAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            "For You AI Curation",
+                            color = theme.primaryText,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        "Daily 15-song Midnight Drops (Familiar, Balanced & Explore) and World Chart Wildcards are unlocked with TuneMind Pro & Ultra.",
+                        color = theme.secondaryText,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    Text(
+                        "Pro from \$4.99 / KSh 649 · Ultra from \$14.99 / KSh 1,951",
+                        color = theme.primaryAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(theme.primaryAccent.copy(alpha = 0.16f))
+                            .clickable(onClick = onUpgrade)
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "See Pro & Ultra Plans",
+                            color = theme.primaryAccent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp
+                        )
+                    }
+                }
             }
         }
         return

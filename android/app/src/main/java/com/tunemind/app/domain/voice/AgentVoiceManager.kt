@@ -4073,7 +4073,7 @@ class AgentVoiceManager(
                         })
                     }
                     dispatchReasoningResult(restrictedJson, errMsg)
-                    if (respCode == 402 || errCode == "PRO_TRIAL_REQUIRED") {
+                    if (respCode == 402 || respCode == 429 || errCode == "PRO_TRIAL_REQUIRED" || errCode == "PRO_FAIR_USE_REACHED") {
                         mainHandler.post { onProTrialRequired?.invoke(errMsg) }
                     }
                     return@launch
@@ -4360,8 +4360,8 @@ class AgentVoiceManager(
                                             ev.optJSONObject("entitlement")?.let { entJson ->
                                                 com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
                                             }
-                                            val errMsg = ev.optString("message", "Start your TuneMind Pro trial to continue AI chat.")
-                                            if (finishInterruptedTurn(turn, "error", errMsg) && errCode == 402) {
+                                            val errMsg = ev.optString("message", "Upgrade to TuneMind Pro or Ultra to continue AI chat.")
+                                            if (finishInterruptedTurn(turn, "error", errMsg)) {
                                                 mainHandler.post { onProTrialRequired?.invoke(errMsg) }
                                             }
                                             return@launch
@@ -4388,9 +4388,9 @@ class AgentVoiceManager(
                     errJson?.optJSONObject("entitlement")?.let { entJson ->
                         com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
                     }
-                    val errMsg = errJson?.optString("message", "Start your TuneMind Pro trial to continue AI chat.")
-                        ?: "Start your TuneMind Pro trial to continue AI chat."
-                    if (finishInterruptedTurn(turn, "error", errMsg) && respCode == 402) {
+                    val errMsg = errJson?.optString("message", "Upgrade to TuneMind Pro or Ultra to continue AI chat.")
+                        ?: "Upgrade to TuneMind Pro or Ultra to continue AI chat."
+                    if (finishInterruptedTurn(turn, "error", errMsg)) {
                         mainHandler.post { onProTrialRequired?.invoke(errMsg) }
                     }
                     return@launch

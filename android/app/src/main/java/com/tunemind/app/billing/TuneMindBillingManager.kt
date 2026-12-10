@@ -10,6 +10,7 @@ import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
 import com.android.billingclient.api.BillingFlowParams
 import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.ConsumeParams
 import com.android.billingclient.api.PendingPurchasesParams
 import com.android.billingclient.api.ProductDetails
 import com.android.billingclient.api.Purchase
@@ -30,49 +31,105 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 enum class TuneMindTier {
     FREE,
-    TRIAL,
-    PRO
+    PRO,
+    ULTRA
 }
 
 data class PlayPlanUiModel(
     val productId: String,
+    val tier: TuneMindTier,
     val title: String,
+    val billingPeriod: String, // "MONTHLY" | "YEARLY"
     val periodLabel: String,
     val formattedPrice: String,
+    val usdDisplay: String,
+    val kesDisplay: String,
     val badge: String,
     val subtext: String,
-    val hasFreeTrialOffer: Boolean = true,
+    val voiceAllowanceSummary: String,
+    val researchAllowanceSummary: String,
+    val forYouAllowanceSummary: String,
+    val hasFreeTrialOffer: Boolean = false,
+    val isPlayProductReady: Boolean = false
+)
+
+data class TopUpPackUiModel(
+    val productId: String,
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val formattedPrice: String,
+    val usdDisplay: String,
+    val kesDisplay: String,
+    val voiceMinutes: Int,
+    val researchRequests: Int,
+    val deepResearchRequests: Int,
+    val forYouRequests: Int,
+    val expiryDays: Int = 90,
     val isPlayProductReady: Boolean = false
 )
 
 data class BillingUiState(
     val tier: TuneMindTier = TuneMindTier.FREE,
     val hasProAccess: Boolean = false,
+    val hasUltraAccess: Boolean = false,
     val isTrial: Boolean = false,
     val activePlanId: String? = null,
     val trialDaysRemaining: Int = 0,
     val dailyAgentLimit: Int = 0,
     val dailyAgentUsed: Int = 0,
     val dailyAgentRemaining: Int = 0,
+    val monthlyAgentLimit: Int = 0,
+    val monthlyAgentUsed: Int = 0,
+    val dailyVoiceMinutesLimit: Int = 0,
+    val dailyVoiceMinutesUsed: Int = 0,
+    val monthlyVoiceMinutesLimit: Int = 0,
+    val monthlyVoiceMinutesUsed: Int = 0,
+    val maxContinuousVoiceMinutes: Int = 0,
+    val monthlyDeepResearchLimit: Int = 0,
+    val monthlyDeepResearchUsed: Int = 0,
     val dailyForYouRefreshLimit: Int = 0,
     val dailyForYouRefreshesUsed: Int = 0,
+    val monthlyForYouLimit: Int = 0,
+    val monthlyForYouUsed: Int = 0,
+    val boostVoiceMinutesRemaining: Int = 0,
+    val boostResearchRemaining: Int = 0,
+    val boostDeepResearchRemaining: Int = 0,
+    val boostForYouRemaining: Int = 0,
+    val boostExpiresAtMs: Long = 0L,
     val freeForYouDailyPicks: Int = 0,
+    val usdToKesRate: Double = 130.15,
     val premiumAccessUntilMs: Long = 0L,
     val autoRenewing: Boolean = false,
     val isLoading: Boolean = false,
     val isPlayBillingReady: Boolean = false,
     val statusMessage: String? = null,
-    val plans: List<PlayPlanUiModel> = defaultFallbackPlans()
+    val plans: List<PlayPlanUiModel> = defaultFallbackPlans(),
+    val topUpPacks: List<TopUpPackUiModel> = defaultFallbackTopUpPacks()
 ) {
     val hasActivePremiumAccess: Boolean
-        get() = hasProAccess && premiumAccessUntilMs > System.currentTimeMillis()
+        get() = (hasProAccess || tier == TuneMindTier.PRO || tier == TuneMindTier.ULTRA) &&
+            premiumAccessUntilMs > System.currentTimeMillis()
+
+    val hasAnyBoostBalance: Boolean
+        get() = boostVoiceMinutesRemaining > 0 ||
+            boostResearchRemaining > 0 ||
+            boostDeepResearchRemaining > 0 ||
+            boostForYouRemaining > 0
+
+    val isNearDailyLimit: Boolean
+        get() {
+            if (!hasActivePremiumAccess) return false
+            val agentHot = dailyAgentLimit > 0 && dailyAgentUsed >= (dailyAgentLimit * 0.8f).toInt()
+            val voiceHot = dailyVoiceMinutesLimit > 0 && dailyVoiceMinutesUsed >= (dailyVoiceMinutesLimit * 0.75f).toInt()
+            return agentHot || voiceHot
+        }
 }
 
 private fun isEastAfricaLocale(): Boolean {
@@ -84,35 +141,126 @@ fun defaultFallbackPlans(): List<PlayPlanUiModel> {
     val eastAfrica = isEastAfricaLocale()
     return listOf(
         PlayPlanUiModel(
-            productId = TuneMindBillingManager.PRODUCT_ANNUAL,
-            title = "Yearly",
+            productId = TuneMindBillingManager.PRODUCT_PRO_ANNUAL,
+            tier = TuneMindTier.PRO,
+            title = "TuneMind Pro · Yearly",
+            billingPeriod = "YEARLY",
             periodLabel = "per year",
-            formattedPrice = if (eastAfrica) "KES 1,800" else "$29.99",
-            badge = "Best Value · 7 Days Free",
-            subtext = if (eastAfrica) "7 days free, then KES 1,800/yr · Save 40%" else "7 days free, then $29.99/yr · Save 50%",
-            hasFreeTrialOffer = true,
-            isPlayProductReady = false
+            formattedPrice = if (eastAfrica) "KSh 6,506" else "$49.99",
+            usdDisplay = "$49.99 USD/yr",
+            kesDisplay = "KSh 6,506/yr",
+            badge = "Save 17% · Most Popular",
+            subtext = "Equal to $4.17 / KSh 542 per mo · Billed yearly",
+            voiceAllowanceSummary = "45 min/mo Live Voice (8 min/day)",
+            researchAllowanceSummary = "120 Std + 8 Deep Research/mo",
+            forYouAllowanceSummary = "35 For You 15-song drops/mo",
+            hasFreeTrialOffer = false
         ),
         PlayPlanUiModel(
-            productId = TuneMindBillingManager.PRODUCT_MONTHLY,
-            title = "Monthly",
+            productId = TuneMindBillingManager.PRODUCT_PRO_MONTHLY,
+            tier = TuneMindTier.PRO,
+            title = "TuneMind Pro · Monthly",
+            billingPeriod = "MONTHLY",
             periodLabel = "per month",
-            formattedPrice = if (eastAfrica) "KES 250" else "$4.99",
-            badge = "7 Days Free",
-            subtext = if (eastAfrica) "7 days free, then KES 250/mo" else "7 days free, then $4.99/mo",
-            hasFreeTrialOffer = true,
-            isPlayProductReady = false
+            formattedPrice = if (eastAfrica) "KSh 649" else "$4.99",
+            usdDisplay = "$4.99 USD/mo",
+            kesDisplay = "KSh 649/mo",
+            badge = "Essential AI",
+            subtext = "Full Voice, Research & For You · Cancel anytime",
+            voiceAllowanceSummary = "45 min/mo Live Voice (8 min/day)",
+            researchAllowanceSummary = "120 Std + 8 Deep Research/mo",
+            forYouAllowanceSummary = "35 For You 15-song drops/mo",
+            hasFreeTrialOffer = false
+        ),
+        PlayPlanUiModel(
+            productId = TuneMindBillingManager.PRODUCT_ULTRA_ANNUAL,
+            tier = TuneMindTier.ULTRA,
+            title = "TuneMind Ultra · Yearly",
+            billingPeriod = "YEARLY",
+            periodLabel = "per year",
+            formattedPrice = if (eastAfrica) "KSh 19,521" else "$149.99",
+            usdDisplay = "$149.99 USD/yr",
+            kesDisplay = "KSh 19,521/yr",
+            badge = "Save 17% · Power AI",
+            subtext = "3x higher AI allowances all year · Billed yearly",
+            voiceAllowanceSummary = "140 min/mo Live Voice (20 min/day)",
+            researchAllowanceSummary = "350 Std + 30 Deep Research/mo",
+            forYouAllowanceSummary = "60 For You 15-song drops/mo",
+            hasFreeTrialOffer = false
+        ),
+        PlayPlanUiModel(
+            productId = TuneMindBillingManager.PRODUCT_ULTRA_MONTHLY,
+            tier = TuneMindTier.ULTRA,
+            title = "TuneMind Ultra · Monthly",
+            billingPeriod = "MONTHLY",
+            periodLabel = "per month",
+            formattedPrice = if (eastAfrica) "KSh 1,951" else "$14.99",
+            usdDisplay = "$14.99 USD/mo",
+            kesDisplay = "KSh 1,951/mo",
+            badge = "Maximum Capacity",
+            subtext = "Heavy listeners & deep music explorers · Cancel anytime",
+            voiceAllowanceSummary = "140 min/mo Live Voice (20 min/day)",
+            researchAllowanceSummary = "350 Std + 30 Deep Research/mo",
+            forYouAllowanceSummary = "60 For You 15-song drops/mo",
+            hasFreeTrialOffer = false
+        )
+    )
+}
+
+fun defaultFallbackTopUpPacks(): List<TopUpPackUiModel> {
+    val eastAfrica = isEastAfricaLocale()
+    return listOf(
+        TopUpPackUiModel(
+            productId = TuneMindBillingManager.TOPUP_VOICE_25,
+            title = "+25 Live Voice Minutes",
+            subtitle = "Keep talking right after hitting a daily or monthly Voice limit.",
+            badge = "Voice Boost",
+            formattedPrice = if (eastAfrica) "KSh 259" else "$1.99",
+            usdDisplay = "$1.99 USD",
+            kesDisplay = "KSh 259 KES",
+            voiceMinutes = 25,
+            researchRequests = 0,
+            deepResearchRequests = 0,
+            forYouRequests = 0,
+            expiryDays = 90
+        ),
+        TopUpPackUiModel(
+            productId = TuneMindBillingManager.TOPUP_RESEARCH_PACK,
+            title = "+40 Std & +5 Deep Research",
+            subtitle = "Extra Music Research & Graph detective queries for marathon sessions.",
+            badge = "Research Boost",
+            formattedPrice = if (eastAfrica) "KSh 259" else "$1.99",
+            usdDisplay = "$1.99 USD",
+            kesDisplay = "KSh 259 KES",
+            voiceMinutes = 0,
+            researchRequests = 40,
+            deepResearchRequests = 5,
+            forYouRequests = 0,
+            expiryDays = 90
+        ),
+        TopUpPackUiModel(
+            productId = TuneMindBillingManager.TOPUP_AI_ALL_IN,
+            title = "All-In AI Power Boost",
+            subtitle = "+30 Voice min, +50 Std Research, +6 Deep Research & +15 For You drops.",
+            badge = "Best Value Boost",
+            formattedPrice = if (eastAfrica) "KSh 519" else "$3.99",
+            usdDisplay = "$3.99 USD",
+            kesDisplay = "KSh 519 KES",
+            voiceMinutes = 30,
+            researchRequests = 50,
+            deepResearchRequests = 6,
+            forYouRequests = 15,
+            expiryDays = 90
         )
     )
 }
 
 /**
- * Google Play Billing v7 + Backend Entitlement Manager for TuneMind Pro.
+ * Google Play Billing v7 + Backend Entitlement & Top-Up Manager for TuneMind Pro & Ultra.
  *
- * Security & Cost Control:
- * - Never trusts client-side booleans for paid Claude AI endpoints; always verifies
- *   Google Play purchase tokens server-side via `/api/v1/billing/google-play/verify`.
- * - Acknowledges purchases immediately after verification to prevent Google Play auto-refunds.
+ * - Supports zero-trial Pro & Ultra subscriptions (SUBS) and 90-day consumable Boost Packs (INAPP).
+ * - Preserves Play Store local currency (`formattedPrice`) as primary CTA display while exposing
+ *   dual USD & KSH equivalents for transparent Kenyan + global pricing clarity.
  */
 class TuneMindBillingManager private constructor(context: Context) : PurchasesUpdatedListener {
 
@@ -137,7 +285,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     @Volatile
-    private var productDetailsMap: Map<String, ProductDetails> = emptyMap()
+    private var subsDetailsMap: Map<String, ProductDetails> = emptyMap()
+
+    @Volatile
+    private var inappDetailsMap: Map<String, ProductDetails> = emptyMap()
 
     @Volatile
     private var isConnecting = false
@@ -199,74 +350,81 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
     private fun queryPlayProducts() {
         if (!billingClient.isReady) return
-        val productList = listOf(
+
+        // 1. Subscriptions (Pro & Ultra Monthly/Yearly)
+        val subsProducts = listOf(
+            PRODUCT_PRO_ANNUAL,
+            PRODUCT_PRO_MONTHLY,
+            PRODUCT_ULTRA_ANNUAL,
+            PRODUCT_ULTRA_MONTHLY
+        ).map { pid ->
             QueryProductDetailsParams.Product.newBuilder()
-                .setProductId(PRODUCT_ANNUAL)
-                .setProductType(BillingClient.ProductType.SUBS)
-                .build(),
-            QueryProductDetailsParams.Product.newBuilder()
-                .setProductId(PRODUCT_MONTHLY)
+                .setProductId(pid)
                 .setProductType(BillingClient.ProductType.SUBS)
                 .build()
-        )
-        val params = QueryProductDetailsParams.newBuilder()
-            .setProductList(productList)
-            .build()
-
-        billingClient.queryProductDetailsAsync(params) { billingResult, queryProductDetailsResult ->
-            val detailsList = queryProductDetailsResult.productDetailsList
+        }
+        billingClient.queryProductDetailsAsync(
+            QueryProductDetailsParams.newBuilder().setProductList(subsProducts).build()
+        ) { billingResult, result ->
+            val detailsList = result.productDetailsList
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && detailsList.isNotEmpty()) {
                 val map = detailsList.associateBy { it.productId }
-                productDetailsMap = map
-                val updatedPlans = buildPlansFromPlayDetails(map)
-                _state.value = _state.value.copy(plans = updatedPlans)
+                subsDetailsMap = map
+                _state.value = _state.value.copy(plans = buildPlansFromPlayDetails(map))
+            }
+        }
+
+        // 2. Consumable Boost Packs (INAPP)
+        val inappProducts = listOf(
+            TOPUP_VOICE_25,
+            TOPUP_RESEARCH_PACK,
+            TOPUP_AI_ALL_IN
+        ).map { pid ->
+            QueryProductDetailsParams.Product.newBuilder()
+                .setProductId(pid)
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+        }
+        billingClient.queryProductDetailsAsync(
+            QueryProductDetailsParams.newBuilder().setProductList(inappProducts).build()
+        ) { billingResult, result ->
+            val detailsList = result.productDetailsList
+            if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && detailsList.isNotEmpty()) {
+                val map = detailsList.associateBy { it.productId }
+                inappDetailsMap = map
+                _state.value = _state.value.copy(topUpPacks = buildTopUpsFromPlayDetails(map))
             }
         }
     }
 
     private fun buildPlansFromPlayDetails(detailsMap: Map<String, ProductDetails>): List<PlayPlanUiModel> {
-        val defaults = defaultFallbackPlans().associateBy { it.productId }
-        val orderedIds = listOf(PRODUCT_ANNUAL, PRODUCT_MONTHLY)
-
-        return orderedIds.mapNotNull { pid ->
-            val fallback = defaults[pid] ?: return@mapNotNull null
-            val pd = detailsMap[pid] ?: return@mapNotNull fallback
-            val offers = pd.subscriptionOfferDetails.orEmpty()
-            val chosenOffer = pickBestOffer(offers)
+        return defaultFallbackPlans().map { fallback ->
+            val pd = detailsMap[fallback.productId] ?: return@map fallback
+            val chosenOffer = pd.subscriptionOfferDetails.orEmpty().firstOrNull()
             val phases = chosenOffer?.pricingPhases?.pricingPhaseList.orEmpty()
             val paidPhase = phases.lastOrNull { it.priceAmountMicros > 0L } ?: phases.lastOrNull()
-            val hasTrial = phases.any { it.priceAmountMicros == 0L }
             val livePrice = paidPhase?.formattedPrice?.takeIf { it.isNotBlank() } ?: fallback.formattedPrice
-            val isYearly = pid == PRODUCT_ANNUAL
+            val isYearly = fallback.billingPeriod == "YEARLY"
 
-            PlayPlanUiModel(
-                productId = pid,
-                title = if (isYearly) "Yearly" else "Monthly",
-                periodLabel = if (isYearly) "per year" else "per month",
+            fallback.copy(
                 formattedPrice = livePrice,
-                badge = if (isYearly) {
-                    if (hasTrial) "Best Value · 7 Days Free" else "Best Value"
-                } else {
-                    if (hasTrial) "7 Days Free" else "Flexible"
-                },
-                subtext = if (hasTrial) {
-                    "7 days free, then $livePrice${if (isYearly) "/yr" else "/mo"}"
-                } else {
-                    "Billed $livePrice${if (isYearly) "/yr" else "/mo"}"
-                },
-                hasFreeTrialOffer = hasTrial,
+                subtext = "Billed $livePrice${if (isYearly) "/yr" else "/mo"} · Instant full activation",
+                hasFreeTrialOffer = false,
                 isPlayProductReady = chosenOffer != null
             )
         }
     }
 
-    private fun pickBestOffer(
-        offers: List<ProductDetails.SubscriptionOfferDetails>
-    ): ProductDetails.SubscriptionOfferDetails? {
-        if (offers.isEmpty()) return null
-        return offers.firstOrNull { offer ->
-            offer.pricingPhases.pricingPhaseList.any { it.priceAmountMicros == 0L }
-        } ?: offers.firstOrNull()
+    private fun buildTopUpsFromPlayDetails(detailsMap: Map<String, ProductDetails>): List<TopUpPackUiModel> {
+        return defaultFallbackTopUpPacks().map { fallback ->
+            val pd = detailsMap[fallback.productId] ?: return@map fallback
+            val oneTime = pd.oneTimePurchaseOfferDetails
+            val livePrice = oneTime?.formattedPrice?.takeIf { it.isNotBlank() } ?: fallback.formattedPrice
+            fallback.copy(
+                formattedPrice = livePrice,
+                isPlayProductReady = oneTime != null
+            )
+        }
     }
 
     fun launchSubscriptionPurchase(activity: Activity, productId: String) {
@@ -278,11 +436,11 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             return
         }
 
-        val details = productDetailsMap[productId]
-        val offer = details?.subscriptionOfferDetails?.let { pickBestOffer(it) }
+        val details = subsDetailsMap[productId]
+        val offer = details?.subscriptionOfferDetails?.firstOrNull()
         if (details == null || offer == null) {
             _state.value = _state.value.copy(
-                statusMessage = "This subscription plan is still syncing with Google Play Console. Make sure '$productId' is active in Play Console."
+                statusMessage = "This plan ($productId) is syncing with Google Play Console. Make sure it is active in Play Console."
             )
             queryPlayProducts()
             return
@@ -301,6 +459,41 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         if (result.responseCode != BillingClient.BillingResponseCode.OK) {
             _state.value = _state.value.copy(
                 statusMessage = "Google Play checkout couldn't open (${result.debugMessage.ifBlank { "code ${result.responseCode}" }})."
+            )
+        }
+    }
+
+    fun launchTopUpPurchase(activity: Activity, packId: String) {
+        if (!billingClient.isReady) {
+            _state.value = _state.value.copy(
+                statusMessage = "Connecting to Google Play Store... please try again in a moment."
+            )
+            ensurePlayConnection()
+            return
+        }
+
+        val details = inappDetailsMap[packId]
+        val oneTime = details?.oneTimePurchaseOfferDetails
+        if (details == null || oneTime == null) {
+            _state.value = _state.value.copy(
+                statusMessage = "Boost pack ($packId) is syncing with Google Play Console."
+            )
+            queryPlayProducts()
+            return
+        }
+
+        val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
+            .setProductDetails(details)
+            .build()
+
+        val flowParams = BillingFlowParams.newBuilder()
+            .setProductDetailsParamsList(listOf(productParams))
+            .build()
+
+        val result = billingClient.launchBillingFlow(activity, flowParams)
+        if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+            _state.value = _state.value.copy(
+                statusMessage = "Boost checkout couldn't open (${result.debugMessage.ifBlank { "code ${result.responseCode}" }})."
             )
         }
     }
@@ -355,13 +548,12 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             scope.launch {
                 var restoredAny = false
                 for (purchase in purchased) {
-                    val ok = verifyAndAcknowledgePurchase(purchase)
-                    if (ok) restoredAny = true
+                    if (verifyAndHandlePurchase(purchase)) restoredAny = true
                 }
                 _state.value = _state.value.copy(
                     isLoading = false,
                     statusMessage = if (!silent) {
-                        if (restoredAny) "TuneMind Pro restored successfully." else "Could not verify active Google Play subscription."
+                        if (restoredAny) "Subscription restored successfully." else "Could not verify active Google Play subscription."
                     } else _state.value.statusMessage
                 )
             }
@@ -376,9 +568,11 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 _state.value = _state.value.copy(isLoading = true, statusMessage = null)
                 scope.launch {
                     var anySuccess = false
+                    var lastProductId = ""
                     for (purchase in list) {
                         if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
-                            if (verifyAndAcknowledgePurchase(purchase)) {
+                            lastProductId = purchase.products.firstOrNull().orEmpty()
+                            if (verifyAndHandlePurchase(purchase)) {
                                 anySuccess = true
                             }
                         } else if (purchase.purchaseState == Purchase.PurchaseState.PENDING) {
@@ -388,9 +582,15 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                             )
                         }
                     }
+                    val successLabel = when {
+                        !anySuccess -> _state.value.statusMessage
+                        lastProductId.startsWith("tunemind_boost_") -> "Boost pack activated! Extra AI capacity added to your account."
+                        lastProductId.startsWith("tunemind_ultra_") -> "TuneMind Ultra activated! Enjoy expanded Voice, Research & For You."
+                        else -> "TuneMind Pro activated! Enjoy Voice, Research Chat & For You."
+                    }
                     _state.value = _state.value.copy(
                         isLoading = false,
-                        statusMessage = if (anySuccess) "7-day free trial activated! Enjoy TuneMind Pro." else _state.value.statusMessage
+                        statusMessage = successLabel
                     )
                 }
             }
@@ -409,7 +609,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }
     }
 
-    private suspend fun verifyAndAcknowledgePurchase(purchase: Purchase): Boolean {
+    private suspend fun verifyAndHandlePurchase(purchase: Purchase): Boolean {
         val productId = purchase.products.firstOrNull() ?: return false
         val verifiedOnBackend = verifyPurchaseWithBackend(
             productId = productId,
@@ -417,7 +617,23 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             orderId = purchase.orderId
         )
 
-        if (verifiedOnBackend && !purchase.isAcknowledged) {
+        if (!verifiedOnBackend) return false
+
+        val isTopUp = productId.startsWith("tunemind_boost_")
+        if (isTopUp) {
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    val consumeParams = ConsumeParams.newBuilder()
+                        .setPurchaseToken(purchase.purchaseToken)
+                        .build()
+                    billingClient.consumeAsync(consumeParams) { res, _ ->
+                        if (res.responseCode != BillingClient.BillingResponseCode.OK) {
+                            Log.w(TAG, "Consume notice: ${res.responseCode} ${res.debugMessage}")
+                        }
+                    }
+                }
+            }
+        } else if (!purchase.isAcknowledged) {
             withContext(Dispatchers.Main) {
                 runCatching {
                     val ackParams = AcknowledgePurchaseParams.newBuilder()
@@ -431,7 +647,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 }
             }
         }
-        return verifiedOnBackend
+        return true
     }
 
     private suspend fun verifyPurchaseWithBackend(
@@ -508,27 +724,42 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     fun applyEntitlementJson(entJson: JSONObject) {
         val tierStr = entJson.optString("tier", "FREE").uppercase(Locale.US)
         val tier = when (tierStr) {
+            "ULTRA" -> TuneMindTier.ULTRA
             "PRO" -> TuneMindTier.PRO
-            "TRIAL" -> TuneMindTier.TRIAL
             else -> TuneMindTier.FREE
         }
+        val boostJson = entJson.optJSONObject("boostWallet")
         val next = _state.value.copy(
             tier = tier,
             hasProAccess = entJson.optBoolean("hasProAccess", tier != TuneMindTier.FREE),
-            isTrial = entJson.optBoolean("isTrial", tier == TuneMindTier.TRIAL),
+            hasUltraAccess = entJson.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
+            isTrial = false,
             activePlanId = entJson.optString("planId", "").takeIf { it.isNotBlank() && it != "null" },
-            trialDaysRemaining = entJson.optInt("trialDaysRemaining", 0),
+            trialDaysRemaining = 0,
             dailyAgentLimit = entJson.optInt("dailyAgentLimit", 0),
             dailyAgentUsed = entJson.optInt("dailyAgentUsed", 0),
             dailyAgentRemaining = entJson.optInt("dailyAgentRemaining", 0),
+            monthlyAgentLimit = entJson.optInt("monthlyAgentLimit", 0),
+            monthlyAgentUsed = entJson.optInt("monthlyAgentUsed", 0),
+            dailyVoiceMinutesLimit = entJson.optInt("dailyVoiceMinutesLimit", 0),
+            dailyVoiceMinutesUsed = entJson.optInt("dailyVoiceMinutesUsed", 0),
+            monthlyVoiceMinutesLimit = entJson.optInt("monthlyVoiceMinutesLimit", 0),
+            monthlyVoiceMinutesUsed = entJson.optInt("monthlyVoiceMinutesUsed", 0),
+            maxContinuousVoiceMinutes = entJson.optInt("maxContinuousVoiceMinutes", 0),
+            monthlyDeepResearchLimit = entJson.optInt("monthlyDeepResearchLimit", 0),
+            monthlyDeepResearchUsed = entJson.optInt("monthlyDeepResearchUsed", 0),
             dailyForYouRefreshLimit = entJson.optInt("dailyForYouRefreshLimit", 0),
             dailyForYouRefreshesUsed = entJson.optInt("dailyForYouRefreshesUsed", 0),
+            monthlyForYouLimit = entJson.optInt("monthlyForYouLimit", 0),
+            monthlyForYouUsed = entJson.optInt("monthlyForYouUsed", 0),
+            boostVoiceMinutesRemaining = boostJson?.optInt("voiceMinutesRemaining", 0) ?: 0,
+            boostResearchRemaining = boostJson?.optInt("researchRemaining", 0) ?: 0,
+            boostDeepResearchRemaining = boostJson?.optInt("deepResearchRemaining", 0) ?: 0,
+            boostForYouRemaining = boostJson?.optInt("forYouRemaining", 0) ?: 0,
+            boostExpiresAtMs = boostJson?.optLong("expiresAtMs", 0L) ?: 0L,
             freeForYouDailyPicks = 0,
-            premiumAccessUntilMs = when (tier) {
-                TuneMindTier.TRIAL -> entJson.optLong("trialEndsAtMs")
-                TuneMindTier.PRO -> entJson.optLong("currentPeriodEndMs")
-                TuneMindTier.FREE -> 0L
-            },
+            usdToKesRate = entJson.optDouble("usdToKesRate", 130.15),
+            premiumAccessUntilMs = if (tier == TuneMindTier.FREE) 0L else entJson.optLong("currentPeriodEndMs"),
             autoRenewing = entJson.optBoolean("autoRenewing", false)
         )
         _state.value = next
@@ -536,7 +767,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     fun openManageSubscriptionsInPlayStore(activityContext: Context) {
-        val sku = _state.value.activePlanId ?: PRODUCT_ANNUAL
+        val sku = _state.value.activePlanId ?: PRODUCT_PRO_ANNUAL
         val url = "https://play.google.com/store/account/subscriptions?sku=${Uri.encode(sku)}&package=${Uri.encode(appContext.packageName)}"
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -551,14 +782,30 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             val obj = JSONObject().apply {
                 put("tier", s.tier.name)
                 put("hasProAccess", s.hasProAccess)
-                put("isTrial", s.isTrial)
+                put("hasUltraAccess", s.hasUltraAccess)
                 put("planId", s.activePlanId ?: "")
-                put("trialDaysRemaining", s.trialDaysRemaining)
                 put("dailyAgentLimit", s.dailyAgentLimit)
                 put("dailyAgentUsed", s.dailyAgentUsed)
                 put("dailyAgentRemaining", s.dailyAgentRemaining)
+                put("monthlyAgentLimit", s.monthlyAgentLimit)
+                put("monthlyAgentUsed", s.monthlyAgentUsed)
+                put("dailyVoiceMinutesLimit", s.dailyVoiceMinutesLimit)
+                put("dailyVoiceMinutesUsed", s.dailyVoiceMinutesUsed)
+                put("monthlyVoiceMinutesLimit", s.monthlyVoiceMinutesLimit)
+                put("monthlyVoiceMinutesUsed", s.monthlyVoiceMinutesUsed)
+                put("maxContinuousVoiceMinutes", s.maxContinuousVoiceMinutes)
+                put("monthlyDeepResearchLimit", s.monthlyDeepResearchLimit)
+                put("monthlyDeepResearchUsed", s.monthlyDeepResearchUsed)
                 put("dailyForYouRefreshLimit", s.dailyForYouRefreshLimit)
                 put("dailyForYouRefreshesUsed", s.dailyForYouRefreshesUsed)
+                put("monthlyForYouLimit", s.monthlyForYouLimit)
+                put("monthlyForYouUsed", s.monthlyForYouUsed)
+                put("boostVoiceMinutesRemaining", s.boostVoiceMinutesRemaining)
+                put("boostResearchRemaining", s.boostResearchRemaining)
+                put("boostDeepResearchRemaining", s.boostDeepResearchRemaining)
+                put("boostForYouRemaining", s.boostForYouRemaining)
+                put("boostExpiresAtMs", s.boostExpiresAtMs)
+                put("usdToKesRate", s.usdToKesRate)
                 put("premiumAccessUntilMs", s.premiumAccessUntilMs)
                 put("autoRenewing", s.autoRenewing)
             }
@@ -575,14 +822,31 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             BillingUiState(
                 tier = tier,
                 hasProAccess = obj.optBoolean("hasProAccess", tier != TuneMindTier.FREE),
-                isTrial = obj.optBoolean("isTrial", tier == TuneMindTier.TRIAL),
+                hasUltraAccess = obj.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
+                isTrial = false,
                 activePlanId = obj.optString("planId", "").takeIf { it.isNotBlank() },
-                trialDaysRemaining = obj.optInt("trialDaysRemaining", 0),
                 dailyAgentLimit = obj.optInt("dailyAgentLimit", 0),
                 dailyAgentUsed = obj.optInt("dailyAgentUsed", 0),
                 dailyAgentRemaining = obj.optInt("dailyAgentRemaining", 0),
+                monthlyAgentLimit = obj.optInt("monthlyAgentLimit", 0),
+                monthlyAgentUsed = obj.optInt("monthlyAgentUsed", 0),
+                dailyVoiceMinutesLimit = obj.optInt("dailyVoiceMinutesLimit", 0),
+                dailyVoiceMinutesUsed = obj.optInt("dailyVoiceMinutesUsed", 0),
+                monthlyVoiceMinutesLimit = obj.optInt("monthlyVoiceMinutesLimit", 0),
+                monthlyVoiceMinutesUsed = obj.optInt("monthlyVoiceMinutesUsed", 0),
+                maxContinuousVoiceMinutes = obj.optInt("maxContinuousVoiceMinutes", 0),
+                monthlyDeepResearchLimit = obj.optInt("monthlyDeepResearchLimit", 0),
+                monthlyDeepResearchUsed = obj.optInt("monthlyDeepResearchUsed", 0),
                 dailyForYouRefreshLimit = obj.optInt("dailyForYouRefreshLimit", 0),
                 dailyForYouRefreshesUsed = obj.optInt("dailyForYouRefreshesUsed", 0),
+                monthlyForYouLimit = obj.optInt("monthlyForYouLimit", 0),
+                monthlyForYouUsed = obj.optInt("monthlyForYouUsed", 0),
+                boostVoiceMinutesRemaining = obj.optInt("boostVoiceMinutesRemaining", 0),
+                boostResearchRemaining = obj.optInt("boostResearchRemaining", 0),
+                boostDeepResearchRemaining = obj.optInt("boostDeepResearchRemaining", 0),
+                boostForYouRemaining = obj.optInt("boostForYouRemaining", 0),
+                boostExpiresAtMs = obj.optLong("boostExpiresAtMs", 0L),
+                usdToKesRate = obj.optDouble("usdToKesRate", 130.15),
                 premiumAccessUntilMs = obj.optLong("premiumAccessUntilMs"),
                 autoRenewing = obj.optBoolean("autoRenewing", false)
             )
@@ -591,11 +855,22 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
     companion object {
         private const val TAG = "TuneMindBillingManager"
-        private const val PREFS_NAME = "tunemind_billing_entitlement_v1"
+        private const val PREFS_NAME = "tunemind_billing_entitlement_v2"
         private const val KEY_CACHED_ENTITLEMENT = "entitlement_json"
 
-        const val PRODUCT_ANNUAL = "tunemind_pro_annual"
-        const val PRODUCT_MONTHLY = "tunemind_pro_monthly"
+        const val PRODUCT_PRO_MONTHLY = "tunemind_pro_monthly"
+        const val PRODUCT_PRO_ANNUAL = "tunemind_pro_annual"
+        const val PRODUCT_ULTRA_MONTHLY = "tunemind_ultra_monthly"
+        const val PRODUCT_ULTRA_ANNUAL = "tunemind_ultra_annual"
+
+        // Backward-compatible aliases
+        const val PRODUCT_ANNUAL = PRODUCT_PRO_ANNUAL
+        const val PRODUCT_MONTHLY = PRODUCT_PRO_MONTHLY
+
+        // Consumable Boost / Top-Up Packs (INAPP)
+        const val TOPUP_VOICE_25 = "tunemind_boost_voice_25"
+        const val TOPUP_RESEARCH_PACK = "tunemind_boost_research_pack"
+        const val TOPUP_AI_ALL_IN = "tunemind_boost_ai_all_in"
 
         @Volatile
         private var INSTANCE: TuneMindBillingManager? = null

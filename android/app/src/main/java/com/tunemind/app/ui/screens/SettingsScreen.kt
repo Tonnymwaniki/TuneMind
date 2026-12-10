@@ -222,7 +222,7 @@ fun SettingsScreen(
 
             // 0. TuneMind Pro & Subscription Plan
             Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "TuneMind Pro & Plan")
+                StudioSectionHeader(title = "TuneMind Plans & AI Capacity")
                 Spacer(modifier = Modifier.height(6.dp))
                 StudioHairlineDivider()
                 Row(
@@ -230,8 +230,9 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .clickable {
                             vm.openPaywall(
-                                if (billingState.hasProAccess) null
-                                else "Start your 7-day free trial for For You, Chat and Voice."
+                                reason = if (billingState.hasProAccess) null
+                                else "Pro ($4.99 / KSh 649) & Ultra ($14.99 / KSh 1,951) unlock Voice, Chat & For You.",
+                                focusTopUps = billingState.isNearDailyLimit
                             )
                         }
                         .padding(vertical = 13.dp, horizontal = 2.dp),
@@ -251,17 +252,19 @@ fun SettingsScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             val planTitle = when {
-                                billingState.isTrial -> "7-Day Free Trial Active (${billingState.trialDaysRemaining}d left)"
+                                billingState.hasUltraAccess -> "TuneMind Ultra Active"
                                 billingState.hasProAccess -> "TuneMind Pro Active"
-                                else -> "Free Forever · Upgrade to Pro"
+                                else -> "Free Core · Upgrade to Pro or Ultra"
                             }
                             val planDesc = when {
+                                billingState.hasProAccess && billingState.hasAnyBoostBalance ->
+                                    "${billingState.dailyAgentUsed}/${billingState.dailyAgentLimit} chats today · +${billingState.boostVoiceMinutesRemaining}m Voice Boost active"
                                 billingState.hasProAccess && billingState.dailyAgentLimit > 0 ->
-                                    "${billingState.dailyAgentUsed}/${billingState.dailyAgentLimit} daily AI chats used · Tap to manage"
+                                    "${billingState.dailyAgentUsed}/${billingState.dailyAgentLimit} chats · ${billingState.dailyVoiceMinutesUsed}/${billingState.dailyVoiceMinutesLimit}m voice today · Tap for Boosts"
                                 billingState.hasProAccess ->
-                                    "Full Conversational Agent & 15 Daily Picks active"
+                                    "Voice, AI Research & For You active · Tap to manage or add Boost"
                                 else ->
-                                    "Unlimited tracking & Spotify playback free · Try Pro 7 days free"
+                                    "Stats, Wraps & tracking are 100% free · Pro from $4.99 / KSh 649"
                             }
                             Text(
                                 text = planTitle,

@@ -66,6 +66,12 @@ open class MainActivity : ComponentActivity() {
         kotlinx.coroutines.flow.MutableStateFlow(false)
     private val pendingOpenVoiceOrbFlow =
         kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val pendingOpenPricingFlow =
+        kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val pendingPricingTopUpsFlow =
+        kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val pendingPricingReasonFlow =
+        kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     private fun captureRecoveryIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(com.tunemind.app.provider.MusicPlayerAutoLauncher.EXTRA_OPEN_VOICE_ORB, false) == true) {
@@ -76,6 +82,14 @@ open class MainActivity : ComponentActivity() {
             pendingOpenNotificationsFlow.value = true
             intent.removeExtra(com.tunemind.app.sync.WeeklyShareDropWorker.EXTRA_OPEN_NOTIFICATIONS)
             intent.removeExtra(com.tunemind.app.sync.WeeklyShareDropWorker.EXTRA_OPEN_SHARE_STUDIO)
+        }
+        if (intent?.getBooleanExtra(com.tunemind.app.sync.UpgradeNudgeNotificationWorker.EXTRA_OPEN_PRICING_SCREEN, false) == true) {
+            pendingPricingTopUpsFlow.value = intent.getBooleanExtra(com.tunemind.app.sync.UpgradeNudgeNotificationWorker.EXTRA_OPEN_TOPUP_TAB, false)
+            pendingPricingReasonFlow.value = intent.getStringExtra(com.tunemind.app.sync.UpgradeNudgeNotificationWorker.EXTRA_PRICING_REASON)
+            pendingOpenPricingFlow.value = true
+            intent.removeExtra(com.tunemind.app.sync.UpgradeNudgeNotificationWorker.EXTRA_OPEN_PRICING_SCREEN)
+            intent.removeExtra(com.tunemind.app.sync.UpgradeNudgeNotificationWorker.EXTRA_OPEN_TOPUP_TAB)
+            intent.removeExtra(com.tunemind.app.sync.UpgradeNudgeNotificationWorker.EXTRA_PRICING_REASON)
         }
         if (intent?.action == com.tunemind.app.provider.MusicPlayerAutoLauncher.ACTION_RECOVER_PLAYBACK_IN_TUNEMIND) {
             val extras = intent.extras ?: return
@@ -365,17 +379,19 @@ open class MainActivity : ComponentActivity() {
         val hasPremiumAi = !premiumExpired && authSession.isSupabaseAuthenticated && billingState.hasActivePremiumAccess
         val requirePremiumAi: () -> Boolean = {
             val allowed = authSession.isSupabaseAuthenticated && billingState.hasActivePremiumAccess
-            if (!allowed) vm.openPaywall("For You, Chat and Voice are included with TuneMind Pro.")
+            if (!allowed) vm.openPaywall("For You, Chat and Voice are included with TuneMind Pro & Ultra.", focusTopUps = false)
             allowed
         }
         val showPaywallSheet by vm.showPaywallSheet.collectAsState()
         val paywallTriggerReason by vm.paywallTriggerReason.collectAsState()
+        val paywallFocusTopUps by vm.paywallFocusTopUps.collectAsState()
 
         LaunchedEffect(Unit) {
             kotlinx.coroutines.delay(150L)
             withContext(Dispatchers.IO) {
                 com.tunemind.app.domain.voice.AgentSettingsStore.ensureLoaded(context)
                 com.tunemind.app.sync.SyncScheduler.scheduleSpotifyTokenKeepAlive(context)
+                com.tunemind.app.sync.SyncScheduler.scheduleUpgradeNudgeChecks(context)
             }
             vm.initBilling(context)
         }
@@ -1045,7 +1061,10 @@ open class MainActivity : ComponentActivity() {
                     vm.reportPlaybackLaunchResult(result)
                 },
                 onProTrialRequired = { reason ->
-                    vm.openPaywall(reason)
+                    val isQuotaLimit = reason.contains("limit", ignoreCase = true) ||
+                        reason.contains("Boost", ignoreCase = true) ||
+                        reason.contains("reached", ignoreCase = true)
+                    vm.openPaywall(reason, focusTopUps = isQuotaLimit)
                 }
             )
         }
@@ -1292,6 +1311,18 @@ open class MainActivity : ComponentActivity() {
         val pendingRecoveryBundle by pendingRecoveryBundleFlow.collectAsState()
         val pendingOpenNotifications by pendingOpenNotificationsFlow.collectAsState()
         val pendingOpenVoiceOrb by pendingOpenVoiceOrbFlow.collectAsState()
+        val pendingOpenPricing by pendingOpenPricingFlow.collectAsState()
+
+        LaunchedEffect(pendingOpenPricing) {
+            if (pendingOpenPricing) {
+                val topUps = pendingPricingTopUpsFlow.value
+                val reason = pendingPricingReasonFlow.value
+                pendingOpenPricingFlow.value = false
+                pendingPricingTopUpsFlow.value = false
+                pendingPricingReasonFlow.value = null
+                vm.openPaywall(reason, focusTopUps = topUps)
+            }
+        }
 
         LaunchedEffect(pendingOpenNotifications) {
             if (pendingOpenNotifications) {
@@ -2053,6 +2084,27 @@ open class MainActivity : ComponentActivity() {
                     }
                 )
 
+                var upgradeBannerDismissedForSession by remember { mutableStateOf(false) }
+                val canShowInlineUpgradeBanner = !upgradeBannerDismissedForSession &&
+                    !showAgentCompanionScreen &&
+                    !showSettingsScreen &&
+                    !showNotificationsScreen &&
+                    !showPaywallSheet &&
+                    !showNowPlayingScreen &&
+                    flowDestination == null
+                com.tunemind.app.ui.components.TuneMindUpgradePromptBanner(
+                    billingState = billingState,
+                    visible = canShowInlineUpgradeBanner,
+                    onOpenPricing = { topUps, reason ->
+                        vm.openPaywall(reason = reason, focusTopUps = topUps)
+                    },
+                    onDismiss = { upgradeBannerDismissedForSession = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 92.dp)
+                )
+
                 when (flowDestination) {
                     FlowOverviewDestination.TIME_MACHINE -> MusicTimeMachineScreen(
                         onPlayTrack = { title, artist -> playAnyTrack(title, artist, null, "") },
@@ -2498,9 +2550,13 @@ open class MainActivity : ComponentActivity() {
                     com.tunemind.app.ui.components.TuneMindProPaywallSheet(
                         billingState = billingState,
                         triggerReason = paywallTriggerReason,
+                        initialFocusTopUps = paywallFocusTopUps,
                         onDismiss = { vm.dismissPaywall() },
                         onSelectPlanAndPurchase = { productId ->
                             vm.startProPurchase(activity, productId)
+                        },
+                        onSelectTopUpAndPurchase = { packId ->
+                            vm.startTopUpPurchase(activity, packId)
                         },
                         onRestorePurchases = { vm.restoreProPurchases(context) },
                         onManageSubscription = { vm.manageProSubscription(context) }

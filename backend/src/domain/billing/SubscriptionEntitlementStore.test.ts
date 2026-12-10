@@ -3,21 +3,37 @@ import request from 'supertest';
 import { createApp } from '../../app';
 import { SubscriptionEntitlementStore } from './SubscriptionEntitlementStore';
 
-describe('TuneMind Monetization, 7-Day Trial & Cost Protection', () => {
-  test('GET /api/v1/billing/plans returns Yearly ($29.99 / KES 1,800) and Monthly ($4.99 / KES 250) 7-day trial plans', async () => {
+describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', () => {
+  test('GET /api/v1/billing/plans returns Pro & Ultra zero-trial plans in dual USD/KES plus Top-Up Boost packs', async () => {
     const app = createApp();
     const res = await request(app).get('/api/v1/billing/plans');
     expect(res.status).toBe(200);
+    expect(res.body.trialDays).toBe(0);
     expect(Array.isArray(res.body.plans)).toBe(true);
-    const annual = res.body.plans.find((p: any) => p.planId === 'tunemind_pro_annual');
-    const monthly = res.body.plans.find((p: any) => p.planId === 'tunemind_pro_monthly');
-    expect(annual).toBeDefined();
-    expect(annual.trialDays).toBe(7);
-    expect(annual.globalPriceUsd).toContain('29.99');
-    expect(annual.eastAfricaPriceKes).toContain('1,800');
-    expect(monthly).toBeDefined();
-    expect(monthly.trialDays).toBe(7);
-    expect(monthly.eastAfricaPriceKes).toContain('250');
+    expect(Array.isArray(res.body.topUpPacks)).toBe(true);
+
+    const proAnnual = res.body.plans.find((p: any) => p.planId === 'tunemind_pro_annual');
+    const proMonthly = res.body.plans.find((p: any) => p.planId === 'tunemind_pro_monthly');
+    const ultraMonthly = res.body.plans.find((p: any) => p.planId === 'tunemind_ultra_monthly');
+    const voiceBoost = res.body.topUpPacks.find((b: any) => b.packId === 'tunemind_boost_voice_25');
+
+    expect(proAnnual).toBeDefined();
+    expect(proAnnual.trialDays).toBe(0);
+    expect(proAnnual.globalPriceUsd).toContain('49.99');
+    expect(proAnnual.eastAfricaPriceKes).toContain('6,506');
+
+    expect(proMonthly).toBeDefined();
+    expect(proMonthly.trialDays).toBe(0);
+    expect(proMonthly.globalPriceUsd).toContain('4.99');
+    expect(proMonthly.eastAfricaPriceKes).toContain('649');
+
+    expect(ultraMonthly).toBeDefined();
+    expect(ultraMonthly.globalPriceUsd).toContain('14.99');
+    expect(ultraMonthly.eastAfricaPriceKes).toContain('1,951');
+
+    expect(voiceBoost).toBeDefined();
+    expect(voiceBoost.globalPriceUsd).toBe('$1.99');
+    expect(voiceBoost.eastAfricaPriceKes).toBe('KSh 259');
   });
 
   test('For You, Wildcard, Chat and Voice require premium even when the legacy flag is disabled', async () => {
@@ -34,13 +50,22 @@ describe('TuneMind Monetization, 7-Day Trial & Cost Protection', () => {
       const signed = header + '.' + claims;
       const token = signed + '.' + createHmac('sha256', secret).update(signed).digest('base64url');
       for (const path of [
-        '/api/v1/discovery/daily-drop', '/api/v1/discovery/wildcard', '/api/v1/discovery/feedback',
-        '/api/v1/reasoning/chat', '/api/v1/reasoning/chat-stream', '/api/v1/reasoning/tts',
-        '/api/v1/reasoning/evaluate-satiety', '/api/v1/realtime/session', '/api/v1/realtime/admission'
+        '/api/v1/discovery/daily-drop',
+        '/api/v1/discovery/wildcard',
+        '/api/v1/discovery/feedback',
+        '/api/v1/reasoning/chat',
+        '/api/v1/reasoning/chat-stream',
+        '/api/v1/reasoning/tts',
+        '/api/v1/reasoning/evaluate-satiety',
+        '/api/v1/realtime/session',
+        '/api/v1/realtime/admission',
       ]) {
         await request(app).post(path).send({}).expect(401);
-        const response = await request(app).post(path).set('Authorization', 'Bearer ' + token)
-          .send({ userId: randomUUID(), forceRefresh: true }).expect(402);
+        const response = await request(app)
+          .post(path)
+          .set('Authorization', 'Bearer ' + token)
+          .send({ userId: randomUUID(), forceRefresh: true })
+          .expect(402);
         expect(response.body.entitlement.userId).toBe(userId);
         expect(response.body.entitlement.freeForYouDailyPicks).toBe(0);
       }
@@ -53,44 +78,60 @@ describe('TuneMind Monetization, 7-Day Trial & Cost Protection', () => {
     }
   });
 
-  test('Google Play verify activates 7-day Trial with 20/day Agent cap and RTDN expiration downgrades cleanly', async () => {
+  test('Google Play verify activates PRO/ULTRA with zero trial, supports Top-Up Boost overflow after daily limit, and handles RTDN expiration', async () => {
     const app = createApp();
-    const userId = `billing-trial-${Date.now()}`;
+    const userId = `billing-pro-${Date.now()}`;
     const rawToken = `play_test_token_${Date.now()}_abcdef123456`;
 
-    const verifyRes = await request(app)
-      .post('/api/v1/billing/google-play/verify')
-      .send({
-        userId,
-        productId: 'tunemind_pro_annual',
-        purchaseToken: rawToken,
-        packageName: 'com.tunemind.app'
-      });
+    const verifyRes = await request(app).post('/api/v1/billing/google-play/verify').send({
+      userId,
+      productId: 'tunemind_pro_monthly',
+      purchaseToken: rawToken,
+      packageName: 'com.tunemind.app',
+    });
 
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.verified).toBe(true);
-    expect(verifyRes.body.entitlement.tier).toBe('TRIAL');
+    expect(verifyRes.body.entitlement.tier).toBe('PRO');
+    expect(verifyRes.body.entitlement.isTrial).toBe(false);
     expect(verifyRes.body.entitlement.hasProAccess).toBe(true);
-    expect(verifyRes.body.entitlement.dailyAgentLimit).toBe(20);
-    expect(verifyRes.body.entitlement.trialDaysRemaining).toBeGreaterThanOrEqual(6);
+    expect(verifyRes.body.entitlement.dailyAgentLimit).toBe(12);
+    expect(verifyRes.body.entitlement.dailyVoiceMinutesLimit).toBe(8);
     expect(JSON.stringify(verifyRes.body)).not.toContain(rawToken);
 
-    // Exhaust 20 daily trial agent turns cleanly -> 21st returns TRIAL_QUOTA_REACHED
-    for (let i = 0; i < 20; i++) {
+    // Exhaust 12 daily Pro agent turns -> 13th hits PRO_FAIR_USE_REACHED
+    for (let i = 0; i < 12; i++) {
       const q = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(userId, 'agent');
       expect(q.allowed).toBe(true);
     }
     const over = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(userId, 'agent');
     expect(over.allowed).toBe(false);
-    expect(over.code).toBe('TRIAL_QUOTA_REACHED');
+    expect(over.code).toBe('PRO_FAIR_USE_REACHED');
+
+    // User purchases Research Boost Top-Up pack -> seamlessly resumes via boost_wallet!
+    const topUpToken = `play_boost_token_${Date.now()}_zyxw987654`;
+    const boostRes = await request(app).post('/api/v1/billing/google-play/verify').send({
+      userId,
+      productId: 'tunemind_boost_research_pack',
+      purchaseToken: topUpToken,
+      packageName: 'com.tunemind.app',
+    });
+    expect(boostRes.status).toBe(200);
+    expect(boostRes.body.isConsumableTopUp).toBe(true);
+    expect(boostRes.body.entitlement.boostWallet.researchRemaining).toBe(40);
+
+    const resumed = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(userId, 'agent');
+    expect(resumed.allowed).toBe(true);
+    expect(resumed.consumedFrom).toBe('boost_wallet');
+    expect(resumed.entitlement.boostWallet.researchRemaining).toBe(39);
 
     // Simulate Google Play RTDN notificationType 13 (SUBSCRIPTION_EXPIRED)
     const rtdnRes = await SubscriptionEntitlementStore.handlePlayRtdnNotification({
       subscriptionNotification: {
         notificationType: 13,
         purchaseToken: rawToken,
-        subscriptionId: 'tunemind_pro_annual'
-      }
+        subscriptionId: 'tunemind_pro_monthly',
+      },
     });
     expect(rtdnRes.handled).toBe(true);
 
@@ -138,7 +179,7 @@ describe('TuneMind Monetization, 7-Day Trial & Cost Protection', () => {
         userId: 'attacker',
         productId: 'tunemind_pro_annual',
         purchaseToken: 'fake_token_1234567890',
-        packageName: 'com.tunemind.app'
+        packageName: 'com.tunemind.app',
       });
       expect(verifyRes.verified).toBe(false);
     } finally {

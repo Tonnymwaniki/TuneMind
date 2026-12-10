@@ -89,6 +89,7 @@ fun NotificationsScreen(
     val cleanPlayHistory by vm.cleanPlayHistory.collectAsState()
     val tasteShifts by vm.tasteShiftSummary.collectAsState()
     val homeState by vm.homeState.collectAsState()
+    val billingState by vm.billingState.collectAsState()
 
     // 0 = Share Drops, 1 = Alerts, 2 = Schedule
     var selectedSectionTab by rememberSaveable { mutableStateOf(0) }
@@ -227,7 +228,8 @@ fun NotificationsScreen(
         dismissedIds,
         isSundayToday,
         hasListenerAccess,
-        hasPostNotifAccess
+        hasPostNotifAccess,
+        billingState
     ) {
         buildList {
             if (syncAlertsEnabled && !hasListenerAccess) {
@@ -303,6 +305,44 @@ fun NotificationsScreen(
                         )
                     )
                 }
+            }
+
+            if (billingState.hasActivePremiumAccess && billingState.isNearDailyLimit && !billingState.hasAnyBoostBalance) {
+                add(
+                    TuneMindAlertItem(
+                        id = "ai_quota_low",
+                        title = "Running low on today's AI allowance",
+                        body = "Add a +25 Voice min or Research Boost ($1.99 / KSh 259) or upgrade to Ultra to keep exploring without waiting.",
+                        icon = Icons.Rounded.Bolt,
+                        accent = warnAmber,
+                        actionLabel = "Add Boost",
+                        onAction = {
+                            onBack()
+                            vm.openPaywall(
+                                reason = "Top up your Voice or Research allowance instantly ($1.99 / KSh 259).",
+                                focusTopUps = true
+                            )
+                        }
+                    )
+                )
+            } else if (!billingState.hasActivePremiumAccess) {
+                add(
+                    TuneMindAlertItem(
+                        id = "upgrade_plans_offer",
+                        title = "Unlock TuneMind Pro & Ultra AI",
+                        body = "Get Live Voice DJ, AI Music Research & 15 Daily For You Drops — Pro from $4.99 / KSh 649 · Ultra from $14.99 / KSh 1,951.",
+                        icon = Icons.Rounded.AutoAwesome,
+                        accent = neonCyan,
+                        actionLabel = "View Plans",
+                        onAction = {
+                            onBack()
+                            vm.openPaywall(
+                                reason = "All stats, Wraps & tracking stay free forever — Pro & Ultra unlock Voice, Chat & For You.",
+                                focusTopUps = false
+                            )
+                        }
+                    )
+                )
             }
 
             if (weeklyRecapEnabled && weeklyTrackCount > 0) {

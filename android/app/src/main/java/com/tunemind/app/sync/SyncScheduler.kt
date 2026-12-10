@@ -128,5 +128,33 @@ object SyncScheduler {
             android.util.Log.w(TAG, "Vault digest scheduling notice: ${t.message}")
         }
     }
+
+    /**
+     * Schedules a low-frequency (12h check, 5-day Free / 18h Boost cooldown) upgrade & quota
+     * notification worker that respects quiet hours and links straight to the Pricing screen.
+     */
+    fun scheduleUpgradeNudgeChecks(context: Context) {
+        try {
+            val constraints = androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build()
+
+            val periodic = PeriodicWorkRequestBuilder<UpgradeNudgeNotificationWorker>(
+                12L,
+                TimeUnit.HOURS
+            )
+                .setConstraints(constraints)
+                .addTag("tunemind-upgrade-nudges")
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "tunemind-upgrade-nudges",
+                ExistingPeriodicWorkPolicy.KEEP,
+                periodic
+            )
+        } catch (t: Throwable) {
+            android.util.Log.w(TAG, "Upgrade nudge scheduling notice: ${t.message}")
+        }
+    }
 }
 

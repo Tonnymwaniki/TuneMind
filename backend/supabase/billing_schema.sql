@@ -3,7 +3,7 @@
 
 CREATE TABLE IF NOT EXISTS public.user_subscriptions (
   user_id TEXT PRIMARY KEY,
-  tier TEXT NOT NULL DEFAULT 'FREE' CHECK (tier IN ('FREE', 'TRIAL', 'PRO')),
+  tier TEXT NOT NULL DEFAULT 'FREE' CHECK (tier IN ('FREE', 'PRO', 'ULTRA')),
   plan_id TEXT NULL,
   billing_source TEXT NOT NULL DEFAULT 'none' CHECK (billing_source IN ('none', 'google_play')),
   trial_started_at TIMESTAMPTZ NULL,

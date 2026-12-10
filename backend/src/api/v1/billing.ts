@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
 import {
   SubscriptionEntitlementStore,
-  TUNEMIND_BILLING_PLANS
+  TUNEMIND_BILLING_PLANS,
+  TUNEMIND_TOPUP_PACKS,
+  USD_TO_KES_RATE
 } from '../../domain/billing/SubscriptionEntitlementStore';
 import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
 
@@ -15,18 +17,26 @@ router.get('/plans', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
   res.json({
     status: 'ok',
+    usdToKesRate: USD_TO_KES_RATE,
+    trialDays: 0,
     freeForeverFeatures: [
-      'Unlimited cross-app background listening tracking & real play counts',
-      'Spotify, YouTube Music & local player library & playlists',
-      'Play without leaving TuneMind for Spotify Premium users',
-      '2 free For You song picks daily'
+      'Unlimited cross-app background listening tracking & true play counts',
+      'Sunday, Monthly & Yearly Wraps, Musical DNA & viral share cards',
+      'Dopamine Vault, Resting/Fresh recovery, Time Machine & Listening Health',
+      'Universal Music Links, Music Circles & universal player handoff'
     ],
     proFeatures: [
-      'Conversational Pulse AI Music Agent & mood curation',
-      'Full 15-song For You Daily Drop + refreshes',
-      'Smart Dopamine Vault & Hearing Care deep insights'
+      'Autonomous AI Voice Companion (45 min/mo, 8 min/day)',
+      'AI Music Research Chatbot (120 std + 8 deep queries/mo)',
+      'For You 15-song Midnight Drops + World Wildcards (35/mo)'
     ],
-    plans: TUNEMIND_BILLING_PLANS
+    ultraFeatures: [
+      'Autonomous AI Voice Companion (140 min/mo, 20 min/day)',
+      'AI Music Research Chatbot (350 std + 30 deep queries/mo)',
+      'For You 15-song Midnight Drops + priority refreshes (60/mo)'
+    ],
+    plans: TUNEMIND_BILLING_PLANS,
+    topUpPacks: TUNEMIND_TOPUP_PACKS
   });
 });
 
@@ -99,6 +109,7 @@ router.post('/google-play/verify', requireAuthInProduction, async (req: Request,
     res.json({
       status: 'ok',
       verified: true,
+      isConsumableTopUp: Boolean(result.isConsumableTopUp),
       entitlement: result.entitlement
     });
   } catch (error) {
@@ -208,14 +219,8 @@ router.get('/trial-reminder', requireAuthInProduction, async (req: Request, res:
     );
     const entitlement = await SubscriptionEntitlementStore.getEntitlement(identity.userId);
     const nowMs = Date.now();
-    const expiresMs = entitlement.trialEndsAtMs ?? entitlement.currentPeriodEndMs ?? NaN;
+    const expiresMs = entitlement.currentPeriodEndMs ?? NaN;
     const hoursRemaining = Number.isFinite(expiresMs) ? (expiresMs - nowMs) / (1000 * 60 * 60) : null;
-    const isTrialExpiringSoon =
-      entitlement.tier === 'TRIAL' &&
-      hoursRemaining !== null &&
-      hoursRemaining > 0 &&
-      hoursRemaining <= 72;
-
     const sku = entitlement.planId || 'tunemind_pro_monthly';
     const matchedPlan = TUNEMIND_BILLING_PLANS.find((p) => p.planId === sku) || TUNEMIND_BILLING_PLANS[0];
     const renewalIso = Number.isFinite(expiresMs) ? new Date(expiresMs).toISOString() : null;
@@ -223,14 +228,12 @@ router.get('/trial-reminder', requireAuthInProduction, async (req: Request, res:
 
     res.json({
       status: 'ok',
-      reminderDue: isTrialExpiringSoon,
+      reminderDue: false,
       hoursRemaining: hoursRemaining !== null ? Math.round(hoursRemaining) : null,
       renewalDate: renewalIso,
-      priceDisplay: matchedPlan?.globalPriceUsd || '$4.99/month',
+      priceDisplay: matchedPlan?.globalPriceUsd || '$4.99 / month',
       cancelUrl,
-      message: isTrialExpiringSoon && renewalIso
-        ? `Your TuneMind Pro free trial ends on ${renewalIso}. It will renew at ${matchedPlan?.globalPriceUsd || '$4.99/month'} unless you cancel beforehand.`
-        : null
+      message: null
     });
   } catch (error) {
     console.error('[billing.ts] Error checking trial reminder:', error);
