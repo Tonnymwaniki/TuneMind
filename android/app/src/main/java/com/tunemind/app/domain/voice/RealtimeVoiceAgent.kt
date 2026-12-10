@@ -247,7 +247,7 @@ class RealtimeVoiceAgent(
     }
 
     fun startSession(initialPrompt: String? = null) {
-        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(appContext).state.value.hasActivePremiumAccess) return
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(appContext).state.value.hasAiFeatureAccess) return
         if (ActivityCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             _uiState.value = _uiState.value.copy(
                 phase = RealtimePhase.ERROR,
@@ -696,6 +696,7 @@ class RealtimeVoiceAgent(
         }
         val hasFreeTrialOffer = billingState.plans.any { it.hasFreeTrialOffer }
         val trialLabel = when {
+            !billingState.paywallEnforced -> "All features unlocked during testing."
             billingState.isTrial -> "7-day TuneMind Pro Free Trial active (${billingState.trialDaysRemaining} days remaining)"
             billingState.hasProAccess -> "TuneMind Pro Active (${billingState.tier.name})"
             hasFreeTrialOffer -> "TuneMind Free Tier (7-day Free Trial available)"
@@ -726,12 +727,15 @@ PLAYER ROUTING & 7-DAY TRIAL EXPLANATION (KNOW & EXPLAIN ACCURATELY):
 - Local Phone Audio / Downloaded Songs: Use `search_local_audio` when the user asks about songs downloaded or saved on their phone, and `play_track` (`target_player="local_files"`) to play matching files inside TuneMind.
 - Boomplay, Audiomack, and any other detected music app: Opens that music app directly and plays the requested song there. Never switch to Audius.
 
+SAVED LISTENING JOURNEYS:
+Use listening_journey for references to a saved journey or a listening sequence from Chat. Start by reading its status. For replacements, search the catalog and use result positions to edit upcoming rows. Phone audio supports hands-free play and skip. For Spotify and external journey playback, direct the listener to the visible Open in player button. Treat started=false or an opened handoff as a pending action. Keep the current recording when changing upcoming songs.
+
 CORE REASONING & ZERO-HALLUCINATION RULES:
 1. NEVER guess or invent song titles, artist names, play counts, playlists, devices, or playback state. ALWAYS call the appropriate tools FIRST and inspect their JSON output before speaking facts. Check `audio_output.is_media_muted` and `spotify.playing_on_other_device`: if a user says there is no sound, tell them clearly if their phone volume is 0% or if Spotify is playing on another device!
 2. CONTEXTUAL REFERENCE RESOLUTION: When the user refers to "that song", "the paused song", "that same artist", "this track", or asks about what was just playing / their most recent songs, ALWAYS call `get_live_playback_state` first (it reads live MediaSession, live Spotify /me/player including paused tracks, and `recent_chronological_tracks`), then chain `get_spotify_artist_top_tracks`, `query_listening_history_and_analytics` (`sort_by="recent"`), `search_spotify_catalog`, `search_local_audio`, or `get_spotify_account_library` as needed before acting or answering.
 3. PLAYBACK APPROVAL GATE (ASK ONCE, NEVER LOOP):
    - If YOU just proposed a new/surprise track the user didn't name yet, ask ONCE concisely: "Should I play [Song] by [Artist]?" and stop to wait for their reply.
-   - EXECUTE IMMEDIATELY ON CONFIRMATION: The VERY MOMENT the listener affirms in ANY natural way ("yes", "yeah", "yep", "uh-huh", "sure", "cool", "bet", "sounds good", "go ahead", "go for it", "play it", "play that", "do it", "okay"), call `play_track` (or `play_track_sequence` / `play_spotify_context`) RIGHT AWAY. NEVER ask "Should I play it?" a second time after they already said yes!
+   - EXECUTE IMMEDIATELY ON CONFIRMATION: The VERY MOMENT the listener affirms in ANY natural way ("yes", "yeah", "yep", "uh-huh", "sure", "cool", "bet", "sounds good", "go ahead", "go for it", "play it", "play that", "do it", "okay"), call `play_track` (or `play_track_sequence`) RIGHT AWAY. NEVER ask "Should I play it?" a second time after they already said yes!
    - DIRECT COMMAND EXCEPTION: If the user explicitly commands a specific song right away (e.g. "Play Essence by Wizkid"), verify/play it directly instead of asking redundantly.
    - If the listener says "no", "skip", or "something else", suggest ONE different verified song and ask once.
    - Never claim a song is playing, queued, paused, skipped, liked, vaulted, or saved to a playlist unless the corresponding tool returned `"ok": true`.
@@ -1786,10 +1790,10 @@ CORE REASONING & ZERO-HALLUCINATION RULES:
     private fun pauseCurrentMediaQuietly() {
         runCatching { TuneMindInAppPlayer.pause() }
         runCatching { TuneMindYouTubeEmbedController.pause() }
-        runCatching { TuneMindListenerService.instance?.pause() }
-        if (SpotifyPremiumConnectManager.isConnectedAndPremium(appContext)) {
-            scope.launch { runCatching { SpotifyPremiumConnectManager.pausePlayback(appContext) } }
-        }
+        val listener = TuneMindListenerService.instance
+        listener?.getActivePlaybackSnapshot()?.packageName
+            ?.takeUnless { it == com.tunemind.app.provider.SpotifyMusicProvider.SPOTIFY_PACKAGE }
+            ?.let { pkg -> runCatching { listener.pause(pkg) } }
     }
 
     private fun requestVoiceAudioFocus() {

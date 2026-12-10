@@ -68,7 +68,7 @@ object ForYouWildcardClient {
         region: WildcardRegion = getSelectedRegion(context)
     ): ForYouWildcard? = withContext(Dispatchers.IO) {
         val billing = TuneMindBillingManager.getInstance(context)
-        if (!billing.state.value.hasActivePremiumAccess) return@withContext null
+        if (!billing.state.value.hasAiFeatureAccess) return@withContext null
         val token = TuneMindAuthSessionManager.getInstance(context).getAccessToken()
         if (token.isBlank()) return@withContext null
         val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(context).ifBlank { BuildConfig.TUNEMIND_BASE_URL }

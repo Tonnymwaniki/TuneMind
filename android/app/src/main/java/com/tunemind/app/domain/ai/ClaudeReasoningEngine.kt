@@ -623,7 +623,7 @@ object ClaudeReasoningEngine {
         onLearningSummaryUpdated: ((ForYouLearningSummary) -> Unit)? = null,
         onBillingRestriction: ((code: String, message: String) -> Unit)? = null
     ): List<AiRecommendationEntity> = withContext(Dispatchers.IO) {
-        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasActivePremiumAccess) {
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasAiFeatureAccess) {
             return@withContext emptyList()
         }
         val observedArtists = (recentTracks.mapNotNull { it.artist } + listOfNotNull(nowPlayingArtist))

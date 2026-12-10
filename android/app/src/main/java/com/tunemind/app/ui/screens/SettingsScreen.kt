@@ -230,7 +230,7 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .clickable {
                             vm.openPaywall(
-                                reason = if (billingState.hasProAccess) null
+                                reason = if (!billingState.paywallEnforced || billingState.hasProAccess) null
                                 else "Pro ($4.99 / KSh 649) & Ultra ($14.99 / KSh 1,951) unlock Voice, Chat & For You.",
                                 focusTopUps = billingState.isNearDailyLimit
                             )
@@ -252,11 +252,13 @@ fun SettingsScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             val planTitle = when {
+                                !billingState.paywallEnforced -> "All features unlocked"
                                 billingState.hasUltraAccess -> "TuneMind Ultra Active"
                                 billingState.hasProAccess -> "TuneMind Pro Active"
                                 else -> "Free Core · Upgrade to Pro or Ultra"
                             }
                             val planDesc = when {
+                                !billingState.paywallEnforced -> "Free access during testing"
                                 billingState.hasProAccess && billingState.hasAnyBoostBalance ->
                                     "${billingState.dailyAgentUsed}/${billingState.dailyAgentLimit} chats today · +${billingState.boostVoiceMinutesRemaining}m Voice Boost active"
                                 billingState.hasProAccess && billingState.dailyAgentLimit > 0 ->

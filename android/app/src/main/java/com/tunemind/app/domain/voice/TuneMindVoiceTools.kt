@@ -1,5 +1,11 @@
 package com.tunemind.app.domain.voice
 
+import com.tunemind.app.data.local.ListeningJourney
+import com.tunemind.app.data.local.ListeningJourneyStore
+import com.tunemind.app.data.local.journeyTrackKey
+import com.tunemind.app.domain.execution.PlaylistTrackInput
+import com.tunemind.app.provider.ListeningJourneyPlayback
+
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -90,6 +96,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
     }
 
     private val appContext: Context = host.context.applicationContext
+    @Volatile private var journeyCatalog: Pair<String, List<PlaylistTrackInput>>? = null
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -99,7 +106,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
     }
 
     private val registryMap: Map<String, RealtimeToolDescriptor> by lazy {
-        buildDescriptors().associateBy { it.name }
+        buildDescriptors()
+            .filterNot { it.name in setOf("play_spotify_context", "queue_spotify_track", "set_spotify_track_like") }
+            .associateBy { it.name }
     }
 
     fun getStatusLabel(toolName: String): String =
@@ -297,6 +306,22 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
 
     private fun buildDescriptors(): List<RealtimeToolDescriptor> = listOf(
         RealtimeToolDescriptor(
+            name = "listening_journey",
+            description = "Work on the account's saved Chat journey. Read it with status. Use play_phone_audio or skip_phone_audio for local files only. Use search to find verified replacements, then replace_upcoming with selected result positions. External playback always needs the listener's button tap.",
+            statusLabel = "Working on your listening journey",
+            parametersSchema = schemaObj(
+                mapOf(
+                    "action" to prop("string", "Journey action", listOf("status", "play_phone_audio", "skip_phone_audio", "search", "replace_upcoming")),
+                    "query" to prop("string", "Catalog search for replacement songs, usually a song or artist and scene."),
+                    "start_position" to prop("integer", "First journey row to replace, counted from 1. Must be after the current track."),
+                    "result_positions" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "integer"))
+                        .put("description", "Positions from the latest search result, counted from 1, in the desired order.")
+                ),
+                required = listOf("action")
+            ),
+            executor = ::execListeningJourney
+        ),
+        RealtimeToolDescriptor(
             name = "get_live_playback_state",
             description = "Inspect what song/artist/player is currently playing or just paused across active Android MediaSessions, in-app players, Spotify Connect devices, installed music apps, default player setting, and sleep timer.",
             statusLabel = "Checking live playback & devices",
@@ -327,7 +352,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         ),
         RealtimeToolDescriptor(
             name = "play_track",
-            description = "Play a verified song right now on the user's chosen/default player (waking Spotify silently via Connect when connected, YouTube inside TuneMind, or local phone files). Call this IMMEDIATELY after the user confirms your suggestion (e.g. 'yes', 'yeah', 'sure', 'play it', 'okay') or when the user directly asks to play a specific named song — NEVER re-ask for confirmation after they already said yes.",
+            description = "Play a verified song on the user's supported default player or their local phone files. Call this IMMEDIATELY after the user confirms your suggestion (e.g. 'yes', 'yeah', 'sure', 'play it', 'okay') or when the user directly asks to play a specific named song — NEVER re-ask for confirmation after they already said yes.",
             statusLabel = "Launching track playback",
             parametersSchema = schemaObj(
                 props = mapOf(
@@ -520,14 +545,14 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         ),
         RealtimeToolDescriptor(
             name = "manage_tunemind_playlists",
-            description = "Read or mutate TuneMind-owned Room playlists: list, get_tracks, create, add_tracks, remove_track, rename, delete, play, or export_to_spotify.",
+            description = "Read or mutate TuneMind-owned Room playlists: list, get_tracks, create, add_tracks, remove_track, rename, delete, play.",
             statusLabel = "Managing TuneMind playlists",
             parametersSchema = schemaObj(
                 props = mapOf(
                     "operation" to prop(
                         "string",
                         "Playlist operation.",
-                        listOf("list", "get_tracks", "create", "add_tracks", "remove_track", "rename", "delete", "play", "export_to_spotify")
+                        listOf("list", "get_tracks", "create", "add_tracks", "remove_track", "rename", "delete", "play")
                     ),
                     "playlist_name" to prop("string", "Target playlist name."),
                     "playlist_id" to prop("string", "Optional playlist ID."),
@@ -832,17 +857,100 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         }
     }
 
+    private suspend fun execListeningJourney(args: JSONObject): JSONObject {
+        val owner = ListeningJourneyStore.owner(appContext) ?: return errorResult("Sign in to use a saved journey.")
+        val journey = ListeningJourneyStore.active(appContext) ?: return errorResult("Save a listening journey in Chat first.")
+        return when (args.optString("action")) {
+            "status" -> journeyResult(journey)
+            "play_phone_audio", "skip_phone_audio" -> {
+                val result = if (args.optString("action") == "play_phone_audio") {
+                    ListeningJourneyPlayback.playLocal(appContext, journey)
+                } else ListeningJourneyPlayback.skipLocal(appContext, journey)
+                if (ListeningJourneyStore.owner(appContext) != owner) return errorResult("The account changed.")
+                val current = ListeningJourneyStore.active(appContext) ?: return errorResult("No active journey.")
+                journeyResult(current).put("started", result is PlaybackLaunchResult.DirectPlaybackLaunched)
+                    .put("detail", result.message)
+            }
+            "search" -> {
+                journeyCatalog = null
+                val query = args.optString("query").trim().take(200)
+                if (query.isBlank()) return errorResult("A song, artist or scene is needed to search.")
+                val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(appContext).trimEnd('/')
+                val encoded = URLEncoder.encode(query, "UTF-8")
+                val kidsSafe = AgentSettingsStore.isKidsModeEnabled(appContext)
+                val request = Request.Builder()
+                    .url("$baseUrl/api/v1/music/search?q=$encoded&type=track&limit=10&kids_safe=$kidsSafe").build()
+                val found = httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return errorResult("The music catalog is temporarily unavailable.")
+                    val rows = JSONObject(response.body?.string().orEmpty()).optJSONArray("tracks") ?: JSONArray()
+                    buildList {
+                        for (i in 0 until rows.length()) {
+                            val row = rows.optJSONObject(i) ?: continue
+                            val title = row.optString("title").trim()
+                            val artist = row.optString("artist").trim()
+                            if (title.isBlank() || artist.isBlank()) continue
+                            add(PlaylistTrackInput(
+                                title = title, artist = artist,
+                                album = row.optString("album").ifBlank { null },
+                                genre = row.optString("genre").ifBlank { null },
+                                track_id = row.optString("trackId").ifBlank { null },
+                                album_art_url = row.optString("albumArtUrl").takeIf { it.startsWith("https://") },
+                                ytm_video_id = row.optString("ytmVideoId").ifBlank { null },
+                                reason = "Added to the journey in Voice"
+                            ))
+                        }
+                    }.distinctBy(::journeyTrackKey)
+                }
+                if (ListeningJourneyStore.owner(appContext) != owner) return errorResult("The account changed.")
+                if (found.isEmpty()) return errorResult("The catalog returned no matching songs.")
+                journeyCatalog = owner to found
+                JSONObject().put("ok", true).put("matches", JSONArray().apply {
+                    found.forEachIndexed { index, track ->
+                        put(JSONObject().put("position", index + 1).put("title", track.title)
+                            .put("artist", track.artist).put("genre", track.genre))
+                    }
+                })
+            }
+            "replace_upcoming" -> {
+                val catalog = journeyCatalog?.takeIf { it.first == owner }?.second
+                    ?: return errorResult("Search the music catalog before editing the journey.")
+                val positions = args.optJSONArray("result_positions") ?: return errorResult("Select the search result positions.")
+                if (positions.length() !in 1..10) return errorResult("Select up to ten replacement songs.")
+                val replacements = List(positions.length()) { index ->
+                    catalog.getOrNull(positions.optInt(index) - 1)
+                        ?: return errorResult("Select valid catalog result positions.")
+                }
+                val start = args.optInt("start_position") - 1
+                val edited = ListeningJourneyStore.update(appContext, journey) {
+                    it.replaceUpcoming(start, replacements.size, replacements)
+                } ?: return errorResult("Only upcoming songs can change. Select unique tracks that fit in the remaining rows.")
+                journeyResult(edited)
+            }
+            else -> errorResult("Choose a listening journey action.")
+        }
+    }
+
+    private fun journeyResult(journey: ListeningJourney): JSONObject = JSONObject()
+        .put("ok", true).put("journey", journey.title)
+        .put("current_position", if (journey.nextTrack != null) journey.position + 1 else JSONObject.NULL)
+        .put("tracks", JSONArray().apply {
+            journey.tracks.forEachIndexed { index, track ->
+                put(JSONObject().put("position", index + 1).put("title", track.title).put("artist", track.artist))
+            }
+        })
+
     private suspend fun execControlPlayback(args: JSONObject): JSONObject {
         val cmd = args.optString("command").trim().lowercase()
         val listener = TuneMindListenerService.instance
         val snapPkg = listener?.getActivePlaybackSnapshot()?.packageName
+            ?.takeUnless { it == SpotifyMusicProvider.SPOTIFY_PACKAGE }
 
         val ok: Boolean = when (cmd) {
             "pause" -> {
                 var handled = false
                 if (TuneMindInAppPlayer.hasActiveTrack()) { TuneMindInAppPlayer.pause(); handled = true }
                 if (TuneMindYouTubeEmbedController.hasActiveVideo()) { TuneMindYouTubeEmbedController.pause(); handled = true }
-                if (listener?.pause(snapPkg) == true) handled = true
+                if (snapPkg != null && listener?.pause(snapPkg) == true) handled = true
                 if (handled) host.onPauseUiSync()
                 handled
             }
@@ -850,7 +958,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 var handled = false
                 if (TuneMindInAppPlayer.hasActiveTrack() && TuneMindInAppPlayer.resume()) handled = true
                 if (!handled && TuneMindYouTubeEmbedController.hasActiveVideo() && TuneMindYouTubeEmbedController.resume()) handled = true
-                if (!handled && listener?.play(snapPkg) == true) handled = true
+                if (!handled && snapPkg != null && listener?.play(snapPkg) == true) handled = true
                 if (!handled) {
                     val liveSnap = execGetLivePlaybackState().optJSONObject("now_playing")
                     val pausedTitle = liveSnap?.optString("title").orEmpty().takeIf { it.isNotBlank() && it != "Nothing active" }
@@ -869,10 +977,10 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 handled
             }
             "next" -> {
-                listener?.skipNext(snapPkg) == true
+                snapPkg != null && listener?.skipNext(snapPkg) == true
             }
             "previous" -> {
-                listener?.skipPrev(snapPkg) == true
+                snapPkg != null && listener?.skipPrev(snapPkg) == true
             }
             "seek_to_ms", "seek_delta_ms" -> {
                 val absMs = if (args.has("position_ms") && !args.isNull("position_ms")) args.optLong("position_ms") else null
@@ -886,7 +994,7 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                         val dest = (absMs ?: (TuneMindInAppPlayer.positionMsFlow.value + (deltaMs ?: 0L))).coerceAtLeast(0L)
                         TuneMindInAppPlayer.seekTo(dest); true
                     }
-                    listener != null -> {
+                    snapPkg != null && listener != null -> {
                         val cur = listener.getActivePlaybackSnapshot(snapPkg)?.positionMs ?: 0L
                         listener.seekTo(snapPkg, (absMs ?: (cur + (deltaMs ?: 0L))).coerceAtLeast(0L))
                     }
@@ -937,6 +1045,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             else -> registry.getPreferredProviderId()
         }
         val provider = registry.getProvider(resolvedProviderId)
+        if (provider.providerId == SpotifyMusicProvider.PROVIDER_ID) {
+            return errorResult("Use the Open in Spotify button to play that track.")
+        }
         val targetPkg = provider.packageName.ifBlank { resolvedProviderId }
         val searchQuery = listOf(rawTitle, rawArtist).filter { it.isNotBlank() }.joinToString(" ")
         val verifiedUri = MusicPlayerAutoLauncher.extractSpotifyTrackUri(rawUri)
@@ -1154,116 +1265,11 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         }
 
         val registry = MusicProviderRegistry.getInstance(appContext)
-        val spotifyConnected = SpotifyPremiumConnectManager.isConnected(appContext)
-        val useSpotify = explicitPlayer.contains("spotify", true) ||
-            (explicitPlayer.isBlank() && (registry.getPreferredProviderId() == SpotifyMusicProvider.PROVIDER_ID || spotifyConnected))
-
-        // Enqueue into TuneMind's Up Next queue for UI visibility
-        host.onEnqueueUpNextTracks(finalTracks.map { Triple(it.title, it.artist, it.spotifyUri) })
-
-        if (useSpotify && SpotifyPremiumConnectManager.isConnectedAndPremium(appContext)) {
-            finalTracks.forEach { st ->
-                if (st.spotifyUri.isNullOrBlank()) {
-                    st.spotifyUri = SpotifyPremiumConnectManager.searchExactTrackUri(
-                        context = appContext,
-                        title = st.title,
-                        artist = st.artist,
-                        query = "${st.title} ${st.artist}".trim()
-                    )
-                }
-            }
-            val uris = finalTracks.mapNotNull { it.spotifyUri }.distinct()
-            if (uris.isNotEmpty()) {
-                val token = SpotifyPremiumConnectManager.refreshAccessTokenIfNeeded(appContext)
-                var multiPlaySuccess = false
-                if (!token.isNullOrBlank()) {
-                    val putBody = JSONObject().put("uris", JSONArray(uris))
-                        .toString()
-                        .toRequestBody("application/json; charset=utf-8".toMediaType())
-                    val req = Request.Builder()
-                        .url("$SPOTIFY_API_BASE/me/player/play")
-                        .header("Authorization", "Bearer $token")
-                        .put(putBody)
-                        .build()
-                    runCatching {
-                        httpClient.newCall(req).execute().use { resp ->
-                            multiPlaySuccess = resp.isSuccessful || resp.code == 204 || resp.code == 202
-                        }
-                    }
-                }
-
-                if (!multiPlaySuccess) {
-                    // Cold-wake Spotify onto track #1, then queue tracks #2..N (or send uris array once awake)
-                    val first = finalTracks.first()
-                    val firstPlay = execPlayTrack(JSONObject().apply {
-                        put("title", first.title)
-                        put("artist", first.artist)
-                        if (!first.spotifyUri.isNullOrBlank()) put("spotify_uri", first.spotifyUri)
-                        if (explicitPlayer.isNotBlank()) put("target_player", explicitPlayer)
-                    })
-                    if (firstPlay.optBoolean("ok", false)) {
-                        val refreshedToken = SpotifyPremiumConnectManager.refreshAccessTokenIfNeeded(appContext)
-                        var replayedMulti = false
-                        if (!refreshedToken.isNullOrBlank() && uris.size > 1) {
-                            val putBody = JSONObject().put("uris", JSONArray(uris))
-                                .toString()
-                                .toRequestBody("application/json; charset=utf-8".toMediaType())
-                            val req = Request.Builder()
-                                .url("$SPOTIFY_API_BASE/me/player/play")
-                                .header("Authorization", "Bearer $refreshedToken")
-                                .put(putBody)
-                                .build()
-                            runCatching {
-                                httpClient.newCall(req).execute().use { resp ->
-                                    replayedMulti = resp.isSuccessful || resp.code == 204 || resp.code == 202
-                                }
-                            }
-                        }
-                        if (!replayedMulti) {
-                            finalTracks.drop(1).forEach { nextTrack ->
-                                if (!nextTrack.spotifyUri.isNullOrBlank()) {
-                                    SpotifyPremiumConnectManager.queueTrack(
-                                        context = appContext,
-                                        title = nextTrack.title,
-                                        artist = nextTrack.artist,
-                                        spotifyUri = nextTrack.spotifyUri
-                                    )
-                                }
-                            }
-                        }
-                        multiPlaySuccess = true
-                    }
-                } else {
-                    val first = finalTracks.first()
-                    MusicPlayerAutoLauncher.recordDispatchedTrack(first.title)
-                    host.onTrackDispatched(first.title, first.artist, "com.spotify.music")
-                }
-
-                if (multiPlaySuccess) {
-                    finalTracks.firstOrNull()?.let { first ->
-                        MusicPlayerAutoLauncher.recordDispatchedTrack(first.title)
-                        host.onTrackDispatched(first.title, first.artist, "com.spotify.music")
-                    }
-                    val arr = JSONArray()
-                    finalTracks.forEachIndexed { idx, st ->
-                        recordAgentServedTrack(st.title, st.artist)
-                        arr.put(JSONObject().apply {
-                            put("position", idx + 1)
-                            put("title", st.title)
-                            put("artist", st.artist)
-                            put("spotify_uri", st.spotifyUri ?: "")
-                        })
-                    }
-                    return JSONObject().apply {
-                        put("ok", true)
-                        put("played_count", finalTracks.size)
-                        put("target_player", "Spotify")
-                        put("tracks", arr)
-                        put("detail", "Playing ${finalTracks.size} tracks in sequence on Spotify starting with '${finalTracks.first().title}'.")
-                    }
-                }
-            }
+        val target = explicitPlayer.ifBlank { registry.getPreferredProviderId() }
+        if (target.contains("spotify", ignoreCase = true)) {
+            return errorResult("Use the Open in Spotify button. Voice can play downloaded journey tracks in TuneMind.")
         }
+        host.onEnqueueUpNextTracks(finalTracks.map { Triple(it.title, it.artist, it.spotifyUri) })
 
         // Fallback for non-Spotify / in-app players: launch #1 cleanly; #2..N are already in TuneMind Up Next queue
         val first = finalTracks.first()
@@ -2131,19 +2137,10 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             "play" -> {
                 val pl = findPlaylist() ?: return errorResult("Playlist '$pName' not found.")
                 val spId = SpotifyLibrarySyncEngine.extractSpotifyPlaylistId(pl.playlistId)
-                if (!spId.isNullOrBlank() && SpotifyPremiumConnectManager.isConnectedAndPremium(appContext)) {
-                    return execPlaySpotifyContext(JSONObject().put("context_uri", "spotify:playlist:$spId").put("label", pl.name))
-                }
+                if (!spId.isNullOrBlank()) return errorResult("Open the Spotify playlist from TuneMind Playlists.")
                 val first = pDao.getTracksForPlaylistOnce(pl.playlistId).firstOrNull()
                     ?: return errorResult("Playlist '${pl.name}' has no tracks.")
                 execPlayTrack(JSONObject().put("title", first.title).put("artist", first.artist).put("spotify_uri", first.externalUri))
-            }
-            "export_to_spotify" -> {
-                val pl = findPlaylist() ?: return errorResult("Playlist '$pName' not found.")
-                val tracks = pDao.getTracksForPlaylistOnce(pl.playlistId)
-                val pairs = tracks.map { Triple(it.title, it.artist, it.externalUri) }
-                val res = SpotifyPremiumConnectManager.exportPlaylistToSpotify(appContext, pl.name, pl.description, pairs)
-                JSONObject().put("ok", res.success).put("playlist_name", pl.name).put("detail", res.message)
             }
             else -> errorResult("Unknown playlist operation '$op'")
         }

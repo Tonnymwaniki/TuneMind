@@ -2024,7 +2024,9 @@ class TuneMindViewModel : ViewModel() {
         } else {
             _homeState.value.nowPlaying?.artist
         }
-        if (!activeTitle.isNullOrBlank()) {
+        val playing = if (inAppCurrent) com.tunemind.app.provider.TuneMindInAppPlayer.isPlaying()
+            else _homeState.value.nowPlaying?.isPlaying == true && manualActiveTrackOverride == null
+        if (playing && !activeTitle.isNullOrBlank()) {
             recordConsumedQueueTrack(activeTitle, activeArtist)
         }
 
@@ -2637,6 +2639,7 @@ class TuneMindViewModel : ViewModel() {
             }
             val ctx = AppHolder.context
             if (ctx != null &&
+                !com.tunemind.app.provider.ListeningJourneyPlayback.ownsLocalPlayback() &&
                 System.currentTimeMillis() >= explicitTrackSuppressedUntilMs &&
                 com.tunemind.app.domain.voice.AgentSettingsStore.isUpNextAutoOverrideEnabled(ctx)
             ) {
@@ -5191,7 +5194,7 @@ class TuneMindViewModel : ViewModel() {
     }
 
     fun ensureTodayForYouLoaded() {
-        if (!_isForYouAiEnabled.value || !_billingState.value.hasActivePremiumAccess) return
+        if (!_isForYouAiEnabled.value || !_billingState.value.hasAiFeatureAccess) return
         if (_isDiscovering.value || forYouDiscoveryJob?.isActive == true) return
         val todayMidnightKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
         val liveToday = _aiDiscoveryCrate.value.filter {
@@ -5217,7 +5220,7 @@ class TuneMindViewModel : ViewModel() {
      * evaluates previous drop outcomes and fetches each of the three modes.
      */
     fun triggerChronoDiscovery(forceRefresh: Boolean = false) {
-        if (!_isForYouAiEnabled.value || !_billingState.value.hasActivePremiumAccess) {
+        if (!_isForYouAiEnabled.value || !_billingState.value.hasAiFeatureAccess) {
             _isDiscovering.value = false
             return
         }

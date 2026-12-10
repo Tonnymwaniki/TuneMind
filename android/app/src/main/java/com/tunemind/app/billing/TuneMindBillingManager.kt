@@ -77,6 +77,7 @@ data class TopUpPackUiModel(
 
 data class BillingUiState(
     val tier: TuneMindTier = TuneMindTier.FREE,
+    val paywallEnforced: Boolean = true,
     val hasProAccess: Boolean = false,
     val hasUltraAccess: Boolean = false,
     val isTrial: Boolean = false,
@@ -117,6 +118,9 @@ data class BillingUiState(
         get() = (hasProAccess || tier == TuneMindTier.PRO || tier == TuneMindTier.ULTRA) &&
             premiumAccessUntilMs > System.currentTimeMillis()
 
+    val hasAiFeatureAccess: Boolean
+        get() = !paywallEnforced || hasActivePremiumAccess
+
     val hasAnyBoostBalance: Boolean
         get() = boostVoiceMinutesRemaining > 0 ||
             boostResearchRemaining > 0 ||
@@ -125,7 +129,7 @@ data class BillingUiState(
 
     val isNearDailyLimit: Boolean
         get() {
-            if (!hasActivePremiumAccess) return false
+            if (!paywallEnforced || !hasActivePremiumAccess) return false
             val agentHot = dailyAgentLimit > 0 && dailyAgentUsed >= (dailyAgentLimit * 0.8f).toInt()
             val voiceHot = dailyVoiceMinutesLimit > 0 && dailyVoiceMinutesUsed >= (dailyVoiceMinutesLimit * 0.75f).toInt()
             return agentHot || voiceHot
@@ -731,6 +735,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val boostJson = entJson.optJSONObject("boostWallet")
         val next = _state.value.copy(
             tier = tier,
+            paywallEnforced = entJson.optBoolean("paywallEnforced", true),
             hasProAccess = entJson.optBoolean("hasProAccess", tier != TuneMindTier.FREE),
             hasUltraAccess = entJson.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
             isTrial = false,
@@ -781,6 +786,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         runCatching {
             val obj = JSONObject().apply {
                 put("tier", s.tier.name)
+                put("paywallEnforced", s.paywallEnforced)
                 put("hasProAccess", s.hasProAccess)
                 put("hasUltraAccess", s.hasUltraAccess)
                 put("planId", s.activePlanId ?: "")
@@ -821,6 +827,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             val tier = runCatching { TuneMindTier.valueOf(tierStr) }.getOrDefault(TuneMindTier.FREE)
             BillingUiState(
                 tier = tier,
+                paywallEnforced = obj.optBoolean("paywallEnforced", true),
                 hasProAccess = obj.optBoolean("hasProAccess", tier != TuneMindTier.FREE),
                 hasUltraAccess = obj.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
                 isTrial = false,

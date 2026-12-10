@@ -1,10 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
 import { SubscriptionEntitlementStore } from '../domain/billing/SubscriptionEntitlementStore';
 
-/** Requires a signed-in account with an active Pro or Pro trial entitlement. */
+/** Checks the subscription when the paywall is enabled. */
 export async function requirePremium(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!req.authUser) {
-    res.status(401).json({ status: 'sign_in_required', message: 'Sign in to use TuneMind Pro.' });
+    res.status(401).json({ status: 'sign_in_required', message: 'Sign in to use this feature.' });
+    return;
+  }
+  if (!SubscriptionEntitlementStore.isPaywallEnforced()) {
+    next();
     return;
   }
   try {

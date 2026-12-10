@@ -40,7 +40,7 @@ class ForYouDailyDropWorker(
                 return@withContext Result.success()
             }
             val billing = com.tunemind.app.billing.TuneMindBillingManager.getInstance(applicationContext)
-            if (!billing.state.value.hasActivePremiumAccess) {
+            if (!billing.state.value.hasAiFeatureAccess) {
                 scheduleNextMidnightDrop(applicationContext, replaceExisting = true)
                 return@withContext Result.success()
             }

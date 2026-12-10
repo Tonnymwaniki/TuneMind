@@ -54,7 +54,7 @@ fun TuneMindUpgradePromptBanner(
 ) {
     val showQuotaWarning = billingState.hasActivePremiumAccess && billingState.isNearDailyLimit
     val showFreePromo = !billingState.hasActivePremiumAccess
-    val shouldShow = visible && (showQuotaWarning || showFreePromo)
+    val shouldShow = visible && billingState.paywallEnforced && (showQuotaWarning || showFreePromo)
 
     val cyan = DeepObsidianAmber.PrimaryAccent
     val violet = DeepObsidianAmber.SecondaryAccent

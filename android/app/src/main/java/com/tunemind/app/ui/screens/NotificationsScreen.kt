@@ -325,7 +325,7 @@ fun NotificationsScreen(
                         }
                     )
                 )
-            } else if (!billingState.hasActivePremiumAccess) {
+            } else if (billingState.paywallEnforced && !billingState.hasActivePremiumAccess) {
                 add(
                     TuneMindAlertItem(
                         id = "upgrade_plans_offer",

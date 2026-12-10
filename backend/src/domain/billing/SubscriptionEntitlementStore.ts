@@ -66,6 +66,7 @@ export interface BoostWalletBalance {
 
 export interface UserEntitlementSnapshot {
   userId: string;
+  paywallEnforced: boolean;
   tier: SubscriptionTier;
   hasProAccess: boolean;
   hasUltraAccess: boolean;
@@ -382,8 +383,8 @@ export class SubscriptionEntitlementStore {
   }
 
   public static isPaywallEnforced(): boolean {
-    const flag = (process.env.ENFORCE_PRO_PAYWALL || 'true').trim().toLowerCase();
-    return flag !== 'false' && flag !== '0';
+    const flag = (process.env.ENFORCE_PRO_PAYWALL || '').trim().toLowerCase();
+    return flag === 'true' || flag === '1';
   }
 
   private static resolveLimitsForTier(tier: SubscriptionTier) {
@@ -638,6 +639,7 @@ export class SubscriptionEntitlementStore {
 
     return {
       userId: cleanId,
+      paywallEnforced: this.isPaywallEnforced(),
       tier: effectiveTier,
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'ULTRA',
       hasUltraAccess: effectiveTier === 'ULTRA',
@@ -682,7 +684,7 @@ export class SubscriptionEntitlementStore {
     const units = Math.max(1, options?.units ?? 1);
     const shouldConsume = options?.consume !== false;
 
-    if (!this.isPaywallEnforced()) {
+    if (!ent.paywallEnforced) {
       return { allowed: true, consumedFrom: 'plan_allowance', entitlement: ent };
     }
 

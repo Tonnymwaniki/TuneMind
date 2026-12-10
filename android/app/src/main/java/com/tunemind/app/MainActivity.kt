@@ -1,5 +1,9 @@
 package com.tunemind.app
 
+import com.tunemind.app.data.local.ListeningJourneyStore
+import com.tunemind.app.domain.execution.PlaylistTrackInput
+import com.tunemind.app.provider.ListeningJourneyPlayback
+
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -376,11 +380,17 @@ open class MainActivity : ComponentActivity() {
             if (remaining > 0) kotlinx.coroutines.delay(remaining)
             premiumExpired = true
         }
-        val hasPremiumAi = !premiumExpired && authSession.isSupabaseAuthenticated && billingState.hasActivePremiumAccess
-        val requirePremiumAi: () -> Boolean = {
-            val allowed = authSession.isSupabaseAuthenticated && billingState.hasActivePremiumAccess
-            if (!allowed) vm.openPaywall("For You, Chat and Voice are included with TuneMind Pro & Ultra.", focusTopUps = false)
-            allowed
+        val hasAiFeatureAccess = authSession.isSupabaseAuthenticated &&
+            (!billingState.paywallEnforced || (!premiumExpired && billingState.hasActivePremiumAccess))
+        val requireAiFeatureAccess: () -> Boolean = {
+            if (!authSession.isSupabaseAuthenticated) {
+                com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Sign in", "Sign in to use this feature.")
+                false
+            } else {
+                val allowed = billingState.hasAiFeatureAccess
+                if (!allowed) vm.openPaywall("For You, Chat and Voice are included with TuneMind Pro & Ultra.", focusTopUps = false)
+                allowed
+            }
         }
         val showPaywallSheet by vm.showPaywallSheet.collectAsState()
         val paywallTriggerReason by vm.paywallTriggerReason.collectAsState()
@@ -1255,7 +1265,15 @@ open class MainActivity : ComponentActivity() {
         val accountThinkingSteps by agentVoiceManager.thinkingStepsFlow.collectAsState()
         val accountChatThreads by agentVoiceManager.savedChatThreadsFlow.collectAsState()
         val activeChatThreadId by agentVoiceManager.activeChatThreadIdFlow.collectAsState()
-        val chatOwner = authSession.userId.takeIf { hasPremiumAi && it.isNotBlank() }
+        val chatOwner = authSession.userId.takeIf { hasAiFeatureAccess && it.isNotBlank() }
+        val savedJourneyState by ListeningJourneyStore.state.collectAsState()
+        val journey = savedJourneyState.journey.takeIf { chatOwner != null && savedJourneyState.owner == chatOwner }
+        val localJourneyPosition by ListeningJourneyPlayback.localPosition.collectAsState()
+        LaunchedEffect(context, chatOwner) {
+            ListeningJourneyPlayback.initialize(context)
+            ListeningJourneyPlayback.stopForAccountChange()
+            ListeningJourneyStore.bind(context, chatOwner)
+        }
         val boundChatOwner by agentVoiceManager.chatOwnerFlow.collectAsState()
         val chatMessages = if (boundChatOwner == chatOwner) accountChatMessages else emptyList()
         val thinkingSteps = if (boundChatOwner == chatOwner) accountThinkingSteps else emptyList()
@@ -1263,8 +1281,8 @@ open class MainActivity : ComponentActivity() {
         androidx.compose.runtime.LaunchedEffect(agentVoiceManager, chatOwner) {
             agentVoiceManager.bindChatAccount(chatOwner)
         }
-        LaunchedEffect(hasPremiumAi) {
-            if (!hasPremiumAi) {
+        LaunchedEffect(hasAiFeatureAccess) {
+            if (!hasAiFeatureAccess) {
                 showAgentCompanionScreen = false
                 if (realtimeVoiceAgent.uiState.value.isSessionActive ||
                     realtimeVoiceAgent.uiState.value.phase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING
@@ -1289,7 +1307,7 @@ open class MainActivity : ComponentActivity() {
             contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
         ) { granted ->
             if (granted) {
-                if (!requirePremiumAi()) return@rememberLauncherForActivityResult
+                if (!requireAiFeatureAccess()) return@rememberLauncherForActivityResult
                 agentVoiceManager.setForegroundActive(false)
                 realtimeVoiceAgent.startSession()
             } else {
@@ -1334,7 +1352,7 @@ open class MainActivity : ComponentActivity() {
         LaunchedEffect(pendingOpenVoiceOrb) {
             if (pendingOpenVoiceOrb) {
                 pendingOpenVoiceOrbFlow.value = false
-                if (!requirePremiumAi()) return@LaunchedEffect
+                if (!requireAiFeatureAccess()) return@LaunchedEffect
                 val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
                     android.Manifest.permission.RECORD_AUDIO
@@ -1403,6 +1421,7 @@ open class MainActivity : ComponentActivity() {
                 when (event) {
                     androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
                         orchestrator.start()
+                        ListeningJourneyStore.refresh(context)
                         agentVoiceManager.setForegroundActive(true)
                         vm.setUiForegroundActive(true)
                         coroutineScope.launch(Dispatchers.IO) {
@@ -1555,33 +1574,18 @@ open class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun playAnyTrack(
-                title: String,
-                artist: String,
-                spotifyUri: String?,
-                sourcePkg: String
-            ) {
-                val targetPkg = selectedTargetPlayer.ifBlank { sourcePkg }
-                val canonical = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
-                    spotifyUri = spotifyUri,
-                    title = title,
-                    artist = artist
-                )
-                vm.markTrackPlayedFromQueueOrExternal(title, artist, canonical.spotifyUri)
-                vm.setAgentActiveTrack(
-                    title = title,
-                    artist = artist,
-                    sourcePackage = targetPkg,
-                    spotifyUri = canonical.spotifyUri,
-                    trackId = canonical.trackId
-                )
-                agentVoiceManager.playTrackImmediatelyWithVoice(
-                    title = title,
-                    artist = artist,
-                    spotifyUri = canonical.spotifyUri,
-                    targetPlayer = targetPkg
-                )
+            fun openSelectedTrack(track: PlaylistTrackInput, fallback: String = "") {
+                val target = selectedTargetPlayer.ifBlank { fallback }
+                coroutineScope.launch {
+                    val provider = ListeningJourneyPlayback.preferredProvider(context, target)
+                    vm.reportPlaybackLaunchResult(ListeningJourneyPlayback.playUserSelected(context, track, provider))
+                }
             }
+
+            fun playAnyTrack(title: String, artist: String, spotifyUri: String?, sourcePkg: String) {
+                openSelectedTrack(PlaylistTrackInput(title, artist, spotify_uri = spotifyUri), sourcePkg)
+            }
+
             playAnyTrackCallback = ::playAnyTrack
 
             val stableResolvePlayCount: (String?, String?, String?) -> Int = remember(vm, unifiedTracks.size) {
@@ -1604,7 +1608,7 @@ open class MainActivity : ComponentActivity() {
             }
 
             val toggleRealtimeVoiceOrb: () -> Unit = voice@{
-                if (!requirePremiumAi()) return@voice
+                if (!requireAiFeatureAccess()) return@voice
                 val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
                     android.Manifest.permission.RECORD_AUDIO
@@ -1617,7 +1621,7 @@ open class MainActivity : ComponentActivity() {
                 }
             }
             val openCompanionChatForTrack: (String, String, Int, String?, String?) -> Unit = openChat@{ title, artist, freshness, spotifyUri, trackId ->
-                if (!requirePremiumAi()) return@openChat
+                if (!requireAiFeatureAccess()) return@openChat
                 updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                 showAgentCompanionScreen = true
                 agentVoiceManager.askAgentAboutTrack(
@@ -1730,7 +1734,7 @@ open class MainActivity : ComponentActivity() {
                                 onEnsureForYouLoaded = {
                                     vm.ensureTodayForYouLoaded()
                                 },
-                                hasProAccess = hasPremiumAi,
+                                hasProAccess = hasAiFeatureAccess,
                                 onOpenProUpgrade = { reason ->
                                     vm.openPaywall(reason)
                                 },
@@ -1877,7 +1881,7 @@ open class MainActivity : ComponentActivity() {
                                 activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
                                 chatMessages = chatMessages,
                                 onOpenChatCompanion = {
-                                    if (requirePremiumAi()) {
+                                    if (requireAiFeatureAccess()) {
                                         updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                                         showAgentCompanionScreen = true
                                     }
@@ -1976,7 +1980,7 @@ open class MainActivity : ComponentActivity() {
                         onSelectPage = { targetPage ->
                             coroutineScope.launch {
                                 if (targetPage == 1 && pagerState.currentPage == 1) {
-                                    if (requirePremiumAi()) {
+                                    if (requireAiFeatureAccess()) {
                                         updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                                         showAgentCompanionScreen = true
                                     }
@@ -2187,7 +2191,7 @@ open class MainActivity : ComponentActivity() {
                         },
                         onPlayTrack = ::playAnyTrack,
                         onAskAgentForPlaylist = askPlaylist@{ prompt ->
-                            if (!requirePremiumAi()) return@askPlaylist
+                            if (!requireAiFeatureAccess()) return@askPlaylist
                             showPlaylistsScreen = false
                             selectedPlaylistNavName = null
                             updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
@@ -2367,7 +2371,7 @@ open class MainActivity : ComponentActivity() {
 
                 // Dedicated Full-Screen Chat & Voice Companion Modal Overlay
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showAgentCompanionScreen && hasPremiumAi,
+                    visible = showAgentCompanionScreen && hasAiFeatureAccess,
                     enter = androidx.compose.animation.fadeIn() +
                         androidx.compose.animation.slideInVertically { it / 6 },
                     exit = androidx.compose.animation.fadeOut() +
@@ -2437,31 +2441,54 @@ open class MainActivity : ComponentActivity() {
                         onDeleteThread = { threadId ->
                             agentVoiceManager.deleteChatThread(threadId)
                         },
-                        onPlayChatTrack = { trackItem ->
-                            val playedLocally = com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context) &&
-                                com.tunemind.app.provider.TuneMindInAppPlayer.playLocalMatch(context, trackItem.title, trackItem.artist)
-                            if (playedLocally) {
-                                val canon = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
-                                    trackId = trackItem.track_id,
-                                    spotifyUri = trackItem.spotify_uri,
-                                    title = trackItem.title,
-                                    artist = trackItem.artist
-                                )
-                                vm.markTrackPlayedFromQueueOrExternal(trackItem.title, trackItem.artist, canon.spotifyUri)
-                                vm.setAgentActiveTrack(
-                                    title = trackItem.title,
-                                    artist = trackItem.artist,
-                                    sourcePackage = "local_files",
-                                    spotifyUri = canon.spotifyUri,
-                                    trackId = canon.trackId
-                                )
-                            } else {
-                                playAnyTrack(
-                                    trackItem.title,
-                                    trackItem.artist,
-                                    trackItem.spotify_uri,
-                                    selectedTargetPlayer
-                                )
+                        onPlayChatTrack = { track -> openSelectedTrack(track) },
+                        onSaveJourney = { id, tracks, continueInVoice ->
+                            val saved = ListeningJourneyStore.select(context, id, tracks)
+                            if (saved != null) {
+                                if (continueInVoice) {
+                                    updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.VOICE)
+                                    if (!realtimeVoiceAgent.uiState.value.isSessionActive) toggleRealtimeVoiceOrb()
+                                } else {
+                                    com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showSuccess("Journey saved", saved.title)
+                                }
+                            }
+                        },
+                        journey = journey,
+                        journeyPlaying = journey?.nextTrack?.let { track ->
+                            val provider = ListeningJourneyPlayback.preferredProvider(context, selectedTargetPlayer)
+                            (localJourneyPosition == (journey.id to journey.position) &&
+                                com.tunemind.app.provider.TuneMindInAppPlayer.isPlaying()) ||
+                                ListeningJourneyPlayback.externalPlaying(context, track, provider)
+                        } == true,
+                        journeyPlayLabel = ListeningJourneyPlayback.preferredProvider(context, selectedTargetPlayer).let { provider ->
+                            if (ListeningJourneyPlayback.usesPhoneAudio(provider)) "Play" else "Open in " + provider.displayName
+                        },
+                        onResumeJourney = {
+                            val active = ListeningJourneyStore.active(context)
+                            val track = active?.nextTrack
+                            if (active != null && track != null) {
+                                val provider = ListeningJourneyPlayback.preferredProvider(context, selectedTargetPlayer)
+                                if (ListeningJourneyPlayback.usesPhoneAudio(provider)) {
+                                    coroutineScope.launch {
+                                        vm.reportPlaybackLaunchResult(ListeningJourneyPlayback.playLocal(context, active))
+                                    }
+                                } else {
+                                    openSelectedTrack(track)
+                                }
+                            }
+                        },
+                        onAdvanceJourney = {
+                            val active = ListeningJourneyStore.active(context)
+                            if (active?.nextTrack != null) {
+                                val provider = ListeningJourneyPlayback.preferredProvider(context, selectedTargetPlayer)
+                                if (ListeningJourneyPlayback.ownsLocalPlayback() || ListeningJourneyPlayback.usesPhoneAudio(provider)) {
+                                    coroutineScope.launch {
+                                        val result = ListeningJourneyPlayback.skipLocal(context, active)
+                                        if (ListeningJourneyStore.active(context)?.nextTrack != null) vm.reportPlaybackLaunchResult(result)
+                                    }
+                                } else {
+                                    ListeningJourneyStore.update(context, active) { it.copy(position = it.position + 1) }
+                                }
                             }
                         },
                         onDismiss = {
@@ -2522,7 +2549,7 @@ open class MainActivity : ComponentActivity() {
                         initialSection = activeGuideSection,
                         onDismiss = { showAgentGuideSheet = false },
                         onRunPrompt = runPrompt@{ prompt ->
-                            if (!requirePremiumAi()) return@runPrompt
+                            if (!requireAiFeatureAccess()) return@runPrompt
                             updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                             showAgentCompanionScreen = true
                             agentVoiceManager.submitChatTextMessage(prompt)

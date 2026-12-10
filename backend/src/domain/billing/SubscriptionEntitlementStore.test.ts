@@ -4,6 +4,17 @@ import { createApp } from '../../app';
 import { SubscriptionEntitlementStore } from './SubscriptionEntitlementStore';
 
 describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', () => {
+  const originalPaywall = process.env.ENFORCE_PRO_PAYWALL;
+
+  beforeEach(() => {
+    process.env.ENFORCE_PRO_PAYWALL = 'true';
+  });
+
+  afterEach(() => {
+    if (originalPaywall === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
+    else process.env.ENFORCE_PRO_PAYWALL = originalPaywall;
+  });
+
   test('GET /api/v1/billing/plans returns Pro & Ultra zero-trial plans in dual USD/KES plus Top-Up Boost packs', async () => {
     const app = createApp();
     const res = await request(app).get('/api/v1/billing/plans');
@@ -36,12 +47,12 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
     expect(voiceBoost.eastAfricaPriceKes).toBe('KSh 259');
   });
 
-  test('For You, Wildcard, Chat and Voice require premium even when the legacy flag is disabled', async () => {
+  test('For You, Wildcard, Chat and Voice require premium when the launch paywall is enabled', async () => {
     const originalSecret = process.env.SUPABASE_JWT_SECRET;
     const originalFlag = process.env.ENFORCE_PRO_PAYWALL;
     const secret = 'test-persistent-premium-gate';
     process.env.SUPABASE_JWT_SECRET = secret;
-    process.env.ENFORCE_PRO_PAYWALL = 'false';
+    process.env.ENFORCE_PRO_PAYWALL = 'true';
     try {
       const app = createApp();
       const userId = randomUUID();
@@ -140,18 +151,33 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
     expect(afterExpiry.hasProAccess).toBe(false);
   });
 
-  test('ENFORCE_PRO_PAYWALL=false never grants a premium entitlement', async () => {
-    const prev = process.env.ENFORCE_PRO_PAYWALL;
-    process.env.ENFORCE_PRO_PAYWALL = 'false';
+  test.each([undefined, 'false'])('testing opens AI and preserves the Free subscription tier with switch %s', async (flag) => {
+    if (flag === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
+    else process.env.ENFORCE_PRO_PAYWALL = flag;
+    const priorSecret = process.env.SUPABASE_JWT_SECRET;
+    const secret = 'test-free-feature-access';
+    process.env.SUPABASE_JWT_SECRET = secret;
     try {
       const app = createApp();
-      const res = await request(app).get(`/api/v1/billing/entitlement?userId=dev-${Date.now()}`);
-      expect(res.status).toBe(200);
-      expect(res.body.entitlement.hasProAccess).toBe(false);
-      expect(res.body.entitlement.tier).toBe('FREE');
+      const userId = randomUUID();
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
+      const claims = Buffer.from(JSON.stringify({ sub: userId, exp: Math.floor(Date.now() / 1000) + 60 })).toString('base64url');
+      const signed = header + '.' + claims;
+      const auth = 'Bearer ' + signed + '.' + createHmac('sha256', secret).update(signed).digest('base64url');
+
+      const response = await request(app).get('/api/v1/billing/entitlement').set('Authorization', auth).expect(200);
+      expect(response.body.entitlement).toMatchObject({ userId, paywallEnforced: false, tier: 'FREE', hasProAccess: false });
+      await request(app).post('/api/v1/realtime/admission').expect(401);
+      await request(app).post('/api/v1/realtime/admission').set('Authorization', auth).expect(200);
+      await request(app).get('/api/v1/discovery/insights').set('Authorization', auth).expect(200);
+      for (const feature of ['agent', 'for_you', 'voice', 'deep_research'] as const) {
+        const quota = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(userId, feature, { units: 1_000 });
+        expect(quota.allowed).toBe(true);
+        expect(quota.entitlement.boostWallet.researchRemaining).toBe(0);
+      }
     } finally {
-      if (prev === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
-      else process.env.ENFORCE_PRO_PAYWALL = prev;
+      if (priorSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
+      else process.env.SUPABASE_JWT_SECRET = priorSecret;
     }
   });
 

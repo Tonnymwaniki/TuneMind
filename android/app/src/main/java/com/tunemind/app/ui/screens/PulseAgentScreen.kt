@@ -621,6 +621,12 @@ fun AgentCompanionOverlay(
     onSelectThread: (String) -> Unit = {},
     onDeleteThread: (String) -> Unit = {},
     onPlayChatTrack: (com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit = {},
+    onSaveJourney: ((String, List<com.tunemind.app.domain.execution.PlaylistTrackInput>, Boolean) -> Unit)? = null,
+    journey: com.tunemind.app.data.local.ListeningJourney? = null,
+    journeyPlaying: Boolean = false,
+    journeyPlayLabel: String = "Play",
+    onResumeJourney: () -> Unit = {},
+    onAdvanceJourney: () -> Unit = {},
     onInspectUniversalCard: (com.tunemind.app.domain.voice.ChatUniversalSongCard) -> Unit = {},
     savedTrackKeys: Set<String> = emptySet(),
     onSaveChatTrack: ((com.tunemind.app.domain.execution.PlaylistTrackInput) -> Unit)? = null,
@@ -827,6 +833,29 @@ fun AgentCompanionOverlay(
                 }
             }
 
+            journey?.let {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(it.title, color = colors.primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val track = it.nextTrack
+                        Text(
+                            when {
+                                track == null -> "Journey finished"
+                                journeyPlaying -> "Playing · ${track.title}"
+                                else -> "${it.position + 1} of ${it.tracks.size} · ${track.title}"
+                            },
+                            color = colors.secondaryText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (it.nextTrack != null) {
+                        if (!journeyPlaying) TextButton(onClick = onResumeJourney) { Text(journeyPlayLabel) }
+                        TextButton(onClick = onAdvanceJourney) { Text("Next") }
+                    }
+                }
+            }
             if (selectedModeTab == AgentModeTab.CHAT) {
                 AgentChatTabContent(
                     messages = chatMessages,
@@ -846,6 +875,7 @@ fun AgentCompanionOverlay(
                     onInspectUniversalCard = onInspectUniversalCard,
                     savedTrackKeys = savedTrackKeys,
                     onSaveTrack = onSaveChatTrack,
+                    onSaveJourney = onSaveJourney,
                     chatManager = chatManager,
                     activeThread = savedThreads.firstOrNull { it.id == activeThreadId },
                     threadKey = activeThreadId,

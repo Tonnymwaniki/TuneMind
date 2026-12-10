@@ -108,6 +108,12 @@ class ChatCloudSync(private val context: Context) {
         check(status == 200)
     }
 
+    internal suspend fun listeningJourney(owner: String, update: JSONObject? = null): Pair<Int, JSONObject?> =
+        lock.withLock {
+            val (status, json) = request(tokenFor(owner), "journey", update)
+            status to json.optJSONObject("journey")
+        }
+
     private fun request(token: String, path: String, body: JSONObject? = null, delete: Boolean = false): Pair<Int, JSONObject> {
         val activeUrl = BackendEndpointManager.getActiveHttpBaseUrl(context)
         val baseUrl = if (activeUrl.startsWith("http://localhost:") || activeUrl.startsWith("http://127.0.0.1:")) {

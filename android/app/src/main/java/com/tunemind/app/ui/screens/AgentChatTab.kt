@@ -155,6 +155,7 @@ fun AgentChatTabContent(
     onInspectUniversalCard: (ChatUniversalSongCard) -> Unit = {},
     savedTrackKeys: Set<String> = emptySet(),
     onSaveTrack: ((PlaylistTrackInput) -> Unit)? = null,
+    onSaveJourney: ((String, List<PlaylistTrackInput>, Boolean) -> Unit)? = null,
     chatManager: AgentVoiceManager? = null,
     activeThread: ChatThreadRecord? = null,
     threadKey: String = "",
@@ -661,6 +662,10 @@ fun AgentChatTabContent(
                                     previewIndex = if (playingJourney) previewId?.removePrefix(prefix)?.toIntOrNull() else null,
                                     canPreview = orderedPreviews.isNotEmpty(),
                                     previewUnavailable = previewError?.startsWith(prefix) == true,
+                                    onSave = onSaveJourney?.let { save -> { continueInVoice ->
+                                        previewQueue = emptyList()
+                                        save(msg.id, msg.journeyTracks, continueInVoice)
+                                    } },
                                     onPlayTrack = { track ->
                                         previewQueue = emptyList()
                                         onPlayTrack(track)
@@ -797,6 +802,14 @@ fun AgentChatTabContent(
                                     onPlayTrack = onPlayTrack,
                                     onOpenPlaylists = onOpenPlaylists
                                 )
+                                if (msg.journeyTracks.isEmpty()) {
+                                    onSaveJourney?.let { save ->
+                                        ChatJourneyActions { continueInVoice ->
+                                            previewQueue = emptyList()
+                                            save(msg.id, msg.playlistTracks, continueInVoice)
+                                        }
+                                    }
+                                }
                             }
 
                             // Discriminating question highlight during Detective turns
@@ -1346,6 +1359,7 @@ private fun ChatJourneyCard(
     previewIndex: Int?,
     canPreview: Boolean,
     previewUnavailable: Boolean,
+    onSave: ((Boolean) -> Unit)?,
     onPlayTrack: (PlaylistTrackInput) -> Unit,
     onPreview: () -> Unit
 ) {
@@ -1353,6 +1367,7 @@ private fun ChatJourneyCard(
     SoftGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Listening journey", color = colors.primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            if (onSave != null) ChatJourneyActions(onSave)
             if (canPreview) {
                 TextButton(onClick = onPreview) {
                     Text(if (previewIndex != null) "Stop previews" else "Play previews in order")
@@ -1383,6 +1398,15 @@ private fun ChatJourneyCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChatJourneyActions(onSave: (Boolean) -> Unit) {
+    val accent = LocalAdaptiveTheme.current.primaryAccent
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { onSave(false) }) { Text("Save journey", color = accent) }
+        TextButton(onClick = { onSave(true) }) { Text("Continue in Voice", color = accent) }
     }
 }
 

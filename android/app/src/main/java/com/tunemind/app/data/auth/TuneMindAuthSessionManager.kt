@@ -1253,6 +1253,7 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         }
 
         onWipeLocalAppData()
+        uid?.let { com.tunemind.app.data.local.ListeningJourneyStore.forget(appContext, it) }
         TuneMindAccountStorage.wipeAccountStorage(appContext, partitionToWipe)
         signOutRemoteAndLocal(removeFromSavedRoster = true)
     }

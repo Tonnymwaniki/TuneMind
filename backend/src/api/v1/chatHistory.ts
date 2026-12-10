@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getSupabaseAdminClient } from '../../config/supabase';
 import { requireAuth } from '../../middleware/authMiddleware';
+import { requirePremium } from '../../middleware/requirePremium';
 
 const router = Router();
 const pageSize = 10;
@@ -41,6 +42,28 @@ const preferences = z.object({
   show_summary: z.boolean().optional(),
   region: z.string().regex(/^(GLOBAL|[A-Z]{2})$/).optional(),
 });
+const optionalTrackText = z.string().max(600).optional();
+const journeyDocument = z.object({
+  id: z.string().uuid(),
+  title: z.string().trim().min(1).max(160),
+  position: z.number().int().min(0).max(30),
+  tracks: z.array(z.object({
+    title: z.string().trim().min(1).max(400),
+    artist: z.string().max(400),
+    album: optionalTrackText,
+    album_art_url: optionalTrackText,
+    genre: optionalTrackText,
+    reason: optionalTrackText,
+    spotify_uri: z.string().regex(/^spotify:track:[A-Za-z0-9]{22}$/).optional(),
+    ytm_video_id: z.string().regex(/^[A-Za-z0-9_-]{11}$/).optional(),
+    track_id: optionalTrackText,
+    duration_ms: z.number().int().nonnegative().optional(),
+    provenance_label: optionalTrackText,
+    is_ai_inferred: z.boolean().optional()
+  })).min(1).max(30),
+}).refine(journey => journey.position <= journey.tracks.length);
+const journeyMutation = mutation.extend({ document: journeyDocument });
+const journeyColumns = 'revision,mutation_id,document';
 const moment = z.object({
   id: z.string().uuid(),
   title: z.string().trim().min(1).max(160),
@@ -112,6 +135,30 @@ router.put('/settings', async (req, res) => {
     .select('show_activity,show_summary,region').single();
   if (error) { res.status(503).json({ error: 'Could not save Chat settings.' }); return; }
   res.json(data);
+});
+
+router.get('/journey', requirePremium, async (req, res) => {
+  const db = getSupabaseAdminClient();
+  if (!db) { res.status(503).json({ error: 'Journey sync is unavailable.' }); return; }
+  const { data, error } = await db.from('chat_listening_journeys').select(journeyColumns)
+    .eq('user_id', req.authUser!.id).maybeSingle();
+  if (error) { res.status(503).json({ error: 'Could not load the listening journey.' }); return; }
+  res.json({ journey: data });
+});
+
+router.put('/journey', requirePremium, async (req, res) => {
+  const input = journeyMutation.safeParse(req.body);
+  if (!input.success) { res.status(400).json({ error: 'Invalid listening journey.' }); return; }
+  const db = getSupabaseAdminClient();
+  if (!db) { res.status(503).json({ error: 'Journey sync is unavailable.' }); return; }
+  const { data, error } = await db.rpc('save_chat_listening_journey', {
+    p_user_id: req.authUser!.id,
+    p_revision: input.data.revision,
+    p_mutation_id: input.data.mutation_id,
+    p_document: input.data.document,
+  }).select(journeyColumns).maybeSingle();
+  if (error) { res.status(503).json({ error: 'Could not save the listening journey.' }); return; }
+  res.status(data?.mutation_id === input.data.mutation_id ? 200 : 409).json({ journey: data });
 });
 
 router.get('/moments', async (req, res) => {

@@ -295,7 +295,7 @@ object ChatHistoryStore {
         }
     }
 
-    private fun encodeTracks(tracks: List<PlaylistTrackInput>): JSONArray {
+    internal fun encodeTracks(tracks: List<PlaylistTrackInput>): JSONArray {
         val arr = JSONArray()
         tracks.forEach { t ->
             arr.put(JSONObject().apply {
@@ -319,7 +319,7 @@ object ChatHistoryStore {
         return arr
     }
 
-    private fun decodeTracks(arr: JSONArray?): List<PlaylistTrackInput> {
+    internal fun decodeTracks(arr: JSONArray?): List<PlaylistTrackInput> {
         if (arr == null) return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
