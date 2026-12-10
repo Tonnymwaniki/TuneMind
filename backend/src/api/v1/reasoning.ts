@@ -1,7 +1,8 @@
+import { requirePremium } from '../../middleware/requirePremium';
 import { Router, Request, Response } from 'express';
 import { TelemetryReasoningPoller } from '../../domain/reasoning/TelemetryReasoningPoller';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
-import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import {
   buildCrisisAgentChatResponse,
@@ -125,7 +126,7 @@ router.post('/trigger', requireAuthInProduction, async (req: Request, res: Respo
  * Evaluates acoustic satiety and taste telemetry via OpenAI gpt-4o tool-calling agent,
  * paired with OpenAI gpt-4o-mini-tts human voice synthesis.
  */
-router.post('/evaluate-satiety', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/evaluate-satiety', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const payload = { ...(req.body || {}) };
     if (detectCrisisRisk(extractTextForCrisisScan(payload))) {
@@ -185,7 +186,7 @@ router.post('/evaluate-satiety', requireAuthInProduction, async (req: Request, r
  * Dynamically inspects local device audio, Universal Song Cards, Vault/Fresh/For You,
  * Global Song Detective, and Live Open Charts with zero hardcoded routing.
  */
-router.post('/chat', requireAuthInProduction, chatPerIpRateLimiter, async (req: Request, res: Response) => {
+router.post('/chat', requireAuth, requirePremium, chatPerIpRateLimiter, async (req: Request, res: Response) => {
   try {
     const payload = { ...(req.body || {}) };
     if (detectCrisisRisk(String(payload.message || payload.user_command || ''))) {
@@ -244,7 +245,7 @@ router.post('/chat', requireAuthInProduction, chatPerIpRateLimiter, async (req: 
  * Streams live real-time Gemini reasoning & tool-calling progress events (NDJSON),
  * finishing with a single `{ type: "result", payload: ... }` line.
  */
-router.post('/chat-stream', requireAuthInProduction, chatPerIpRateLimiter, async (req: Request, res: Response) => {
+router.post('/chat-stream', requireAuth, requirePremium, chatPerIpRateLimiter, async (req: Request, res: Response) => {
   const abort = new AbortController();
   const onClose = () => { if (!res.writableEnded) abort.abort(); };
   res.once('close', onClose);
@@ -365,7 +366,7 @@ router.post('/chat-stream', requireAuthInProduction, chatPerIpRateLimiter, async
  * POST /api/v1/reasoning/tts
  * Lightweight OpenAI gpt-4o-mini-tts endpoint so wake greetings & local confirmations use the exact same voice.
  */
-router.post('/tts', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/tts', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const text = String(req.body?.text || '').trim();
     if (!text) {
@@ -394,7 +395,7 @@ router.post('/tts', requireAuthInProduction, async (req: Request, res: Response)
  * POST /api/v1/reasoning/analyze
  * Direct live endpoint for Android app and web client to request real-time Claude 3.5 Haiku reasoning.
  */
-router.post('/analyze', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/analyze', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const payload = req.body || {};
     if (detectCrisisRisk(extractTextForCrisisScan(payload))) {
@@ -420,29 +421,15 @@ router.post('/analyze', requireAuthInProduction, async (req: Request, res: Respo
  * POST /api/v1/reasoning/discovery
  * Chronobiological music discovery endpoint using Claude 3.5 Haiku.
  */
-router.post('/discovery', requireAuthInProduction, async (req: Request, res: Response) => {
-  try {
-    const quota = await enforceAiQuota(req, res, 'for_you');
-    if (!quota) return;
-    const payload = req.body || {};
-    const { ClaudeMusicReasoningProvider } = await import('../../domain/reasoning/ClaudeMusicReasoningProvider');
-    const provider = new ClaudeMusicReasoningProvider();
-    const result = await provider.generateChronoDiscovery(payload);
-    res.json(result);
-  } catch (error) {
-    console.error('[reasoning.ts] Error in /discovery:', error);
-    res.status(500).json({
-      status: 'error',
-      message: (error as Error).message
-    });
-  }
+router.post('/discovery', requireAuth, requirePremium, (_req: Request, res: Response) => {
+  res.redirect(307, '/api/v1/discovery/daily-drop');
 });
 
 /**
  * POST /api/v1/reasoning/agent-chat
  * Real-time conversational agent endpoint using Claude 3.5 Haiku.
  */
-router.post('/agent-chat', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/agent-chat', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const { query, tracks, currentPlaying, userName } = req.body || {};
     if (detectCrisisRisk(String(query || ''))) {

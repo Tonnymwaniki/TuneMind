@@ -4,59 +4,40 @@ import {
   SelfLearningDiscoveryEngine
 } from '../../domain/recommendation/SelfLearningDiscoveryEngine';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
-import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
 import { MPE_CURRENT_ENGINE_VERSION, MusicalPerceptionEngine } from '../../domain/mpe/MusicalPerceptionEngine';
 import { extractPerceptionSummary } from '../../domain/mpe/ForYouMpeBridge';
 import { SupabaseMpeRepository } from '../../domain/mpe/SupabaseMpeRepository';
-import { isGeminiActive } from '../../domain/reasoning/GeminiAdapter';
-import { isSupabaseLive } from '../../config/supabase';
+import { requirePremium } from '../../middleware/requirePremium';
+import { forYouDay, forYouTimeZone } from '../../domain/recommendation/ForYouCalendar';
+import { getSupabaseAdminClient, isSupabaseLive } from '../../config/supabase';
 import { buildDeterministicTrackId, buildNormalizedMatchKey } from '../../domain/identity/trackIdentity';
 
 const router = Router();
 
-/**
- * POST /api/v1/discovery/daily-drop
- * Runs online learning on yesterday's recommendation outcomes + cross-app listening context.
- * - Free users receive 3 verified non-repeating daily picks at $0 AI cost.
- * - Trial/Pro users receive the full 15-song synthesized slate (12 genre + 3 wildcards) within fair-use quotas.
- */
-router.post('/daily-drop', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
-    const identity = resolveEffectiveUserIdentity(
-      req,
-      body.userId || body.user_id,
-      body.userEmail || body.user_email
-    );
-    const effectiveUserId = (req.authUser ? identity.userId : (body.userId || body.user_id)) || identity.userId;
-    const forceRefresh = Boolean(body.forceRefresh || body.force_refresh);
-    const entitlement = await SubscriptionEntitlementStore.getEntitlement(effectiveUserId);
-    const enforcePaywall = SubscriptionEntitlementStore.isPaywallEnforced();
-
-    if (enforcePaywall && !entitlement.hasProAccess && forceRefresh) {
-      res.status(402).json({
-        status: 'upgrade_required',
-        code: 'PRO_TRIAL_REQUIRED',
-        message: 'Start your 7-day free trial of TuneMind Pro to refresh picks and unlock all 15 daily recommendations.',
-        entitlement
-      });
+    const effectiveUserId = req.authUser!.id;
+    const timezone = forYouTimeZone(body.timezone);
+    const dropDate = forYouDay(timezone) + '@12AM';
+    const db = getSupabaseAdminClient();
+    if (!db) {
+      res.status(503).json({ message: 'For You is temporarily unavailable.' });
       return;
     }
-
-    const isFreeOffer = enforcePaywall && !entitlement.hasProAccess;
-    if (!isFreeOffer && enforcePaywall) {
-      const preQuota = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'for_you', {
-        consume: false
-      });
-      if (!preQuota.allowed && forceRefresh) {
-        res.status(429).json({
-          status: 'quota_reached',
-          code: preQuota.code || 'TRIAL_QUOTA_REACHED',
-          message: preQuota.message,
-          entitlement: preQuota.entitlement
-        });
-        return;
-      }
+    const { data: cached, error: readError } = await db.from('for_you_daily_drops').select('payload')
+      .eq('user_id', effectiveUserId).eq('drop_date', dropDate).maybeSingle();
+    if (readError) throw readError;
+    const entitlement = await SubscriptionEntitlementStore.getEntitlement(effectiveUserId);
+    if (cached) {
+      res.json({ ...cached.payload, entitlement, modelUsed: 'cached-daily-drop' });
+      return;
+    }
+    const quota = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'for_you', { consume: false });
+    if (!quota.allowed) {
+      res.status(429).json({ status: 'quota_reached', code: quota.code, message: quota.message, entitlement });
+      return;
     }
 
     const engine = new SelfLearningDiscoveryEngine();
@@ -75,12 +56,10 @@ router.post('/daily-drop', requireAuthInProduction, async (req: Request, res: Re
 
     const result = await engine.generateDailyForYouDrop({
       userId: effectiveUserId,
-      userEmail: req.authUser ? identity.userEmail : (body.userEmail || body.user_email),
-      dropDate: body.dropDate || body.drop_date,
-      forceRefresh: isFreeOffer ? false : forceRefresh,
-      skipClaude: isFreeOffer && !isGeminiActive(),
-      maxTotalRecommendations: isFreeOffer ? 3 : undefined,
-      timezone: body.timezone,
+      userEmail: req.authUser!.email,
+      dropDate,
+      discoveryModes: true,
+      timezone,
       localHour: typeof body.localHour === 'number' ? body.localHour : undefined,
       timeSlot: body.timeSlot || body.time_slot,
       satietyLevel: Number(body.satietyLevel ?? body.satiety_level ?? 38),
@@ -94,7 +73,8 @@ router.post('/daily-drop', requireAuthInProduction, async (req: Request, res: Re
       artistGenres: body.artistGenres && typeof body.artistGenres === 'object'
         ? body.artistGenres
         : undefined,
-      recentTracks: Array.isArray(body.recentTracks) ? body.recentTracks : [],
+      recentTracks: Array.isArray(body.recentTracks) ? body.recentTracks.slice(0, 400) : [],
+      yesterdayTracks: Array.isArray(body.yesterdayTracks) ? body.yesterdayTracks.slice(0, 150) : [],
       vaultTracks: Array.isArray(body.vaultTracks) ? body.vaultTracks : [],
       excludeTitles: toStringArray(body.excludeTitles, 2000),
       excludeKeys: toStringArray(body.excludeKeys || body.exclude_keys, 2500),
@@ -113,25 +93,43 @@ router.post('/daily-drop', requireAuthInProduction, async (req: Request, res: Re
         : isSupabaseLive()
     });
 
-    let updatedEntitlement = entitlement;
-    if (!isFreeOffer && enforcePaywall && result.isAiGenerated && result.modelUsed !== 'cached-daily-drop') {
-      const consumed = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'for_you', {
-        consume: true
-      });
-      updatedEntitlement = consumed.entitlement;
+    if (forYouDay(timezone) + '@12AM' !== dropDate) {
+      res.status(409).json({ message: 'A new day started. Sync the current drop.' });
+      return;
     }
-
-    res.json({
-      ...result,
-      entitlement: updatedEntitlement,
-      isFreeLimitedDrop: isFreeOffer
+    const { data: committed, error: commitError } = await db.rpc('commit_for_you_drop', {
+      p_user: effectiveUserId, p_day: dropDate, p_payload: result
     });
+    if (commitError) throw commitError;
+    const { _newDrop, ...drop } = committed;
+    const usage = result.isAiGenerated && _newDrop
+      ? await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'for_you')
+      : null;
+    res.json({ ...drop, entitlement: usage?.entitlement ?? entitlement });
   } catch (error) {
-    console.error('[discovery.ts] Error generating daily drop:', error);
-    res.status(500).json({
-      status: 'error',
-      message: (error as Error).message
+    console.error('[discovery] Daily drop unavailable:', error);
+    res.status(503).json({ message: 'Your daily drop is temporarily unavailable.' });
+  }
+});
+
+router.post('/wildcard', requireAuth, requirePremium, async (req: Request, res: Response) => {
+  try {
+    const db = getSupabaseAdminClient();
+    if (!db) throw new Error('Admin database unavailable');
+    const rawRegion = typeof req.body?.region === 'string' ? req.body.region.trim().toUpperCase() : 'GLOBAL';
+    const allowedRegions = new Set(['GLOBAL', 'KE', 'NG', 'ZA', 'GB', 'US']);
+    const region = allowedRegions.has(rawRegion) ? rawRegion : 'GLOBAL';
+    const { data, error } = await db.rpc('get_for_you_wildcard', {
+      p_user: req.authUser!.id,
+      p_zone: forYouTimeZone(req.body?.timezone),
+      p_reveal: req.body?.reveal === true,
+      p_region: region
     });
+    if (error) throw error;
+    res.json(data);
+  } catch (error) {
+    console.error('[discovery] Wildcard unavailable:', error);
+    res.status(503).json({ message: 'Wildcard is temporarily unavailable.' });
   }
 });
 
@@ -140,7 +138,7 @@ router.post('/daily-drop', requireAuthInProduction, async (req: Request, res: Re
  * Records real-time recommendation feedback (PLAYED, COMPLETED, SAVED, SKIPPED, DISMISSED, IGNORED)
  * along with listen duration and volume ratio so the model trains immediately.
  */
-router.post('/feedback', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/feedback', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
     const identity = resolveEffectiveUserIdentity(
@@ -202,7 +200,7 @@ router.post('/feedback', requireAuthInProduction, async (req: Request, res: Resp
  * GET /api/v1/discovery/insights
  * Returns the user's learned genre weights, time-of-day volume profile, and daily match score.
  */
-router.get('/insights', requireAuthInProduction, async (req: Request, res: Response) => {
+router.get('/insights', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const identity = resolveEffectiveUserIdentity(
       req,

@@ -1134,7 +1134,7 @@ class TuneMindViewModel : ViewModel() {
             forYouDiscoveryJob = null
             _isDiscovering.value = false
         } else {
-            com.tunemind.app.domain.ai.ForYouDailyDropWorker.scheduleNextNoonDrop(ctx)
+            com.tunemind.app.domain.ai.ForYouDailyDropWorker.scheduleNextMidnightDrop(ctx)
             triggerChronoDiscovery(forceRefresh = false)
         }
     }
@@ -1150,7 +1150,7 @@ class TuneMindViewModel : ViewModel() {
 
     private val _forYouLearningState = MutableStateFlow(
         com.tunemind.app.domain.ai.ForYouLearningSummary(
-            dropDateKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
+            dropDateKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
         )
     )
     val forYouLearningState: StateFlow<com.tunemind.app.domain.ai.ForYouLearningSummary> = _forYouLearningState.asStateFlow()
@@ -1161,7 +1161,7 @@ class TuneMindViewModel : ViewModel() {
             com.tunemind.app.domain.ai.ClaudeReasoningEngine.getSavedLearningSummary(ctx)
         } else {
             com.tunemind.app.domain.ai.ForYouLearningSummary(
-                dropDateKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
+                dropDateKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
             )
         }
     }
@@ -1424,7 +1424,7 @@ class TuneMindViewModel : ViewModel() {
     private var activeTrackedForYouSession: TrackedForYouSession? = null
 
     @Volatile
-    private var autoTriggeredNoonCycleKey: String? = null
+    private var autoTriggeredMidnightCycleKey: String? = null
     private var lastFailedCycleAttemptAtMs: Long = 0L
     private var lastFailedCycleKey: String? = null
 
@@ -2722,23 +2722,23 @@ class TuneMindViewModel : ViewModel() {
                 _reasoningReport.value = com.tunemind.app.domain.ai.ClaudeReasoningEngine.getLatestReport(ctx)
                 kotlinx.coroutines.delay(2_500L)
                 com.tunemind.app.domain.ai.ClaudeTelemetryReasoningWorker.schedulePeriodic(ctx)
-                com.tunemind.app.domain.ai.ForYouDailyDropWorker.scheduleNextNoonDrop(ctx)
+                com.tunemind.app.domain.ai.ForYouDailyDropWorker.scheduleNextMidnightDrop(ctx)
             }
             refreshTelemetryReasoningReport()
             recomputeAdaptiveTheme()
             triggerChronoDiscovery(forceRefresh = false)
         }
 
-        // 60-second periodic watcher: auto-rotates For You AI discovery at 12:00 PM local time and tracks daypart shifts
+        // 60-second periodic watcher: auto-rotates For You AI discovery at 12:00 AM local time and tracks daypart shifts
         viewModelScope.launch(Dispatchers.Default) {
             var lastObservedSlot = currentTimeSlot
-            var lastObservedNoonCycle = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
+            var lastObservedMidnightCycle = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
             while (true) {
                 kotlinx.coroutines.delay(60_000L)
                 val currentSlot = currentTimeSlot
-                val currentNoonCycle = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
-                if (currentNoonCycle != lastObservedNoonCycle) {
-                    lastObservedNoonCycle = currentNoonCycle
+                val currentMidnightCycle = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
+                if (currentMidnightCycle != lastObservedMidnightCycle) {
+                    lastObservedMidnightCycle = currentMidnightCycle
                     lastObservedSlot = currentSlot
                     recomputeAdaptiveTheme()
                     triggerChronoDiscovery(forceRefresh = false)
@@ -3056,24 +3056,24 @@ class TuneMindViewModel : ViewModel() {
                     syncUpNextQueueWithSources(forceRebuild = false)
                     refreshRecommendations()
 
-                    // At most once per 12:00 PM daily cycle, trigger discovery ONLY if Room has no drop yet
+                    // At most once per 12:00 AM daily cycle, trigger discovery ONLY if Room has no drop yet
                     val observedArtists = recent.mapNotNull { it.artist }.filter { it.isNotBlank() }.distinct()
                     if (observedArtists.isNotEmpty()) {
-                        val todayNoonKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
-                        if (autoTriggeredNoonCycleKey != todayNoonKey && !_isDiscovering.value) {
+                        val todayMidnightKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
+                        if (autoTriggeredMidnightCycleKey != todayMidnightKey && !_isDiscovering.value) {
                             val hasDropInFlow = _aiDiscoveryCrate.value.any {
-                                it.dropDateKey == todayNoonKey &&
+                                it.dropDateKey == todayMidnightKey &&
                                     !it.isDismissed &&
                                     !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
                             }
                             if (hasDropInFlow) {
-                                autoTriggeredNoonCycleKey = todayNoonKey
+                                autoTriggeredMidnightCycleKey = todayMidnightKey
                             } else {
                                 val hasDropInRoom = withContext(Dispatchers.IO) {
-                                    (aiRecDao?.getByDropDateSnapshot(todayNoonKey) ?: emptyList())
+                                    (aiRecDao?.getByDropDateSnapshot(todayMidnightKey) ?: emptyList())
                                         .any { !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:") }
                                 }
-                                autoTriggeredNoonCycleKey = todayNoonKey
+                                autoTriggeredMidnightCycleKey = todayMidnightKey
                                 if (!hasDropInRoom) {
                                     triggerChronoDiscovery(forceRefresh = false)
                                 }
@@ -5181,35 +5181,33 @@ class TuneMindViewModel : ViewModel() {
     }
 
     fun ensureTodayForYouLoaded() {
-        if (!_isForYouAiEnabled.value) return
+        if (!_isForYouAiEnabled.value || !_billingState.value.hasActivePremiumAccess) return
         if (_isDiscovering.value || forYouDiscoveryJob?.isActive == true) return
-        val todayNoonKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
+        val todayMidnightKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
         val liveToday = _aiDiscoveryCrate.value.filter {
-            it.dropDateKey == todayNoonKey &&
+            it.dropDateKey == todayMidnightKey &&
                 !it.isDismissed &&
                 !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
         }
-        val billingHasPro = _billingState.value.hasProAccess
-        val requiredCount = if (billingHasPro) 10 else 3
-        if (liveToday.size >= requiredCount) {
-            autoTriggeredNoonCycleKey = todayNoonKey
+        if (liveToday.isNotEmpty()) {
+            autoTriggeredMidnightCycleKey = todayMidnightKey
             return
         }
         val now = System.currentTimeMillis()
         val canRetryFailedCycle =
-            lastFailedCycleKey == todayNoonKey && (now - lastFailedCycleAttemptAtMs) > 45_000L
-        if (autoTriggeredNoonCycleKey != todayNoonKey || canRetryFailedCycle) {
+            lastFailedCycleKey == todayMidnightKey && (now - lastFailedCycleAttemptAtMs) > 45_000L
+        if (autoTriggeredMidnightCycleKey != todayMidnightKey || canRetryFailedCycle) {
             triggerChronoDiscovery(forceRefresh = false)
         }
     }
 
     /**
-     * Triggers Self-Learning AI Discovery tuned to the user's 12:00 PM local-timezone cycle.
-     * When [forceRefresh] is true or today's 12:00 PM cycle has not been generated yet,
-     * evaluates previous drop outcomes and fetches 2 unheard picks per genre + 3 Global Wildcards.
+     * Triggers Self-Learning AI Discovery tuned to the user's 12:00 AM local-timezone cycle.
+     * When [forceRefresh] is true or today's 12:00 AM cycle has not been generated yet,
+     * evaluates previous drop outcomes and fetches each of the three modes.
      */
     fun triggerChronoDiscovery(forceRefresh: Boolean = false) {
-        if (!_isForYouAiEnabled.value) {
+        if (!_isForYouAiEnabled.value || !_billingState.value.hasActivePremiumAccess) {
             _isDiscovering.value = false
             return
         }
@@ -5224,7 +5222,7 @@ class TuneMindViewModel : ViewModel() {
                 previousJob?.join()
                 if (!_isForYouAiEnabled.value) return@launch
 
-                val todayNoonKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
+                val todayMidnightKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
                 com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.warmupLocalLibraryAsync(
                     context = ctx,
                     preferredHints = _historyState.value.tracks.mapNotNull { t ->
@@ -5237,96 +5235,12 @@ class TuneMindViewModel : ViewModel() {
                     runCatching { aiRecDao?.clearInvalidSpotifyUris() }
                 }
 
-                val billingHasPro = _billingState.value.hasProAccess ||
-                    com.tunemind.app.billing.TuneMindBillingManager.getInstance(ctx).state.value.hasProAccess
-                val existingInRoomSnapshot = withContext(Dispatchers.IO) {
-                    aiRecDao?.getByDropDateSnapshot(todayNoonKey) ?: emptyList()
-                }
-                val liveRoomRecs = existingInRoomSnapshot.filter {
-                    !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
-                }
-                if (forceRefresh && !billingHasPro && liveRoomRecs.isNotEmpty()) {
-                    openPaywall("Start your 7-day free trial to refresh For You drops and unlock all 15 daily recommendations.")
+                if (withContext(Dispatchers.IO) { aiRecDao?.hasDrop(todayMidnightKey) == true }) {
+                    autoTriggeredMidnightCycleKey = todayMidnightKey
                     return@launch
                 }
 
-                val existingInFlow = _aiDiscoveryCrate.value.filter {
-                    it.dropDateKey == todayNoonKey && !it.isDismissed
-                }
-                val liveFlowRecs = existingInFlow.filter {
-                    !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")
-                }
-                val requiredCachedCount = if (billingHasPro) 10 else 3
-                val effectiveForceRefresh = if (billingHasPro) forceRefresh else false
-                if (!effectiveForceRefresh) {
-                    fun repairUnverifiedAsync(pool: List<com.tunemind.app.domain.recommendation.AiRecommendationEntity>) {
-                        val unverified = pool.filter {
-                            it.previewUrl.isNullOrBlank() ||
-                                com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(it.spotifyUri) == null
-                        }
-                        if (unverified.isEmpty()) return
-                        viewModelScope.launch(Dispatchers.IO) {
-                            val spConnected = com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnected(ctx)
-                            val repaired = unverified.take(15).map { rec ->
-                                val existingValidSpotifyUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
-                                val resolved = runCatching {
-                                    com.tunemind.app.provider.UniversalTrackResolver.resolveTrackBlocking(
-                                        context = ctx,
-                                        cleanTitle = rec.title,
-                                        cleanArtist = rec.artist,
-                                        fullQuery = "${rec.title} ${rec.artist}".trim()
-                                    )
-                                }.getOrNull()?.takeIf {
-                                    com.tunemind.app.provider.UniversalTrackResolver.isStrictTitleArtistMatch(
-                                        rec.title,
-                                        rec.artist,
-                                        it.cleanTitle,
-                                        it.cleanArtist
-                                    )
-                                }
-                                val spUri = existingValidSpotifyUri
-                                    ?: com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(resolved?.spotifyUri)
-                                    ?: if (spConnected) {
-                                        runCatching {
-                                            com.tunemind.app.provider.SpotifyPremiumConnectManager.searchExactTrackUri(
-                                                context = ctx,
-                                                title = rec.title,
-                                                artist = rec.artist
-                                            )
-                                        }.getOrNull()
-                                    } else null
-                                val playable = resolved?.audiusStreamUrl?.takeIf { it.isNotBlank() }
-                                    ?: resolved?.previewUrl?.takeIf { it.isNotBlank() }
-                                rec.copy(
-                                    album = rec.album?.takeIf { it.isNotBlank() } ?: resolved?.albumName,
-                                    previewUrl = playable ?: rec.previewUrl,
-                                    spotifyUri = spUri,
-                                    trackId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalTrackId(
-                                        trackId = rec.trackId,
-                                        spotifyUri = spUri,
-                                        title = rec.title,
-                                        artist = rec.artist
-                                    )
-                                )
-                            }
-                            runCatching { aiRecDao?.insertAll(repaired) }
-                        }
-                    }
-
-                    if (liveFlowRecs.size >= requiredCachedCount) {
-                        autoTriggeredNoonCycleKey = todayNoonKey
-                        repairUnverifiedAsync(liveFlowRecs)
-                        return@launch
-                    }
-                    // Reuse live Room snapshot already fetched above before hitting backend (never lock onto offline fallbacks)
-                    if (liveRoomRecs.size >= requiredCachedCount) {
-                        autoTriggeredNoonCycleKey = todayNoonKey
-                        repairUnverifiedAsync(liveRoomRecs)
-                        return@launch
-                    }
-                }
-
-                autoTriggeredNoonCycleKey = todayNoonKey
+                autoTriggeredMidnightCycleKey = todayMidnightKey
                 _isDiscovering.value = true
                 val prefProvider = getPreferredProviderId(ctx)
                 val currentPlays = _homeState.value.recentTracks.firstOrNull()?.distinctAppearanceCount?.coerceAtLeast(0) ?: 0
@@ -5421,7 +5335,7 @@ class TuneMindViewModel : ViewModel() {
                         spotifyAccessToken = spotifyToken,
                         playedSignals = aiRecDao?.getPositiveFeedbackSignals() ?: emptyList(),
                         dismissedSignals = aiRecDao?.getDismissedSignals() ?: emptyList(),
-                        previousOutcomes = aiRecDao?.getPreviousDropsForEvaluation(todayNoonKey, 30) ?: emptyList()
+                        previousOutcomes = aiRecDao?.getPreviousDropsForEvaluation(todayMidnightKey, 30) ?: emptyList()
                     )
                 }
 
@@ -5499,7 +5413,7 @@ class TuneMindViewModel : ViewModel() {
                             if (!isOfflineFallback) {
                                 aiRecDao?.clearOfflineFallbacks()
                             }
-                            aiRecDao?.insertAll(newRecs)
+                            aiRecDao?.insertDrop(newRecs)
                         } catch (t: Throwable) {
                             android.util.Log.e("TuneMindVM", "aiRecDao insertAll error: ${t.message}", t)
                         }
@@ -5508,7 +5422,7 @@ class TuneMindViewModel : ViewModel() {
                         lastFailedCycleKey = null
                         lastFailedCycleAttemptAtMs = 0L
                     } else {
-                        lastFailedCycleKey = todayNoonKey
+                        lastFailedCycleKey = todayMidnightKey
                         lastFailedCycleAttemptAtMs = System.currentTimeMillis()
                     }
                     // Immediately show today's drops, then enrich missing artwork/URI metadata quietly in parallel
@@ -5568,11 +5482,15 @@ class TuneMindViewModel : ViewModel() {
                                     }.map { it.await() }
                                 }
                             }
-                            runCatching { aiRecDao?.insertAll(enriched) }
+                            runCatching {
+                                enriched.forEach { rec ->
+                                    aiRecDao?.updateDropMedia(rec.id, rec.album, rec.previewUrl, rec.spotifyUri, rec.trackId)
+                                }
+                            }
                         }
                     }
                 } else {
-                    lastFailedCycleKey = todayNoonKey
+                    lastFailedCycleKey = todayMidnightKey
                     lastFailedCycleAttemptAtMs = System.currentTimeMillis()
                 }
             } catch (e: Throwable) {

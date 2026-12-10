@@ -247,6 +247,7 @@ class RealtimeVoiceAgent(
     }
 
     fun startSession(initialPrompt: String? = null) {
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(appContext).state.value.hasActivePremiumAccess) return
         if (ActivityCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             _uiState.value = _uiState.value.copy(
                 phase = RealtimePhase.ERROR,

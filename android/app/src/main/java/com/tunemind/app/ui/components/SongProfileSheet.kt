@@ -721,7 +721,7 @@ fun UniversalSongMemoryProfileSheet(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "${recCtx.genre} · ${recCtx.matchScorePercent}% match",
+                            text = recCtx.matchScorePercent?.let { recCtx.genre + " · " + it + "% match" } ?: recCtx.genre,
                             color = theme.secondaryAccent,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold

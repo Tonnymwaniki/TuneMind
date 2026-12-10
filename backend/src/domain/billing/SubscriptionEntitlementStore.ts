@@ -293,10 +293,7 @@ export class SubscriptionEntitlementStore {
   public static async getEntitlement(userId: string): Promise<UserEntitlementSnapshot> {
     const cleanId = this.normalizeUserId(userId);
     const rec = await this.loadSubscriptionRecord(cleanId);
-    const evaluatedTier = this.evaluateEffectiveTier(rec);
-    const paywallEnforced = this.isPaywallEnforced();
-    const effectiveTier: SubscriptionTier =
-      !paywallEnforced && evaluatedTier === 'FREE' ? 'PRO' : evaluatedTier;
+    const effectiveTier = this.evaluateEffectiveTier(rec);
     const limits = this.resolveLimitsForTier(effectiveTier);
     const usage = this.getUsageBucket(cleanId);
     const nowMs = Date.now();
@@ -309,18 +306,18 @@ export class SubscriptionEntitlementStore {
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'TRIAL',
       isTrial: effectiveTier === 'TRIAL',
       planId: effectiveTier === 'FREE' ? null : rec.planId,
-      billingSource: evaluatedTier === 'FREE' ? 'none' : rec.billingSource,
+      billingSource: effectiveTier === 'FREE' ? 'none' : rec.billingSource,
       trialEndsAtMs: rec.trialEndsAtMs,
       currentPeriodEndMs: rec.currentPeriodEndMs,
       trialDaysRemaining,
       autoRenewing: rec.autoRenewing,
-      verificationMode: !paywallEnforced && evaluatedTier === 'FREE' ? 'paywall_disabled' : rec.verificationMode,
+      verificationMode: rec.verificationMode,
       dailyAgentLimit: limits.agentLimit,
       dailyAgentUsed: usage.agentUsed,
       dailyAgentRemaining: Math.max(0, limits.agentLimit - usage.agentUsed),
       dailyForYouRefreshLimit: limits.forYouLimit,
       dailyForYouRefreshesUsed: usage.forYouUsed,
-      freeForYouDailyPicks: 3,
+      freeForYouDailyPicks: 0,
       updatedAtMs: rec.updatedAtMs
     };
   }
@@ -345,7 +342,7 @@ export class SubscriptionEntitlementStore {
         message:
           feature === 'agent'
             ? 'Start your 7-day free trial of TuneMind Pro to unlock conversational AI music curation.'
-            : 'Enjoy 2 free picks daily, or start your 7-day free trial for all 15 personalized picks and refreshes.'
+            : 'For You is available with TuneMind Pro.'
       };
     }
 

@@ -46,7 +46,6 @@ import com.tunemind.app.data.local.CrossAppPlayLogEntity
 import com.tunemind.app.data.local.CrossAppPlayRecorder
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.data.local.TuneMindPlaylistWithTracks
-import com.tunemind.app.domain.ai.ForYouLearningSummary
 import com.tunemind.app.domain.memory.SongRecommendationContext
 import com.tunemind.app.domain.model.TrackMemoryEntry
 import com.tunemind.app.domain.recommendation.AiRecommendationEntity
@@ -115,7 +114,6 @@ fun DopamineVaultScreen(
     onRestoreVaultTrack: (id: String) -> Unit,
     onCycleAtmospherePalette: () -> Unit,
     forYouPicks: List<AiRecommendationEntity> = emptyList(),
-    learningState: ForYouLearningSummary = ForYouLearningSummary(),
     isDiscovering: Boolean = false,
     isForYouAiEnabled: Boolean = false,
     onToggleForYouAi: (Boolean) -> Unit = {},
@@ -148,7 +146,7 @@ fun DopamineVaultScreen(
     freshExcludedKeys: Set<String> = emptySet(),
     onAddToFresh: (title: String, artist: String, sourcePackage: String?, spotifyUri: String?, trackId: String?, albumArtUrl: String?) -> Unit = { _, _, _, _, _, _ -> },
     onRemoveFromFresh: (title: String, artist: String, spotifyUri: String?, trackId: String?) -> Unit = { _, _, _, _ -> },
-    hasProAccess: Boolean = true,
+    hasProAccess: Boolean = false,
     onOpenProUpgrade: ((String?) -> Unit)? = null,
     vaultSongStates: List<VaultSongStateEntity> = emptyList(),
     vaultTransitions: List<VaultStateTransitionEntity> = emptyList(),
@@ -158,17 +156,18 @@ fun DopamineVaultScreen(
     onOpenGuide: () -> Unit = {}
 ) {
     val theme = LocalAdaptiveTheme.current
+    var currentForYouDay by remember { mutableStateOf(com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val schedule = com.tunemind.app.domain.ai.MidnightDropSchedule
+            kotlinx.coroutines.delay(schedule.millisUntilNextMidnight().coerceAtLeast(1))
+            currentForYouDay = schedule.getCycleKey()
+        }
+    }
     val vaultContext = androidx.compose.ui.platform.LocalContext.current
     val activeDiscoveryMode by com.tunemind.app.domain.retention.DiscoveryPreferenceStore.modeFlow.collectAsState()
-    var discoveryFeedbackHistory by remember { mutableStateOf<List<com.tunemind.app.domain.retention.DiscoveryFeedbackEntity>>(emptyList()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(vaultContext) {
         com.tunemind.app.domain.retention.DiscoveryPreferenceStore.getMode(vaultContext)
-        val uid = runCatching { com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(vaultContext).sessionFlow.value.userId }
-            .getOrNull()?.takeIf { it.isNotBlank() } ?: "local_device_user"
-        discoveryFeedbackHistory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { com.tunemind.app.data.local.TuneMindDatabase.getInstance(vaultContext).retentionDao().listDiscoveryFeedback(uid) }
-                .getOrDefault(emptyList())
-        }
     }
     val repetitionSensitivity by com.tunemind.app.domain.voice.AgentSettingsStore.repetitionSensitivity.collectAsState()
     var selectedTab by remember { mutableStateOf(requestedSubTab?.takeIf { it in 0..2 } ?: 0) } // 0 = Fresh, 1 = Resting, 2 = For You
@@ -177,11 +176,11 @@ fun DopamineVaultScreen(
     var activeForYouInspectRec by remember { mutableStateOf<AiRecommendationEntity?>(null) }
     var showManualPickerSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab) {
+    LaunchedEffect(selectedTab, hasProAccess) {
         onTickVaultLifecycle()
         if (selectedTab == 0 || selectedTab == 1) {
             onMarkTransitionsSeen()
-        } else if (selectedTab == 2) {
+        } else if (hasProAccess) {
             onEnsureForYouLoaded()
         }
     }
@@ -714,8 +713,8 @@ fun DopamineVaultScreen(
         ) {
             Spacer(modifier = Modifier.height(14.dp))
 
-            val hasFreshDrop = remember(forYouPicks) {
-                forYouPicks.any { !it.isDismissed && !it.wasPlayed }
+            val hasFreshDrop = hasProAccess && forYouPicks.any {
+                !it.isDismissed && !it.wasPlayed && it.dropDateKey == currentForYouDay
             }
 
             Row(
@@ -727,14 +726,6 @@ fun DopamineVaultScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (selectedTab == 2) {
-                        AiNeuralCoreEmblem(
-                            accentPrimary = theme.primaryAccent,
-                            accentSecondary = theme.secondaryAccent,
-                            isThinking = isDiscovering,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
                     Text(
                         text = when (selectedTab) {
                             1 -> "Resting"
@@ -751,16 +742,10 @@ fun DopamineVaultScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = if (selectedTab == 2) {
-                            "Taste Match ${learningState.intelligenceScorePercent}%"
-                        } else {
-                            "${peakFreshSongs.size} fresh · ${coolingDownSongs.size} resting"
-                        },
-                        color = if (selectedTab == 2) theme.primaryAccent else Color.White.copy(alpha = 0.56f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    if (selectedTab != 2) {
+                        val count = peakFreshSongs.size.toString() + " fresh · " + coolingDownSongs.size + " resting"
+                        Text(count, color = theme.secondaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     IconButton(
                         onClick = onOpenGuide,
                         modifier = Modifier.size(30.dp)
@@ -784,8 +769,8 @@ fun DopamineVaultScreen(
                     MagicalTabItem("Resting (${coolingDownSongs.size})", Color(0xFFFFB000)),
                     MagicalTabItem(
                         label = "For You",
-                        accent = Color(0xFF38BDF8),
-                        isAiHighlighted = true,
+                        accent = theme.secondaryAccent,
+                        isAiHighlighted = false,
                         hasFreshDrop = hasFreshDrop
                     )
                 ),
@@ -920,40 +905,21 @@ fun DopamineVaultScreen(
                     }
 
                     if (currentTab == 2) {
-                        val todayKey = com.tunemind.app.domain.ai.NoonDropSchedule.getNoonCycleKey()
-                        val rawActiveRecs = forYouPicks.filter {
-                            !it.isDismissed && it.dropDateKey == todayKey
-                        }
-                        val activeRecs = com.tunemind.app.domain.retention.DiscoveryPreferenceStore.rerankRecommendations(
-                            items = rawActiveRecs,
-                            mode = activeDiscoveryMode,
-                            feedbackHistory = discoveryFeedbackHistory
-                        )
-                        val allWildcardsInCycle = forYouPicks.filter {
-                            (it.isWildcard || it.subTier.equals("GLOBAL_WILDCARD", ignoreCase = true)) &&
-                                it.dropDateKey == todayKey
-                        }
                         forYouDiscoveryItems(
-                            activeRecs = activeRecs,
-                            learningState = learningState,
-                            isDiscovering = isDiscovering,
-                            isForYouAiEnabled = isForYouAiEnabled,
-                            onToggleForYouAi = onToggleForYouAi,
-                            totalWildcardsInCycle = allWildcardsInCycle.size,
-                            lockedWildcardsCount = allWildcardsInCycle.count { it.isSaved && !it.isDismissed },
-                            resolvePlayCount = resolvePlayCount,
-                            isTrackCurrentlyPlaying = isTrackCurrentlyPlaying,
-                            onRefreshForYou = onRefreshForYou,
-                            onPlayTrack = onPlayForYouTrack,
-                            onPreviewTrack = onPreviewForYouTrack,
-                            onSaveTrack = onSaveForYou,
-                            onDismissTrack = onDismissForYou,
-                            onInspectTrack = { rec ->
-                                activeForYouInspectRec = rec
-                            },
-                            onExportPlaylist = onExportForYouPlaylist,
-                            hasProAccess = hasProAccess,
-                            onOpenProUpgrade = onOpenProUpgrade
+                            recommendations = forYouPicks.filter { !it.isDismissed && it.dropDateKey == currentForYouDay },
+                            mode = activeDiscoveryMode,
+                            hasPremium = hasProAccess,
+                            enabled = isForYouAiEnabled,
+                            loading = isDiscovering,
+                            onEnable = onToggleForYouAi,
+                            onSync = onRefreshForYou,
+                            onUpgrade = { onOpenProUpgrade?.invoke("For You is available with TuneMind Pro.") },
+                            isPlaying = { isTrackCurrentlyPlaying(it.title, it.artist, it.spotifyUri) },
+                            onPlay = onPlayForYouTrack,
+                            onSave = onSaveForYou,
+                            onInspect = { activeForYouInspectRec = it },
+                            onExport = onExportForYouPlaylist,
+                            onPlayWildcard = { title, artist -> onPlayTrack(title, artist, null, "unknown_player") }
                         )
                     } else if (displayedSongs.isEmpty()) {
                         item(key = "vault_empty") {
@@ -1099,7 +1065,7 @@ fun DopamineVaultScreen(
         )
     }
 
-    activeForYouInspectRec?.let { rec ->
+    activeForYouInspectRec?.takeIf { hasProAccess }?.let { rec ->
         val cleanUri = com.tunemind.app.domain.model.TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
         val plays = resolvePlayCount(rec.title, rec.artist, cleanUri).coerceAtLeast(0)
         val canonicalRecId = com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalRecordingId(
@@ -1118,7 +1084,7 @@ fun DopamineVaultScreen(
                 playCountHint = plays,
                 recommendationHint = SongRecommendationContext(
                     genre = rec.genreTag.ifBlank { "For You" },
-                    matchScorePercent = rec.matchScorePercent,
+                    matchScorePercent = null,
                     reason = rec.reason,
                     outcomeStatus = if (rec.isSaved) "SAVED" else if (rec.wasPlayed) "PLAYED" else "PENDING",
                     dropDate = rec.dropDateKey

@@ -50,6 +50,15 @@ interface AiRecommendationDao {
     @Query("SELECT DISTINCT (title || ' by ' || artist) FROM ai_recommendation_crate WHERE isDismissed = 1 ORDER BY recommendedAtMs DESC LIMIT 15")
     suspend fun getDismissedSignals(): List<String>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM ai_recommendation_crate WHERE dropDateKey = :date)")
+    suspend fun hasDrop(date: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDrop(items: List<AiRecommendationEntity>)
+
+    @Query("UPDATE ai_recommendation_crate SET album = COALESCE(:album, album), previewUrl = COALESCE(:previewUrl, previewUrl), spotifyUri = COALESCE(:spotifyUri, spotifyUri), trackId = :trackId WHERE id = :id")
+    suspend fun updateDropMedia(id: String, album: String?, previewUrl: String?, spotifyUri: String?, trackId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<AiRecommendationEntity>)
 

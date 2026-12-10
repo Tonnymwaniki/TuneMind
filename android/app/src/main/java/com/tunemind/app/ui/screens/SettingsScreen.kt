@@ -231,7 +231,7 @@ fun SettingsScreen(
                         .clickable {
                             vm.openPaywall(
                                 if (billingState.hasProAccess) null
-                                else "Start your 7-day free trial for Pulse Voice Agent, 15 daily For You picks & Vault insights."
+                                else "Start your 7-day free trial for For You, Chat and Voice."
                             )
                         }
                         .padding(vertical = 13.dp, horizontal = 2.dp),

@@ -28,13 +28,7 @@ import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
-/**
- * Silent 12:00 PM Local-Time Background Drop Sync Worker.
- *
- * Pre-generates and stores today's 12 genre picks + 3 completely new-genre wildcards
- * inside Room once per daily cycle so when the user opens the app, picks are ready
- * immediately without loading delays or repeated paid AI API calls.
- */
+/** Syncs the current For You drop after local midnight. */
 class ForYouDailyDropWorker(
     appContext: Context,
     workerParams: WorkerParameters
@@ -45,18 +39,16 @@ class ForYouDailyDropWorker(
             if (!isForYouAiEnabled(applicationContext)) {
                 return@withContext Result.success()
             }
+            val billing = com.tunemind.app.billing.TuneMindBillingManager.getInstance(applicationContext)
+            if (!billing.state.value.hasActivePremiumAccess) {
+                scheduleNextMidnightDrop(applicationContext, replaceExisting = true)
+                return@withContext Result.success()
+            }
             val db = TuneMindDatabase.getInstance(applicationContext)
             val dao = db.aiRecommendationDao()
-            val todayNoonKey = NoonDropSchedule.getNoonCycleKey()
-
-            // Cost guard: never re-query backend if today's live 12:00 PM cycle is already cached in Room
-            val billingHasPro = com.tunemind.app.billing.TuneMindBillingManager
-                .getInstance(applicationContext).state.value.hasProAccess
-            val requiredCachedCount = if (billingHasPro) 10 else 3
-            val existingToday = dao.getByDropDateSnapshot(todayNoonKey)
-                .filter { !it.telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:") }
-            if (existingToday.size >= requiredCachedCount) {
-                scheduleNextNoonDrop(applicationContext, replaceExisting = true)
+            val todayMidnightKey = MidnightDropSchedule.getCycleKey()
+            if (dao.hasDrop(todayMidnightKey)) {
+                scheduleNextMidnightDrop(applicationContext, replaceExisting = true)
                 return@withContext Result.success()
             }
 
@@ -144,7 +136,7 @@ class ForYouDailyDropWorker(
 
             val playedSignals = dao.getPositiveFeedbackSignals()
             val dismissedSignals = dao.getDismissedSignals()
-            val previousOutcomes = dao.getPreviousDropsForEvaluation(todayNoonKey, 30)
+            val previousOutcomes = dao.getPreviousDropsForEvaluation(todayMidnightKey, 30)
 
             val visualsMap = db.crossAppLibraryDao().getTrackVisualSnapshot().associateBy { it.trackKey }
             val artistsMap = db.crossAppLibraryDao().getArtistProfileSnapshot().associateBy { it.artistKey }
@@ -223,7 +215,6 @@ class ForYouDailyDropWorker(
                         artist = rec.artist
                     )
                     rec.copy(
-                        dropDateKey = todayNoonKey,
                         trackId = canonicalId,
                         spotifyUri = TrackIdentityResolver.normalizeSpotifyUri(rec.spotifyUri)
                     )
@@ -232,7 +223,7 @@ class ForYouDailyDropWorker(
                 if (!stamped.first().telemetryBasisSummary.startsWith("OFFLINE_FALLBACK:")) {
                     dao.clearOfflineFallbacks()
                 }
-                dao.insertAll(stamped)
+                dao.insertDrop(stamped)
                 // Record permanent exclusions of any older rows before pruning old unsaved DB rows
                 ClaudeReasoningEngine.recordPermanentExcludedRecommendations(
                     applicationContext,
@@ -251,8 +242,8 @@ class ForYouDailyDropWorker(
                 dao.pruneOldUnsaved(fourteenDaysAgoMs)
             }
 
-            // Always schedule tomorrow's 12:00 PM drop in background
-            scheduleNextNoonDrop(applicationContext, replaceExisting = true)
+            // Always schedule tomorrow's 12:00 AM drop in background
+            scheduleNextMidnightDrop(applicationContext, replaceExisting = true)
             Result.success()
         } catch (_: Throwable) {
             Result.retry()
@@ -260,21 +251,12 @@ class ForYouDailyDropWorker(
     }
 
     companion object {
-        private const val UNIQUE_NOON_DROP_WORK = "tunemind_for_you_noon_drop_oneshot"
+        private const val UNIQUE_MIDNIGHT_DROP_WORK = "tunemind_for_you_midnight_drop"
+        private const val LEGACY_NOON_WORK = "tunemind_for_you_noon_drop_oneshot"
         private const val UNIQUE_DAILY_BACKUP_WORK = "tunemind_for_you_daily_backup_periodic"
 
-        fun computeDelayUntilNextNoonMs(now: Calendar = Calendar.getInstance()): Long {
-            val nextNoon = (now.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, 12)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 10)
-                set(Calendar.MILLISECOND, 0)
-            }
-            if (!nextNoon.after(now)) {
-                nextNoon.add(Calendar.DAY_OF_YEAR, 1)
-            }
-            return (nextNoon.timeInMillis - now.timeInMillis).coerceAtLeast(60_000L)
-        }
+        fun computeDelayUntilNextMidnightMs(now: Calendar = Calendar.getInstance()): Long =
+            MidnightDropSchedule.millisUntilNextMidnight(now)
 
         private const val FOR_YOU_PREFS_NAME = "tunemind_for_you_prefs"
         private const val KEY_FOR_YOU_AI_ENABLED = "for_you_ai_enabled"
@@ -293,30 +275,31 @@ class ForYouDailyDropWorker(
                 .putBoolean(KEY_FOR_YOU_AI_ENABLED, enabled)
                 .apply()
             if (!enabled) {
-                WorkManager.getInstance(appCtx).cancelUniqueWork(UNIQUE_NOON_DROP_WORK)
+                WorkManager.getInstance(appCtx).cancelUniqueWork(UNIQUE_MIDNIGHT_DROP_WORK)
                 WorkManager.getInstance(appCtx).cancelUniqueWork(UNIQUE_DAILY_BACKUP_WORK)
             }
         }
 
-        fun scheduleNextNoonDrop(context: Context, replaceExisting: Boolean = false) {
+        fun scheduleNextMidnightDrop(context: Context, replaceExisting: Boolean = false) {
             if (!isForYouAiEnabled(context)) return
+            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(LEGACY_NOON_WORK)
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
-            val delayMs = computeDelayUntilNextNoonMs()
-            val noonOneShot = OneTimeWorkRequestBuilder<ForYouDailyDropWorker>()
+            val delayMs = computeDelayUntilNextMidnightMs()
+            val midnightWork = OneTimeWorkRequestBuilder<ForYouDailyDropWorker>()
                 .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
                 .setConstraints(constraints)
                 .build()
 
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                UNIQUE_NOON_DROP_WORK,
+                UNIQUE_MIDNIGHT_DROP_WORK,
                 if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
-                noonOneShot
+                midnightWork
             )
 
-            // Secondary 24h periodic safeguard aligned near noon in case OEM kills exact timer
+            // Secondary 24h periodic safeguard as a backup to the midnight sync
             val periodicSafeguard = PeriodicWorkRequestBuilder<ForYouDailyDropWorker>(24, TimeUnit.HOURS)
                 .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
                 .setConstraints(constraints)

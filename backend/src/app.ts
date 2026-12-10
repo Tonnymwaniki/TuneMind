@@ -1,8 +1,9 @@
+import { requirePremium } from './middleware/requirePremium';
 import express, { Request, Response, NextFunction } from 'express';
 import { requestLogger } from './middleware/requestLogger';
 import { securityHeaders } from './middleware/securityHeaders';
 import { createRateLimiter } from './middleware/rateLimiter';
-import { optionalAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from './middleware/authMiddleware';
+import { optionalAuth, requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from './middleware/authMiddleware';
 import eventsRouter from './api/v1/events';
 import analyticsRouter from './api/v1/analytics';
 import reasoningRouter, { chatPerIpRateLimiter, enforceAiQuota } from './api/v1/reasoning';
@@ -95,7 +96,7 @@ export function createApp(): express.Express {
   app.use('/api/v1/reasoning', aiComputeLimiter, reasoningRouter);
 
   // Brief-compatible `/api/chat` endpoint backed by Music Graph Detective + 20 req/min per-IP limiter
-  app.post('/api/chat', chatPerIpRateLimiter, requireAuthInProduction, async (req: Request, res: Response) => {
+  app.post('/api/chat', chatPerIpRateLimiter, requireAuth, requirePremium, async (req: Request, res: Response) => {
     try {
       const body = req.body || {};
       const message = String(body.message ?? '').slice(0, 1000).trim();
@@ -103,7 +104,7 @@ export function createApp(): express.Express {
         res.status(400).json({ error: 'message required' });
         return;
       }
-      if (process.env.NODE_ENV === 'production' && !(await enforceAiQuota(req, res))) return;
+      if (!(await enforceAiQuota(req, res))) return;
       const { runGraphAgent } = await import('./musicGraph/run');
       const contents = [...(Array.isArray(body.contents) ? body.contents : []), { role: 'user', parts: [{ text: message }] }];
       const out = await runGraphAgent({

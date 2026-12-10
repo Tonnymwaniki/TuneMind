@@ -67,7 +67,7 @@ data class SongVaultSummary(
 
 data class SongRecommendationContext(
     val genre: String,
-    val matchScorePercent: Int,
+    val matchScorePercent: Int?,
     val reason: String,
     val outcomeStatus: String,
     val dropDate: String

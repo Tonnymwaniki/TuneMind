@@ -63,13 +63,17 @@ data class BillingUiState(
     val dailyAgentRemaining: Int = 0,
     val dailyForYouRefreshLimit: Int = 0,
     val dailyForYouRefreshesUsed: Int = 0,
-    val freeForYouDailyPicks: Int = 3,
+    val freeForYouDailyPicks: Int = 0,
+    val premiumAccessUntilMs: Long = 0L,
     val autoRenewing: Boolean = false,
     val isLoading: Boolean = false,
     val isPlayBillingReady: Boolean = false,
     val statusMessage: String? = null,
     val plans: List<PlayPlanUiModel> = defaultFallbackPlans()
-)
+) {
+    val hasActivePremiumAccess: Boolean
+        get() = hasProAccess && premiumAccessUntilMs > System.currentTimeMillis()
+}
 
 private fun isEastAfricaLocale(): Boolean {
     val country = Locale.getDefault().country.uppercase(Locale.US)
@@ -519,7 +523,12 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             dailyAgentRemaining = entJson.optInt("dailyAgentRemaining", 0),
             dailyForYouRefreshLimit = entJson.optInt("dailyForYouRefreshLimit", 0),
             dailyForYouRefreshesUsed = entJson.optInt("dailyForYouRefreshesUsed", 0),
-            freeForYouDailyPicks = entJson.optInt("freeForYouDailyPicks", 3),
+            freeForYouDailyPicks = 0,
+            premiumAccessUntilMs = when (tier) {
+                TuneMindTier.TRIAL -> entJson.optLong("trialEndsAtMs")
+                TuneMindTier.PRO -> entJson.optLong("currentPeriodEndMs")
+                TuneMindTier.FREE -> 0L
+            },
             autoRenewing = entJson.optBoolean("autoRenewing", false)
         )
         _state.value = next
@@ -550,7 +559,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 put("dailyAgentRemaining", s.dailyAgentRemaining)
                 put("dailyForYouRefreshLimit", s.dailyForYouRefreshLimit)
                 put("dailyForYouRefreshesUsed", s.dailyForYouRefreshesUsed)
-                put("freeForYouDailyPicks", s.freeForYouDailyPicks)
+                put("premiumAccessUntilMs", s.premiumAccessUntilMs)
                 put("autoRenewing", s.autoRenewing)
             }
             userPrefs().edit().putString(KEY_CACHED_ENTITLEMENT, obj.toString()).apply()
@@ -574,7 +583,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 dailyAgentRemaining = obj.optInt("dailyAgentRemaining", 0),
                 dailyForYouRefreshLimit = obj.optInt("dailyForYouRefreshLimit", 0),
                 dailyForYouRefreshesUsed = obj.optInt("dailyForYouRefreshesUsed", 0),
-                freeForYouDailyPicks = obj.optInt("freeForYouDailyPicks", 3),
+                premiumAccessUntilMs = obj.optLong("premiumAccessUntilMs"),
                 autoRenewing = obj.optBoolean("autoRenewing", false)
             )
         }.getOrDefault(BillingUiState())

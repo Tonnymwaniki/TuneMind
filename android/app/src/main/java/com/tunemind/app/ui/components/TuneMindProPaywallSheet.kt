@@ -191,9 +191,8 @@ fun TuneMindProPaywallSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White.copy(alpha = 0.85f)
                 )
-                ProBenefitRow("Conversational Pulse AI Agent for mood-based music discovery")
-                ProBenefitRow("Full 15-song For You Daily Drop (12 genre + 3 wildcard picks) & refreshes")
-                ProBenefitRow("Smart Dopamine Vault & Hearing / Ear Care deep insights")
+                ProBenefitRow("TuneMind Chat and Voice")
+                ProBenefitRow("For You daily picks and Wildcard")
             }
 
             // Plan Cards

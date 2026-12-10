@@ -1,15 +1,19 @@
+import { forYouDay, forYouTimeZone, previousForYouDay } from './ForYouCalendar';
+import { lookup_entity } from '../../musicGraph/tools/search';
+import { getDirectedRelations } from '../../musicGraph/tools/graph';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { callGeminiSingleShot, isGeminiActive } from '../reasoning/GeminiAdapter';
-import { getLiveSupabaseClient, isSupabaseLive } from '../../config/supabase';
+import { getLiveSupabaseClient, getSupabaseAdminClient, isSupabaseLive } from '../../config/supabase';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { TrackCardStore } from '../storage/TrackCardStore';
 import { EventStore } from '../events/EventStore';
 import { SpotifyUserApiClient } from '../spotify/SpotifyUserApiClient';
 import {
   isStrictTitleArtistMatch,
-  resolveUniversalTrackProfile
+  resolveUniversalTrackProfile,
+  searchOpenMusicCatalog
 } from '../../api/v1/musicProfiles';
 import {
   buildDeterministicTrackId,
@@ -147,6 +151,7 @@ export interface LearningSummary {
 
 export interface ScoredDiscoveryTrack {
   trackId: string;
+  recordingId?: string;
   spotifyUri?: string;
   playCount?: number;
   title: string;
@@ -170,6 +175,7 @@ export interface ScoredDiscoveryTrack {
 }
 
 export interface DailyDropRequest {
+  discoveryModes?: boolean;
   userId?: string;
   userEmail?: string;
   dropDate?: string;
@@ -185,6 +191,7 @@ export interface DailyDropRequest {
   genreDistribution?: Record<string, number>;
   artistGenres?: Record<string, string>;
   recentTracks?: CrossAppTrackSignal[];
+  yesterdayTracks?: CrossAppTrackSignal[];
   vaultTracks?: Array<{ title?: string; artist?: string; cooldownDaysRemaining?: number }>;
   excludeTitles?: string[];
   excludeKeys?: string[];
@@ -1381,6 +1388,7 @@ export class SelfLearningDiscoveryEngine {
       track: {
         ...candidate,
         trackId: finalIdentity.trackId,
+        recordingId: finalIdentity.recordingId,
         spotifyUri: finalIdentity.spotifyUri,
         playCount: 0,
         bpm: matchedBpm,
@@ -1842,9 +1850,10 @@ export class SelfLearningDiscoveryEngine {
     }
 
     // Load permanent backend TrackCards and LongTermMemory (OS MediaSession observer + MPE), strictly avoiding Spotify Web API prompts
-    const [trackCardSnap, longTermMem] = await Promise.all([
+    const [trackCardSnap, longTermMem, accountPlaySignals] = await Promise.all([
       TrackCardStore.getSnapshot(userId).catch(() => ({ source: 'memory' as const, track_cards: [], playlists: [] })),
-      SupabaseIntelligenceStore.fetchUserLongTermMemory(userId, supabaseOverride).catch(() => null)
+      SupabaseIntelligenceStore.fetchUserLongTermMemory(userId, supabaseOverride).catch(() => null),
+      payload.discoveryModes ? this.loadAccountPlaySignals(userId) : []
     ]);
 
     for (const card of trackCardSnap.track_cards || []) {
@@ -1889,7 +1898,7 @@ export class SelfLearningDiscoveryEngine {
     );
     const forceRefreshCooldownMs = 15 * 60_000;
     if (
-      existingDropForCycle &&
+      !payload.discoveryModes && existingDropForCycle &&
       (!payload.forceRefresh || Date.now() - (existingDropForCycle.generatedAtMs || 0) < forceRefreshCooldownMs)
     ) {
       const cleanCached = existingDropForCycle.recommendations
@@ -2065,6 +2074,62 @@ export class SelfLearningDiscoveryEngine {
       ? requestedCap
       : genreAllocation.reduce((sum, g) => sum + g.slots, 0); // 12 across active user genres for Trial/Pro, 3 for Free
     const totalTargetCount = genreTargetCount + desiredWildcards;
+    const zone = forYouTimeZone(payload.timezone);
+    const yesterday = previousForYouDay(dropDate.slice(0, 10));
+    const recent = payload.recentTracks || [];
+    const byArtist = new Map<string, { artist: string; genre: string; weight: number }>();
+    const knownArtists = new Set((payload.topArtists || []).map(artist => this.normalizeArtistPrimary(artist)));
+    for (const play of [...recent, ...(trackCardSnap.track_cards || [])]) {
+      if (typeof play?.artist === 'string') knownArtists.add(this.normalizeArtistPrimary(play.artist));
+    }
+    const priorDaySignals = new Map<string, CrossAppTrackSignal>();
+    const accountByTrack = new Map<string, CrossAppTrackSignal>();
+    for (const play of accountPlaySignals) {
+      if (forYouDay(zone, new Date(play.playedAtMs!)) !== yesterday) continue;
+      const key = this.normalizeKey(play.title, play.artist);
+      const counted = accountByTrack.get(key);
+      if (counted) counted.playCount = (counted.playCount || 0) + 1;
+      else accountByTrack.set(key, { ...play, playCount: 1 });
+    }
+    for (const play of [...(payload.yesterdayTracks?.length ? payload.yesterdayTracks : recent), ...accountByTrack.values()]) {
+      if (!payload.discoveryModes || typeof play?.artist !== 'string' || !play.artist.trim() ||
+          !Number.isFinite(play.playedAtMs) || Math.abs(play.playedAtMs!) > 8.64e15 ||
+          forYouDay(zone, new Date(play.playedAtMs!)) !== yesterday) continue;
+      const key = this.normalizeKey(play.title || '', play.artist);
+      if ((priorDaySignals.get(key)?.playCount || 0) <= (play.playCount || 0)) priorDaySignals.set(key, play);
+    }
+    for (const play of priorDaySignals.values()) {
+      const key = this.normalizeArtistPrimary(play.artist);
+      const weight = Math.max(1, coerceNonNegativePlayCount(play.playCount));
+      const entry = byArtist.get(key);
+      if (entry) entry.weight += weight;
+      else byArtist.set(key, {
+        artist: play.artist,
+        genre: SelfLearningDiscoveryEngine.inferGenre(play.title || '', play.artist, play.genre, model.artistGenreMap),
+        weight
+      });
+    }
+    const anchors = [...byArtist.values()].sort((a, b) => b.weight - a.weight).slice(0, 8);
+    const anchorArtists = new Set(anchors.map(anchor => this.normalizeArtistPrimary(anchor.artist)));
+    const anchorGenres = new Set(anchors.map(anchor => anchor.genre).filter(genre => genre !== 'Pop & Global'));
+    const graphEvidence = payload.discoveryModes && !payload.skipClaude
+      ? (await Promise.all(anchors.slice(0, 3).map(async ({ artist }) => {
+          try {
+            const ctx = { state: { candidateIds: [] }, rankedLists: [], trace: [], turns: 0 };
+            const { matches } = await lookup_entity.run({ name: artist, type: 'artist' }, ctx);
+            const artistId = matches.find((match: { id: string; name: string }) =>
+              match.name && this.normalizeArtistPrimary(match.name) === this.normalizeArtistPrimary(artist))?.id;
+            if (!artistId) return [];
+            const relations = await getDirectedRelations(artistId, ['similar_to', 'influenced_by', 'from_scene'], 'both', 1, false);
+            return relations.slice(0, 6).map(edge => [edge.subject, edge.relation, edge.object]);
+          } catch {
+            return [];
+          }
+        }))).flat()
+      : [];
+    const modes = ['FAMILIAR', 'BALANCED', 'EXPLORE'];
+    const modeFor = (tier: unknown) => modes.find(mode => mode === String(tier).toUpperCase()) || '';
+
     let candidates: Array<ScoredDiscoveryTrack & { _fromBank?: boolean }> = [];
     let isAiGenerated = false;
     let modelUsed = payload.skipClaude ? 'free-curated-fallback' : 'tunemind-contextual-bandit';
@@ -2101,7 +2166,19 @@ export class SelfLearningDiscoveryEngine {
         ])
       ).filter((x) => x.length >= 2).slice(0, 180).join(', ');
 
-      const prompt = `TuneMind Daily Drop (${dropDate}, ${timeSlot}, Vol ${payload.avgVolumeRatio ? Math.round(payload.avgVolumeRatio * 100) : learningSummary.avgVolumePercent}%).
+      const modePrompt = `Create up to eight verified-catalog proposals for each TuneMind discovery mode. These are private inputs about one listener.
+Yesterday's strongest artists and their scenes: ${JSON.stringify(anchors)}.
+Longer-term artists: ${JSON.stringify((payload.topArtists || []).slice(0, 12))}.
+Taste anchors: ${JSON.stringify((payload.userTasteAnchors || []).slice(0, 12))}.
+Music Graph facts: ${JSON.stringify(graphEvidence)}.
+Prior feedback: ${outcomeFeedback.split('\n').slice(0, 6).join('; ')}.
+    ${mpePromptContext || ''}
+FAMILIAR: different recordings from yesterday's artists first, then closely related acts from the same specific scene. Anchor to the highest-weight artists.
+BALANCED: use longer-term taste and adjacent scenes, with a clear link to an artist, rhythm or instrumentation. Include both close and adjacent picks.
+EXPLORE: pick unfamiliar artists outside yesterday's scenes. Each pick needs a specific musical bridge with a shift in scene, era or language.
+Never guess that a recording exists or make up measured audio similarities. Exclude: ${excludedPromptSample}.
+Return only a JSON array of objects with exact title, official artist, genre, subTier (FAMILIAR, BALANCED or EXPLORE), and reason (at most 12 words).`;
+      const prompt = payload.discoveryModes ? modePrompt : `TuneMind Daily Drop (${dropDate}, ${timeSlot}, Vol ${payload.avgVolumeRatio ? Math.round(payload.avgVolumeRatio * 100) : learningSummary.avgVolumePercent}%).
 Top Artists: ${(payload.topArtists || []).concat(payload.userTasteAnchors || []).slice(0, 8).join(', ') || 'Diverse global'}
 Feedback: ${outcomeFeedback.split('\n').slice(0, 6).join('; ') || 'Calibrating'}
 ${mpePromptContext ? `${mpePromptContext}\n` : ''}STRICT ACCURACY RULE: Every song MUST have its 100% authentic exact official title and exact official artist. NEVER guess or swap artists.
@@ -2116,7 +2193,7 @@ Return ONLY a raw JSON array:
           const aiResp = await callGeminiSingleShot(
             undefined,
             prompt,
-            requestedCap && requestedCap <= 3 ? 1600 : 4096,
+            payload.discoveryModes ? 6500 : requestedCap && requestedCap <= 3 ? 1600 : 4096,
             { jsonMode: true }
           );
           const rawText = (aiResp.content || [])
@@ -2154,8 +2231,8 @@ Return ONLY a raw JSON array:
               const llmConf = Math.min(0.99, Math.max(0.75, Number(row.confidence || 0.91)));
               const mlScore = Number((llmConf * 0.55 + learnedGenreScore * 0.45).toFixed(3));
               const identity = resolveCanonicalTrackIdentity({
-                trackId: row.trackId || row.track_id,
-                spotifyUri: row.spotifyUri || row.spotify_uri,
+                trackId: payload.discoveryModes ? undefined : (row.trackId || row.track_id),
+                spotifyUri: payload.discoveryModes ? undefined : (row.spotifyUri || row.spotify_uri),
                 title,
                 artist,
                 prefix: 'disc'
@@ -2169,7 +2246,7 @@ Return ONLY a raw JSON array:
                 album: String(row.album || '').trim(),
                 genre,
                 category: String(row.category || (isWildcard ? 'NOVEL_EXPLORATION' : 'DOPAMINE_FLOW')),
-                subTier: isWildcard ? 'GLOBAL_WILDCARD' : 'GENRE_PICK',
+                subTier: payload.discoveryModes ? modeFor(row.subTier) : isWildcard ? 'GLOBAL_WILDCARD' : 'GENRE_PICK',
                 reason: String(row.reason || `Picked for your ${timeSlot} ${genre} rotation.`).trim(),
                 confidence: mlScore,
                 mlScore,
@@ -2187,7 +2264,7 @@ Return ONLY a raw JSON array:
         try {
           const aiResp = await this.anthropic.messages.create({
             model: candidateModelId,
-            max_tokens: 1850,
+            max_tokens: payload.discoveryModes ? 4800 : 1850,
             messages: [{ role: 'user', content: prompt }]
           });
           const rawText = (aiResp.content || [])
@@ -2215,8 +2292,8 @@ Return ONLY a raw JSON array:
               const mlScore = Number((llmConf * 0.55 + learnedGenreScore * 0.45).toFixed(3));
 
               const identity = resolveCanonicalTrackIdentity({
-                trackId: row.trackId || row.track_id,
-                spotifyUri: row.spotifyUri || row.spotify_uri,
+                trackId: payload.discoveryModes ? undefined : (row.trackId || row.track_id),
+                spotifyUri: payload.discoveryModes ? undefined : (row.spotifyUri || row.spotify_uri),
                 title,
                 artist,
                 prefix: 'disc'
@@ -2231,7 +2308,7 @@ Return ONLY a raw JSON array:
                 album: String(row.album || '').trim(),
                 genre,
                 category: String(row.category || (isWildcard ? 'NOVEL_EXPLORATION' : 'DOPAMINE_FLOW')),
-                subTier: isWildcard ? 'GLOBAL_WILDCARD' : 'GENRE_PICK',
+                subTier: payload.discoveryModes ? modeFor(row.subTier) : isWildcard ? 'GLOBAL_WILDCARD' : 'GENRE_PICK',
                 reason: String(row.reason || `Picked for your ${timeSlot} ${genre} rotation.`).trim(),
                 confidence: mlScore,
                 mlScore,
@@ -2252,7 +2329,8 @@ Return ONLY a raw JSON array:
     const verifiedLlmCandidates: ScoredDiscoveryTrack[] = [];
     if (candidates.length > 0) {
       const llmChecked = await Promise.all(
-        candidates.map((c) => this.verifyWithCatalog(c, { spotifyClient: null, fromCuratedBank: Boolean(c._fromBank) }))
+        candidates.filter(c => !payload.discoveryModes || c.subTier).slice(0, 36)
+          .map((c) => this.verifyWithCatalog(c, { spotifyClient: null, fromCuratedBank: Boolean(c._fromBank) }))
       );
       for (const res of llmChecked) {
         if (!res.verified) continue;
@@ -2272,6 +2350,97 @@ Return ONLY a raw JSON array:
         }
         verifiedLlmCandidates.push(res.track);
       }
+    }
+
+    if (payload.discoveryModes) {
+      const todayPool = verifiedLlmCandidates.filter(track => {
+        const artist = this.normalizeArtistPrimary(track.artist);
+        if (track.subTier === 'FAMILIAR') {
+          return anchorArtists.has(artist) || anchorGenres.has(track.genre);
+        }
+        if (track.subTier === 'EXPLORE') {
+          return !knownArtists.has(artist) && !anchorGenres.has(track.genre);
+        }
+        return true;
+      });
+      const relatedArtists = new Map<string, string>();
+      for (const [subject, relation, object] of graphEvidence) {
+        if (relation === 'from_scene') continue;
+        if (anchorArtists.has(this.normalizeArtistPrimary(subject))) relatedArtists.set(object, subject);
+        if (anchorArtists.has(this.normalizeArtistPrimary(object))) relatedArtists.set(subject, object);
+      }
+      const fallbackSeeds = [
+        ...anchors.slice(0, 3).map(({ artist, genre }) => ({
+          artist, genre, mode: 'FAMILIAR', reason: 'From your rotation yesterday'
+        })),
+        ...(payload.topArtists || []).filter(artist => !anchorArtists.has(this.normalizeArtistPrimary(artist)))
+          .slice(0, 2).map(artist => ({
+            artist, genre: '', mode: 'BALANCED', reason: 'An artist from your longer-term listening'
+          })),
+        ...[...relatedArtists].filter(([artist]) => !knownArtists.has(this.normalizeArtistPrimary(artist)))
+          .slice(0, 3).map(([artist, anchor]) => ({
+            artist, genre: '', mode: 'EXPLORE', reason: `Connected to ${anchor} in the Music Graph`
+          }))
+      ];
+      const backfills = await Promise.all(fallbackSeeds.map(async ({ artist, genre, mode, reason }) => {
+        const catalog = await searchOpenMusicCatalog(artist, 'artist', undefined, 15).catch(() => null);
+        return (catalog?.tracks || []).filter(track =>
+          this.normalizeArtistPrimary(track.artist) === this.normalizeArtistPrimary(artist) &&
+          !this.isExcludedTrack(track.title, track.artist, excludedTitlesLower, excludedKeys,
+            track.spotifyUri || undefined, track.trackId, excludedUris, excludedIds)
+        ).flatMap((track): ScoredDiscoveryTrack[] => {
+          const inferredGenre = genre || SelfLearningDiscoveryEngine.inferGenre(track.title, track.artist, track.genre, model.artistGenreMap);
+          if (mode === 'EXPLORE' && anchorGenres.has(inferredGenre)) return [];
+          const identity = resolveCanonicalTrackIdentity(track);
+          return [{
+            ...track,
+            recordingId: identity.recordingId,
+            spotifyUri: identity.spotifyUri,
+            albumArtUrl: track.albumArtUrl || undefined,
+            previewUrl: track.previewUrl || undefined,
+            audiusStreamUrl: track.audiusStreamUrl || undefined,
+            genre: inferredGenre,
+            category: 'DOPAMINE_FLOW',
+            subTier: mode,
+            reason,
+            confidence: 0.5,
+            mlScore: 0.5,
+            isWildcard: false
+          }];
+        });
+      }));
+      const modePool = [...todayPool, ...backfills.flat()];
+      let recommendations = modePool;
+      if (mpeBridge && modePool.length) {
+        const cached = await mpeBridge.preloadSummariesForTracks(modePool, supabaseOverride);
+        const perception = mpeBridge.evaluateCandidatesAndScheduleBackground({
+          candidates: modePool,
+          positiveHistoryTracks: positiveHistory,
+          preloadedSummaries: new Map([...preloadedHistoryMpe, ...cached]),
+          learnedProfileFallback: learnedSlotProfile,
+          scheduleBackground: shouldScheduleMpe,
+          applyExperimentalRerank: shouldApplyMpeRerank
+        });
+        recommendations = perception.candidates;
+      }
+      const anchorWeight = new Map(anchors.map(anchor => [this.normalizeArtistPrimary(anchor.artist), anchor.weight]));
+      recommendations = recommendations.sort((a, b) => {
+        if (a.subTier !== b.subTier) return modes.indexOf(a.subTier) - modes.indexOf(b.subTier);
+        if (a.subTier !== 'FAMILIAR') return 0;
+        return (anchorWeight.get(this.normalizeArtistPrimary(b.artist)) || 0) -
+          (anchorWeight.get(this.normalizeArtistPrimary(a.artist)) || 0);
+      });
+      return {
+        status: 'ok',
+        dropDate,
+        nextRefreshLocalLabel: '12:00 AM local time',
+        isAiGenerated,
+        modelUsed,
+        wildcardCount: 0,
+        learningSummary: this.buildLearningSummary(model, timeSlot),
+        genreAllocation,
+        recommendations
+      };
     }
 
     // Assemble proportional genre picks + 3 uncharted wildcards from verified LLM pool, then verified bank backfill
@@ -2599,5 +2768,25 @@ Return ONLY a raw JSON array:
       recommendations: verified,
       ...(mpeExperiment ? { mpeExperiment } : {})
     };
+  }
+
+  private async loadAccountPlaySignals(userId: string): Promise<CrossAppTrackSignal[]> {
+    const db = getSupabaseAdminClient();
+    if (!db) return [];
+    try {
+      const { data, error } = await db.from('track_play_events')
+        .select('played_at, track_cards!inner(title, artist, genre)')
+        .eq('user_id', userId).eq('track_cards.user_id', userId)
+        .gte('played_at', new Date(Date.now() - 54 * 60 * 60 * 1000).toISOString())
+        .gt('listened_ms', 0).order('played_at', { ascending: false }).limit(1500);
+      if (error) return [];
+      return (data || []).flatMap(row => {
+        const track = Array.isArray(row.track_cards) ? row.track_cards[0] : row.track_cards;
+        const playedAtMs = Date.parse(String(row.played_at));
+        return track?.artist && track.title && Number.isFinite(playedAtMs) ? [{ ...track, playedAtMs }] : [];
+      });
+    } catch {
+      return [];
+    }
   }
 }

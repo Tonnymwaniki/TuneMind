@@ -1,3 +1,4 @@
+import { SubscriptionEntitlementStore } from '../domain/billing/SubscriptionEntitlementStore';
 import { createHmac } from 'node:crypto';
 import request from 'supertest';
 import { createApp } from '../app';
@@ -156,8 +157,13 @@ it('returns the song story on the Android JSON and NDJSON routes', async () => {
 
   const app = createApp();
   const payload = { message: 'What did the New Recording sample?' };
-  const json = await request(app).post('/api/v1/reasoning/chat').send(payload).expect(200);
-  const stream = await request(app).post('/api/v1/reasoning/chat-stream').send(payload).expect(200);
+  const previousSecret = process.env.SUPABASE_JWT_SECRET;
+  process.env.SUPABASE_JWT_SECRET = 'premium-song-story-test-key';
+  const token = mockPremiumSession('song-story-user');
+  const json = await request(app).post('/api/v1/reasoning/chat').set('Authorization', token).send(payload).expect(200);
+  const stream = await request(app).post('/api/v1/reasoning/chat-stream').set('Authorization', token).send(payload).expect(200);
+  if (previousSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
+  else process.env.SUPABASE_JWT_SECRET = previousSecret;
   const events = stream.text.trim().split('\n').map((line) => JSON.parse(line));
   const result = events.find((event) => event.type === 'result');
 
@@ -172,6 +178,22 @@ it('returns the song story on the Android JSON and NDJSON routes', async () => {
     .toBe(json.body.reply_text);
 });
 
+
+function mockPremiumSession(userId: string): string {
+  const secret = process.env.SUPABASE_JWT_SECRET!;
+  const entitlement = {
+    userId, hasProAccess: true, tier: 'PRO' as const,
+    currentPeriodEndMs: Date.now() + 60 * 60 * 1000,
+    verificationMode: 'google_play_v3_verified', dailyAgentLimit: 120
+  } as Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>;
+  jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(entitlement);
+  jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota').mockResolvedValue({ allowed: true, entitlement });
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
+  const claims = Buffer.from(JSON.stringify({ sub: userId, exp: Math.floor(Date.now() / 1000) + 60 })).toString('base64url');
+  const signed = header + '.' + claims;
+  return 'Bearer ' + signed + '.' + createHmac('sha256', secret).update(signed).digest('base64url');
+}
+
 it('takes the standalone Graph identity only from a verified bearer session', async () => {
   const previousSecret = process.env.SUPABASE_JWT_SECRET;
   const testSecret = 'song-story-test-only-key';
@@ -182,18 +204,11 @@ it('takes the standalone Graph identity only from a verified bearer session', as
   try {
     const app = createApp();
     const payload = { message: 'Tell me about this song', userId: 'unverified-client-id' };
-    await request(app).post('/api/chat').send(payload).expect(200);
-    expect(run.mock.calls[0][0].userId).toBeUndefined();
-
-    const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
-    const claims = Buffer.from(JSON.stringify({
-      sub: 'verified-test-session', exp: Math.floor(Date.now() / 1000) + 60,
-    })).toString('base64url');
-    const signed = `${header}.${claims}`;
-    const signature = createHmac('sha256', testSecret).update(signed).digest('base64url');
-    await request(app).post('/api/chat')
-      .set('Authorization', `Bearer ${signed}.${signature}`).send(payload).expect(200);
-    expect(run.mock.calls[1][0].userId).toBe('verified-test-session');
+    await request(app).post('/api/chat').send(payload).expect(401);
+    expect(run).not.toHaveBeenCalled();
+    const token = mockPremiumSession('verified-test-session');
+    await request(app).post('/api/chat').set('Authorization', token).send(payload).expect(200);
+    expect(run.mock.calls[0][0].userId).toBe('verified-test-session');
   } finally {
     if (previousSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
     else process.env.SUPABASE_JWT_SECRET = previousSecret;

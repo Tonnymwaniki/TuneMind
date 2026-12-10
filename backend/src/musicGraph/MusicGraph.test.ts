@@ -79,7 +79,7 @@ describe('TuneMind Music Graph Search & Safety', () => {
     // Send 20 invalid-body requests (count against IP bucket without calling external APIs)
     for (let i = 0; i < 20; i++) {
       const res = await request(app).post('/api/chat').send({});
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(401);
     }
 
     const blocked = await request(app).post('/api/chat').send({});

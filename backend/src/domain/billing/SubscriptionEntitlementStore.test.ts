@@ -1,3 +1,4 @@
+import { createHmac, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { createApp } from '../../app';
 import { SubscriptionEntitlementStore } from './SubscriptionEntitlementStore';
@@ -19,37 +20,37 @@ describe('TuneMind Monetization, 7-Day Trial & Cost Protection', () => {
     expect(monthly.eastAfricaPriceKes).toContain('250');
   });
 
-  test('Free users get 3 For You catalog picks at $0 AI cost and 402 on Agent / Refresh until starting 7-day trial', async () => {
-    const app = createApp();
-    const userId = `billing-free-${Date.now()}`;
-
-    const dropRes = await request(app)
-      .post('/api/v1/discovery/daily-drop')
-      .send({
-        userId,
-        timezone: 'Africa/Nairobi',
-        topArtists: ['Sauti Sol', 'Samidoh']
-      });
-    expect(dropRes.status).toBe(200);
-    expect(dropRes.body.isFreeLimitedDrop).toBe(true);
-    expect(Array.isArray(dropRes.body.recommendations)).toBe(true);
-    expect(dropRes.body.recommendations.length).toBeLessThanOrEqual(3);
-    expect(dropRes.body.recommendations.length).toBeGreaterThanOrEqual(1);
-
-    const refreshRes = await request(app)
-      .post('/api/v1/discovery/daily-drop')
-      .send({ userId, forceRefresh: true });
-    expect(refreshRes.status).toBe(402);
-    expect(refreshRes.body.code).toBe('PRO_TRIAL_REQUIRED');
-
-    const agentRes = await request(app)
-      .post('/api/v1/reasoning/evaluate-satiety')
-      .send({
-        user_id: userId,
-        voice_transcript: 'I feel stressed today, what should I listen to?'
-      });
-    expect(agentRes.status).toBe(402);
-    expect(agentRes.body.code).toBe('PRO_TRIAL_REQUIRED');
+  test('For You, Wildcard, Chat and Voice require premium even when the legacy flag is disabled', async () => {
+    const originalSecret = process.env.SUPABASE_JWT_SECRET;
+    const originalFlag = process.env.ENFORCE_PRO_PAYWALL;
+    const secret = 'test-persistent-premium-gate';
+    process.env.SUPABASE_JWT_SECRET = secret;
+    process.env.ENFORCE_PRO_PAYWALL = 'false';
+    try {
+      const app = createApp();
+      const userId = randomUUID();
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
+      const claims = Buffer.from(JSON.stringify({ sub: userId, exp: Math.floor(Date.now() / 1000) + 60 })).toString('base64url');
+      const signed = header + '.' + claims;
+      const token = signed + '.' + createHmac('sha256', secret).update(signed).digest('base64url');
+      for (const path of [
+        '/api/v1/discovery/daily-drop', '/api/v1/discovery/wildcard', '/api/v1/discovery/feedback',
+        '/api/v1/reasoning/chat', '/api/v1/reasoning/chat-stream', '/api/v1/reasoning/tts',
+        '/api/v1/reasoning/evaluate-satiety', '/api/v1/realtime/session', '/api/v1/realtime/admission'
+      ]) {
+        await request(app).post(path).send({}).expect(401);
+        const response = await request(app).post(path).set('Authorization', 'Bearer ' + token)
+          .send({ userId: randomUUID(), forceRefresh: true }).expect(402);
+        expect(response.body.entitlement.userId).toBe(userId);
+        expect(response.body.entitlement.freeForYouDailyPicks).toBe(0);
+      }
+      await request(app).get('/api/v1/discovery/insights').set('Authorization', 'Bearer ' + token).expect(402);
+    } finally {
+      if (originalSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
+      else process.env.SUPABASE_JWT_SECRET = originalSecret;
+      if (originalFlag === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
+      else process.env.ENFORCE_PRO_PAYWALL = originalFlag;
+    }
   });
 
   test('Google Play verify activates 7-day Trial with 20/day Agent cap and RTDN expiration downgrades cleanly', async () => {
@@ -98,16 +99,15 @@ describe('TuneMind Monetization, 7-Day Trial & Cost Protection', () => {
     expect(afterExpiry.hasProAccess).toBe(false);
   });
 
-  test('ENFORCE_PRO_PAYWALL=false grants hasProAccess=true on GET /entitlement for pre-launch testing', async () => {
+  test('ENFORCE_PRO_PAYWALL=false never grants a premium entitlement', async () => {
     const prev = process.env.ENFORCE_PRO_PAYWALL;
     process.env.ENFORCE_PRO_PAYWALL = 'false';
     try {
       const app = createApp();
       const res = await request(app).get(`/api/v1/billing/entitlement?userId=dev-${Date.now()}`);
       expect(res.status).toBe(200);
-      expect(res.body.entitlement.hasProAccess).toBe(true);
-      expect(res.body.entitlement.tier).toBe('PRO');
-      expect(res.body.entitlement.verificationMode).toBe('paywall_disabled');
+      expect(res.body.entitlement.hasProAccess).toBe(false);
+      expect(res.body.entitlement.tier).toBe('FREE');
     } finally {
       if (prev === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
       else process.env.ENFORCE_PRO_PAYWALL = prev;

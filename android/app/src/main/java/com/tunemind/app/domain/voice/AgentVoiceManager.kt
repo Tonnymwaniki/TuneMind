@@ -536,6 +536,7 @@ class AgentVoiceManager(
 
     @Synchronized
     fun submitChatTextMessage(text: String) {
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasActivePremiumAccess) return
         val clean = text.trim().take(1000)
         if (clean.isBlank() || chatTurn != null || clearingChatHistory) return
         val session = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(context).sessionFlow.value
@@ -1190,6 +1191,7 @@ class AgentVoiceManager(
     }
 
     private fun startWakeWordListener() {
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasActivePremiumAccess) return
         if (!shouldKeepWakeWordListening()) return
         if (voskModel == null) return
         if (_agentState.value != AgentState.IDLE) return
@@ -1819,6 +1821,7 @@ class AgentVoiceManager(
     }
 
     private fun activateVoiceTurn(fromHotword: Boolean) {
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasActivePremiumAccess) return
         if (!fromHotword) {
             isAppInForeground = true
         }
@@ -2629,6 +2632,7 @@ class AgentVoiceManager(
         trackId: String? = null,
         silentChatMode: Boolean = true
     ) {
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasActivePremiumAccess) return
         errorResetJob?.cancel()
         stopMicrophoneStream()
         stopNativeSpeechRecognizer()

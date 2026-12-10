@@ -42,11 +42,11 @@ data class ForYouLearningSummary(
     val coolingGenres: List<String> = emptyList(),
     val avgVolumePercent: Int = 62,
     val learnedTraits: List<String> = emptyList(),
-    val narrative: String = "AI learns from every track you play, lock, preview, or pass and refreshes picks daily at 12:00 PM.",
+    val narrative: String = "AI learns from every track you play, lock, preview, or pass and refreshes picks daily at 12:00 AM.",
     val isAiGenerated: Boolean = true,
     val modelUsed: String = "Claude Reasoning + Neural Bandit",
     val dropDateKey: String = "",
-    val nextRefreshLocalLabel: String = "12:00 PM local time",
+    val nextRefreshLocalLabel: String = "12:00 AM local time",
     val lastUpdatedMs: Long = System.currentTimeMillis()
 ) {
     fun toJsonString(): String {
@@ -92,7 +92,7 @@ data class ForYouLearningSummary(
                     isAiGenerated = obj.optBoolean("isAiGenerated", true),
                     modelUsed = obj.optString("modelUsed", "Claude Reasoning + Neural Bandit"),
                     dropDateKey = obj.optString("dropDateKey", ""),
-                    nextRefreshLocalLabel = obj.optString("nextRefreshLocalLabel", "12:00 PM local time"),
+                    nextRefreshLocalLabel = obj.optString("nextRefreshLocalLabel", "12:00 AM local time"),
                     lastUpdatedMs = obj.optLong("lastUpdatedMs", System.currentTimeMillis())
                 )
             } catch (_: Exception) {
@@ -102,54 +102,21 @@ data class ForYouLearningSummary(
     }
 }
 
-/**
- * Manages the exact 12:00 PM (Noon) daily drop cycle based on the user's device local timezone.
- * Before 12:00 PM local time, returns `<yesterday>@12PM`.
- * At or after 12:00 PM local time, rotates cleanly to `<today>@12PM`.
- */
-object NoonDropSchedule {
-    fun getNoonCycleKey(calendar: Calendar = Calendar.getInstance()): String {
-        val copy = (calendar.clone() as Calendar)
-        val hour = copy.get(Calendar.HOUR_OF_DAY)
-        if (hour < 12) {
-            copy.add(Calendar.DAY_OF_YEAR, -1)
-        }
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-            timeZone = copy.timeZone
-        }
-        return "${fmt.format(copy.time)}@12PM"
+object MidnightDropSchedule {
+    fun getCycleKey(calendar: Calendar = Calendar.getInstance()): String {
+        val day = java.time.Instant.ofEpochMilli(calendar.timeInMillis)
+            .atZone(calendar.timeZone.toZoneId()).toLocalDate()
+        return "$day@12AM"
     }
 
-    fun millisUntilNextNoon(nowMs: Long = System.currentTimeMillis()): Long {
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
-        val nextNoon = (cal.clone() as Calendar).apply {
-            if (get(Calendar.HOUR_OF_DAY) >= 12) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-            set(Calendar.HOUR_OF_DAY, 12)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return (nextNoon.timeInMillis - nowMs).coerceAtLeast(60_000L)
-    }
-
-    fun formatCountdownToNoon(nowMs: Long = System.currentTimeMillis()): String {
-        val remainingMs = millisUntilNextNoon(nowMs)
-        val totalMins = (remainingMs / 60_000L).coerceAtLeast(1L)
-        val hours = totalMins / 60L
-        val mins = totalMins % 60L
-        return if (hours > 0) "${hours}h ${mins}m" else "${mins}m"
-    }
-
-    fun getLocalTimeZoneShortLabel(): String {
-        return runCatching {
-            TimeZone.getDefault().getDisplayName(false, TimeZone.SHORT, Locale.getDefault())
-                ?.takeIf { it.isNotBlank() }
-                ?: TimeZone.getDefault().id
-        }.getOrDefault("Local")
+    fun millisUntilNextMidnight(calendar: Calendar = Calendar.getInstance()): Long {
+        val zone = calendar.timeZone.toZoneId()
+        val now = java.time.Instant.ofEpochMilli(calendar.timeInMillis)
+        val midnight = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+        return java.time.Duration.between(now, midnight).toMillis()
     }
 }
+
 
 /**
  * Cognitive Reasoning Engine powered exclusively by the TuneMind Backend
@@ -194,12 +161,12 @@ object ClaudeReasoningEngine {
             val raw = com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(context, PREFS_FOR_YOU)
                 .getString(KEY_LEARNING_SUMMARY, null)
             if (!raw.isNullOrBlank()) {
-                ForYouLearningSummary.fromJsonString(raw) ?: ForYouLearningSummary(dropDateKey = NoonDropSchedule.getNoonCycleKey())
+                ForYouLearningSummary.fromJsonString(raw) ?: ForYouLearningSummary(dropDateKey = MidnightDropSchedule.getCycleKey())
             } else {
-                ForYouLearningSummary(dropDateKey = NoonDropSchedule.getNoonCycleKey())
+                ForYouLearningSummary(dropDateKey = MidnightDropSchedule.getCycleKey())
             }
         } catch (_: Exception) {
-            ForYouLearningSummary(dropDateKey = NoonDropSchedule.getNoonCycleKey())
+            ForYouLearningSummary(dropDateKey = MidnightDropSchedule.getCycleKey())
         }
     }
 
@@ -572,7 +539,7 @@ object ClaudeReasoningEngine {
             isAiGenerated = root.optBoolean("isAiGenerated", true),
             modelUsed = root.optString("modelUsed", "Claude Reasoning + Neural Bandit"),
             dropDateKey = root.optString("dropDate", dropDateKey).ifBlank { dropDateKey },
-            nextRefreshLocalLabel = root.optString("nextRefreshLocalLabel", "12:00 PM local time"),
+            nextRefreshLocalLabel = root.optString("nextRefreshLocalLabel", "12:00 AM local time"),
             lastUpdatedMs = System.currentTimeMillis()
         )
     }
@@ -623,8 +590,8 @@ object ClaudeReasoningEngine {
     }
 
     /**
-     * Generates the 12:00 PM Self-Learning AI Daily Drop (`POST /api/v1/discovery/daily-drop`):
-     * - Auto-rotates strictly on the user's local 12:00 PM cycle key.
+     * Generates the 12:00 AM Self-Learning AI Daily Drop (`POST /api/v1/discovery/daily-drop`):
+     * - Auto-rotates strictly on the user's local 12:00 AM cycle key.
      * - Delivers 2 unheard songs per active genre + 1 Wildcard Deck (3 songs from uncharted genres).
      * - Feeds back previous drop outcomes, volume ratio, & cross-app listening so the bandit + Claude evolve daily.
      */
@@ -656,13 +623,16 @@ object ClaudeReasoningEngine {
         onLearningSummaryUpdated: ((ForYouLearningSummary) -> Unit)? = null,
         onBillingRestriction: ((code: String, message: String) -> Unit)? = null
     ): List<AiRecommendationEntity> = withContext(Dispatchers.IO) {
+        if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasActivePremiumAccess) {
+            return@withContext emptyList()
+        }
         val observedArtists = (recentTracks.mapNotNull { it.artist } + listOfNotNull(nowPlayingArtist))
             .filter { it.isNotBlank() }
             .distinct()
         val allArtists = (userTasteAnchors + observedArtists).distinct().filter { it.isNotBlank() }
         val artistsSummary = allArtists.take(8).joinToString(", ").ifEmpty { "Bongo Flava, Gikuyu / Mugithi, Gospel, Afrobeats" }
         val calendar = Calendar.getInstance()
-        val noonCycleKey = NoonDropSchedule.getNoonCycleKey(calendar)
+        val midnightCycleKey = MidnightDropSchedule.getCycleKey(calendar)
         val timezoneId = calendar.timeZone.id ?: TimeZone.getDefault().id
         val localHour = calendar.get(Calendar.HOUR_OF_DAY)
         val permanentHistoryKeys = getPermanentExcludedKeys(context)
@@ -672,7 +642,7 @@ object ClaudeReasoningEngine {
         val payload = JSONObject().apply {
             if (userId.isNotBlank()) put("userId", userId)
             if (userEmail.isNotBlank()) put("userEmail", userEmail)
-            put("dropDate", noonCycleKey)
+            put("dropDate", midnightCycleKey)
             put("forceRefresh", forceRefresh)
             put("timezone", timezoneId)
             put("localHour", localHour)
@@ -788,6 +758,26 @@ object ClaudeReasoningEngine {
                 })
             }
             put("recentTracks", tracksArray)
+            val zone = calendar.timeZone.toZoneId()
+            val yesterday = java.time.Instant.ofEpochMilli(calendar.timeInMillis)
+                .atZone(zone).toLocalDate().minusDays(1)
+            val from = yesterday.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = yesterday.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val yesterdayTracks = JSONArray()
+            cleanPlayEvents.asSequence()
+                .filter { !it.isNowPlaying && it.playedAtMs in from until end && it.listenedMs > 0 }
+                .filter { it.artist.isNotBlank() }
+                .groupBy { it.trackKey }
+                .values.sortedByDescending { it.size }.take(150).forEach { plays ->
+                    val sample = plays.first()
+                    yesterdayTracks.put(JSONObject().apply {
+                        put("title", sample.title)
+                        put("artist", sample.artist)
+                        put("playCount", plays.size)
+                        put("playedAtMs", sample.playedAtMs)
+                    })
+                }
+            put("yesterdayTracks", yesterdayTracks)
 
             val vaultArray = JSONArray()
             vaultTracks.forEach { v ->
@@ -865,8 +855,8 @@ object ClaudeReasoningEngine {
                         ?: if (statusCode == 402) "PRO_TRIAL_REQUIRED" else "QUOTA_REACHED"
                     val msg = errJson?.optString(
                         "message",
-                        "Start your 7-day free trial to refresh For You drops and unlock all 15 daily recommendations."
-                    ) ?: "Start your 7-day free trial to unlock unlimited refreshes."
+                        "For You is available with TuneMind Pro."
+                    ) ?: "For You is available with TuneMind Pro."
                     onBillingRestriction?.invoke(code, msg)
                     return@withContext emptyList()
                 }
@@ -883,18 +873,11 @@ object ClaudeReasoningEngine {
                     root.optJSONObject("entitlement")?.let { entJson ->
                         com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
                     }
-                    val parsedSummary = parseLearningSummaryJson(root, noonCycleKey)
+                    val parsedSummary = parseLearningSummaryJson(root, midnightCycleKey)
                     if (parsedSummary != null) {
                         saveLearningSummary(context, parsedSummary)
                         onLearningSummaryUpdated?.invoke(parsedSummary)
                     }
-
-                    val localExTitles = mergedExcludeTitles.flatMap {
-                        listOf(it.lowercase().trim(), normalizeTitleExclusionKey(it))
-                    }.filter { it.isNotBlank() }.toHashSet()
-                    val localExKeys = mergedExcludeKeys.map { it.lowercase().trim() }.toHashSet()
-                    val localExUris = excludedSpotifyUris.mapNotNull { TrackIdentityResolver.normalizeSpotifyUri(it)?.lowercase() }.toHashSet()
-                    val localExIds = excludedTrackIds.filter { it.isNotBlank() && !it.startsWith("disc:") && !it.startsWith("trk:") }.toHashSet()
 
                     val recsArray = root.optJSONArray("recommendations")
                     if (recsArray != null && recsArray.length() > 0) {
@@ -917,23 +900,14 @@ object ClaudeReasoningEngine {
                                 title = title,
                                 artist = artist
                             )
-                            val normCleanTitle = normalizeTitleExclusionKey(title)
-                            val isExcludedLocal =
-                                localExKeys.contains(key) ||
-                                    localExTitles.contains(title.lowercase()) ||
-                                    (normCleanTitle.isNotBlank() && localExTitles.contains(normCleanTitle)) ||
-                                    (recIdentity.spotifyUri != null && localExUris.contains(recIdentity.spotifyUri.lowercase())) ||
-                                    localExIds.contains(recIdentity.trackId)
-                            if (isExcludedLocal) continue
-
                             seenKeys.add(key)
 
                             val genreTag = item.optString("genre", "Discovery").trim().ifBlank { "Discovery" }
                             val subTier = item.optString("subTier", "GENRE_PICK").trim().ifBlank { "GENRE_PICK" }
-                            val isWildcard = item.optBoolean("isWildcard", subTier == "GLOBAL_WILDCARD")
+                            if (subTier !in setOf("FAMILIAR", "BALANCED", "EXPLORE")) continue
                             val confidence = item.optDouble("confidence", 0.91).toFloat().coerceIn(0.65f, 0.99f)
                             val mlScoreRaw = item.optDouble("mpeExperimentalScore", item.optDouble("mlScore", confidence.toDouble()))
-                            val matchPercent = (mlScoreRaw * 100.0).roundToInt().coerceIn(72, 99)
+                            val matchPercent = (mlScoreRaw * 100.0).roundToInt().coerceIn(0, 100)
                             val previewUrl = item.optString("previewUrl", "").trim().takeIf { it.startsWith("http") }
                             val mpeObj = item.optJSONObject("mpePerception")
                             val mpeSummaryLabel = if (mpeObj != null) {
@@ -970,8 +944,8 @@ object ClaudeReasoningEngine {
                                     title = title,
                                     artist = artist,
                                     album = item.optString("album", "").trim().takeIf { it.isNotBlank() },
-                                    category = item.optString("category", if (isWildcard) "NOVEL_EXPLORATION" else "DOPAMINE_FLOW"),
-                                    subTier = if (isWildcard) "GLOBAL_WILDCARD" else subTier,
+                                    category = item.optString("category", "DOPAMINE_FLOW"),
+                                    subTier = subTier,
                                     reason = item.optString("reason", "Predicted for your $timeSlotLabel mood."),
                                     confidence = confidence,
                                     timeSlotKey = timeSlotKey,
@@ -980,9 +954,8 @@ object ClaudeReasoningEngine {
                                     suggestedProviderId = preferredProviderId,
                                     telemetryBasisSummary = telemetrySummary,
                                     genreTag = genreTag,
-                                    dropDateKey = noonCycleKey,
+                                    dropDateKey = root.optString("dropDate", midnightCycleKey),
                                     matchScorePercent = matchPercent,
-                                    isWildcard = isWildcard,
                                     spotifyUri = TrackIdentityResolver.normalizeSpotifyUri(recIdentity.spotifyUri),
                                     previewUrl = previewUrl,
                                     trackDurationMs = item.optLong("durationMs", 0L),
@@ -1001,120 +974,7 @@ object ClaudeReasoningEngine {
             }
         }
 
-        // Offline genre-aware baseline fallback (preserves 2-per-genre + 1 Wildcard Deck of 3 songs)
-        val lower = artistsSummary.lowercase()
-        val isGikuyu = lower.contains("gikuyu") || lower.contains("kikuyu") || lower.contains("mugithi") || lower.contains("samidoh") || lower.contains("salim") || lower.contains("demathew") || lower.contains("gatutura")
-        val isGospel = lower.contains("gospel") || lower.contains("worship") || lower.contains("mercy masika") || lower.contains("kigame") || lower.contains("sinach") || lower.contains("guardian angel")
-        val isBongo = lower.contains("bongo") || lower.contains("mbosso") || lower.contains("diamond") || lower.contains("platnumz") || lower.contains("harmonize") || lower.contains("rayvanny") || lower.contains("zuchu") || lower.contains("marioo") || lower.contains("kiba") || lower.contains("kusah") || lower.contains("jux") || lower.contains("otile") || lower.contains("nandy") || lower.contains("swahili") || lower.contains("east africa")
-        val isAfro = lower.contains("afro") || lower.contains("amapiano") || lower.contains("burna") || lower.contains("wizkid") || lower.contains("rema") || lower.contains("asake") || lower.contains("tems")
-        val isHipHop = lower.contains("hip") || lower.contains("rap") || lower.contains("drake") || lower.contains("kendrick") || lower.contains("cole") || lower.contains("travis")
-
-        data class FallbackTrack(
-            val title: String,
-            val artist: String,
-            val genre: String,
-            val reason: String,
-            val category: String,
-            val subTier: String,
-            val isWildcard: Boolean = false,
-            val matchPercent: Int = 92
-        )
-
-        val genrePicks = when {
-            isGikuyu -> listOf(
-                FallbackTrack("Murata Wa Thiururuka", "Samidoh", "Gikuyu / Mugithi", "Crisp acoustic Mugithi guitar & storytelling fit your melodic groove.", "DOPAMINE_FLOW", "GENRE_PICK", false, 95),
-                FallbackTrack("Nindacokia Ngatho", "John De'Mathew", "Gikuyu / Mugithi", "Timeless Kikuyu brass and vocal phrasing preserve high freshness.", "DOPAMINE_FLOW", "GENRE_PICK", false, 93),
-                FallbackTrack("Huwezi Jua", "Mbosso", "Bongo Flava", "Warm Swahili guitar harmonies complement Mugithi warmth cleanly.", "DOPAMINE_FLOW", "GENRE_PICK", false, 91),
-                FallbackTrack("Mi Amor", "Marioo & Jovial", "Bongo Flava", "Mid-tempo coastal cadence balances acoustic fatigue smoothly.", "PALATE_CLEANSER", "GENRE_PICK", false, 89)
-            )
-            isGospel -> listOf(
-                FallbackTrack("Mwema", "Mercy Masika", "Kenyan Gospel", "Uplifting East African praise harmonies sustain receptive focus.", "DOPAMINE_FLOW", "GENRE_PICK", false, 95),
-                FallbackTrack("Nadeka", "Guardian Angel", "Kenyan Gospel", "Warm acoustic worship groove fits calm reflective flow.", "DOPAMINE_FLOW", "GENRE_PICK", false, 93),
-                FallbackTrack("Lonely At The Top", "Asake", "Afrobeats", "Spacious log drums extend uplifting groove without overload.", "DOPAMINE_FLOW", "GENRE_PICK", false, 90),
-                FallbackTrack("Free Mind", "Tems", "Afrobeats", "Airy vocal space gives auditory receptors restorative calm.", "PALATE_CLEANSER", "GENRE_PICK", false, 88)
-            )
-            isBongo -> listOf(
-                FallbackTrack("Huwezi Jua", "Mbosso", "Bongo Flava", "Soulful Bongo Flava chords match your melodic cadence cleanly.", "DOPAMINE_FLOW", "GENRE_PICK", false, 95),
-                FallbackTrack("Mi Amor", "Marioo & Jovial", "Bongo Flava", "Warm Swahili vocal harmonies lift receptor freshness immediately.", "DOPAMINE_FLOW", "GENRE_PICK", false, 93),
-                FallbackTrack("Lonely At The Top", "Asake", "Afrobeats", "Acoustic log drums bridge your East-West groove seamlessly.", "DOPAMINE_FLOW", "GENRE_PICK", false, 91),
-                FallbackTrack("Free Mind", "Tems", "Afrobeats", "Spacious guitar phrasing rests overstimulated ears cleanly.", "PALATE_CLEANSER", "GENRE_PICK", false, 89)
-            )
-            isAfro -> listOf(
-                FallbackTrack("Soweto", "Victony & Tempoe", "Afrobeats", "Crisp flute motifs and syncopated bounce keep focus sharp.", "DOPAMINE_FLOW", "GENRE_PICK", false, 95),
-                FallbackTrack("Ku Lo Sa", "Oxlade", "Afrobeats", "Silk falsetto and warm percussion extend groove longevity.", "DOPAMINE_FLOW", "GENRE_PICK", false, 93),
-                FallbackTrack("Snooze", "SZA", "R&B", "Velvet harmonies ease afternoon fatigue while keeping warmth.", "CHRONO_RESTORE", "GENRE_PICK", false, 91),
-                FallbackTrack("Bad Habit", "Steve Lacy", "R&B", "Warm guitar phrasing keeps unfamiliar rotation lively.", "PALATE_CLEANSER", "GENRE_PICK", false, 89)
-            )
-            isHipHop -> listOf(
-                FallbackTrack("Surround Sound", "JID & 21 Savage", "Hip-Hop", "Soul sample flips into surgical cadence fit high-focus windows.", "DOPAMINE_FLOW", "GENRE_PICK", false, 95),
-                FallbackTrack("a lot", "21 Savage & J. Cole", "Hip-Hop", "Soulful loop balances crisp vocal clarity cleanly.", "DOPAMINE_FLOW", "GENRE_PICK", false, 92),
-                FallbackTrack("Pink + White", "Frank Ocean", "R&B", "Stripped piano chords reset sensory repetition effortlessly.", "PALATE_CLEANSER", "GENRE_PICK", false, 90),
-                FallbackTrack("Ku Lo Sa", "Oxlade", "Afrobeats", "Warm syncopation adds uplifting melodic relief.", "NOVEL_EXPLORATION", "GENRE_PICK", false, 88)
-            )
-            else -> listOf(
-                FallbackTrack("Snooze", "SZA", "R&B", "Velvety chord progressions match balanced circadian listening.", "DOPAMINE_FLOW", "GENRE_PICK", false, 94),
-                FallbackTrack("Bad Habit", "Steve Lacy", "R&B", "Warm guitar groove sparks freshness without ear fatigue.", "DOPAMINE_FLOW", "GENRE_PICK", false, 92),
-                FallbackTrack("Calm Down", "Rema", "Afrobeats", "Smooth melodic hooks sustain effortless engagement.", "DOPAMINE_FLOW", "GENRE_PICK", false, 90),
-                FallbackTrack("Levitating", "Dua Lipa", "Pop", "Crisp four-on-the-floor energy refreshes midday momentum.", "CHRONO_RESTORE", "GENRE_PICK", false, 88)
-            )
-        }
-
-        // 3 Global Wildcard deck picks strictly outside the user's primary genres
-        val activeGenreNames = genrePicks.map { it.genre.lowercase() }.toSet()
-        val wildcardCandidates = listOf(
-            FallbackTrack("Black Satin", "Yussef Dayes", "Nu-Jazz & Neo-Soul", "Live London percussion meets hypnotic Rhodes chords — a fresh sonic leap outside your normal lanes.", "NOVEL_EXPLORATION", "GLOBAL_WILDCARD", true, 84),
-            FallbackTrack("From The Start", "Laufey", "Bossa Nova & MPB", "Light acoustic bossa sway resets heavy bass saturation with airy warmth.", "NOVEL_EXPLORATION", "GLOBAL_WILDCARD", true, 82),
-            FallbackTrack("Delilah (pull me out of this)", "Fred again..", "Electronic & Afro House", "Euphoric chopped vocals over warm house chords widen your rhythmic palette.", "NOVEL_EXPLORATION", "GLOBAL_WILDCARD", true, 81),
-            FallbackTrack("Mambote", "Fally Ipupa", "Afro-Francophone", "Silky Congolese rumba guitars bridge effortlessly from warm melodic tastes.", "NOVEL_EXPLORATION", "GLOBAL_WILDCARD", true, 83)
-        ).filter { !activeGenreNames.contains(it.genre.lowercase()) }.take(3)
-
-        val excludedSet = mergedExcludeTitles.flatMap { listOf(it.lowercase().trim(), normalizeTitleExclusionKey(it)) }
-            .filter { it.isNotBlank() }
-            .toSet()
-        val excludedKeySet = mergedExcludeKeys.map { it.lowercase().trim() }.toSet()
-        val combined = (genrePicks + wildcardCandidates).filter { item ->
-            val key = TrackIdentityResolver.buildNormalizedMatchKey(item.title, item.artist)
-            val cleanT = normalizeTitleExclusionKey(item.title)
-            !excludedSet.contains(item.title.lowercase()) &&
-                !excludedSet.contains(cleanT) &&
-                !excludedKeySet.contains(key)
-        }
-
-        val offlineSummary = getSavedLearningSummary(context).copy(
-            dropDateKey = noonCycleKey,
-            isAiGenerated = false,
-            modelUsed = "TuneMind Offline Taste Model",
-            nextRefreshLocalLabel = "12:00 PM ${NoonDropSchedule.getLocalTimeZoneShortLabel()}",
-            lastUpdatedMs = System.currentTimeMillis()
-        )
-        saveLearningSummary(context, offlineSummary)
-        onLearningSummaryUpdated?.invoke(offlineSummary)
-
-        val nowMs = System.currentTimeMillis()
-        val offlineEntities = combined.mapIndexed { idx, item ->
-            AiRecommendationEntity(
-                id = AiRecommendationEntity.createDeterministicId(item.title, item.artist),
-                title = item.title,
-                artist = item.artist,
-                album = null,
-                category = item.category,
-                subTier = item.subTier,
-                reason = item.reason,
-                confidence = (item.matchPercent / 100f).coerceIn(0.75f, 0.98f),
-                timeSlotKey = timeSlotKey,
-                timeSlotLabel = timeSlotLabel,
-                recommendedAtMs = nowMs - idx,
-                suggestedProviderId = preferredProviderId,
-                telemetryBasisSummary = "OFFLINE_FALLBACK:$artistsSummary",
-                genreTag = item.genre,
-                dropDateKey = noonCycleKey,
-                matchScorePercent = item.matchPercent,
-                isWildcard = item.isWildcard,
-                trackId = TrackIdentityResolver.buildDeterministicTrackId(item.title, item.artist)
-            )
-        }
-        recordPermanentExcludedRecommendations(context, offlineEntities)
-        offlineEntities
+        emptyList()
     }
 
     /**
@@ -1147,7 +1007,7 @@ object ClaudeReasoningEngine {
                     put("volumeRatio", volumeRatio.toDouble().coerceIn(0.05, 1.0))
                 }
                 put("timeSlot", timeSlot)
-                put("dropDate", item.dropDateKey.ifBlank { NoonDropSchedule.getNoonCycleKey() })
+                put("dropDate", item.dropDateKey.ifBlank { MidnightDropSchedule.getCycleKey() })
             }
             val url = URL("$baseUrl/api/v1/discovery/feedback")
             val conn = url.openConnection() as HttpURLConnection
@@ -1170,7 +1030,7 @@ object ClaudeReasoningEngine {
             if (conn.responseCode in 200..299) {
                 val text = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
                 val root = JSONObject(text)
-                val updated = parseLearningSummaryJson(root, NoonDropSchedule.getNoonCycleKey())
+                val updated = parseLearningSummaryJson(root, MidnightDropSchedule.getCycleKey())
                 if (updated != null) {
                     saveLearningSummary(context, updated)
                 }

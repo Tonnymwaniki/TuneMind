@@ -304,7 +304,6 @@ open class MainActivity : ComponentActivity() {
         val detectedPlayerTabs by vm.detectedPlayerTabs.collectAsState()
         val aiDiscoveryCrate by vm.aiDiscoveryCrate.collectAsState()
         val savedAiRecommendations by vm.savedAiRecommendations.collectAsState()
-        val forYouLearningState by vm.forYouLearningState.collectAsState()
         val isDiscovering by vm.isDiscovering.collectAsState()
         val tasteShiftSummary by vm.tasteShiftSummary.collectAsState()
         val libraryActionFeedback by vm.libraryActionFeedback.collectAsState()
@@ -357,6 +356,18 @@ open class MainActivity : ComponentActivity() {
         val tuneMindPlaylists by vm.tuneMindPlaylists.collectAsState()
         val playbackLaunchFeedback by vm.playbackLaunchFeedback.collectAsState()
         val billingState by vm.billingState.collectAsState()
+        var premiumExpired by remember(billingState.premiumAccessUntilMs) { mutableStateOf(false) }
+        LaunchedEffect(billingState.premiumAccessUntilMs) {
+            val remaining = billingState.premiumAccessUntilMs - System.currentTimeMillis()
+            if (remaining > 0) kotlinx.coroutines.delay(remaining)
+            premiumExpired = true
+        }
+        val hasPremiumAi = !premiumExpired && authSession.isSupabaseAuthenticated && billingState.hasActivePremiumAccess
+        val requirePremiumAi: () -> Boolean = {
+            val allowed = authSession.isSupabaseAuthenticated && billingState.hasActivePremiumAccess
+            if (!allowed) vm.openPaywall("For You, Chat and Voice are included with TuneMind Pro.")
+            allowed
+        }
         val showPaywallSheet by vm.showPaywallSheet.collectAsState()
         val paywallTriggerReason by vm.paywallTriggerReason.collectAsState()
 
@@ -1225,13 +1236,21 @@ open class MainActivity : ComponentActivity() {
         val accountThinkingSteps by agentVoiceManager.thinkingStepsFlow.collectAsState()
         val accountChatThreads by agentVoiceManager.savedChatThreadsFlow.collectAsState()
         val activeChatThreadId by agentVoiceManager.activeChatThreadIdFlow.collectAsState()
-        val chatOwner = authSession.userId.takeIf { authSession.isSupabaseAuthenticated && it.isNotBlank() }
+        val chatOwner = authSession.userId.takeIf { hasPremiumAi && it.isNotBlank() }
         val boundChatOwner by agentVoiceManager.chatOwnerFlow.collectAsState()
         val chatMessages = if (boundChatOwner == chatOwner) accountChatMessages else emptyList()
         val thinkingSteps = if (boundChatOwner == chatOwner) accountThinkingSteps else emptyList()
         val savedChatThreads = if (boundChatOwner == chatOwner) accountChatThreads else emptyList()
         androidx.compose.runtime.LaunchedEffect(agentVoiceManager, chatOwner) {
             agentVoiceManager.bindChatAccount(chatOwner)
+        }
+        LaunchedEffect(hasPremiumAi) {
+            if (!hasPremiumAi) {
+                showAgentCompanionScreen = false
+                if (realtimeVoiceAgent.uiState.value.isSessionActive ||
+                    realtimeVoiceAgent.uiState.value.phase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING
+                ) realtimeVoiceAgent.stopSession()
+            }
         }
         val liveTranscript by agentVoiceManager.transcriptionFlow.collectAsState(initial = "Say \"Hi TuneMind\" or tap the orb")
 
@@ -1251,6 +1270,7 @@ open class MainActivity : ComponentActivity() {
             contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
         ) { granted ->
             if (granted) {
+                if (!requirePremiumAi()) return@rememberLauncherForActivityResult
                 agentVoiceManager.setForegroundActive(false)
                 realtimeVoiceAgent.startSession()
             } else {
@@ -1283,6 +1303,7 @@ open class MainActivity : ComponentActivity() {
         LaunchedEffect(pendingOpenVoiceOrb) {
             if (pendingOpenVoiceOrb) {
                 pendingOpenVoiceOrbFlow.value = false
+                if (!requirePremiumAi()) return@LaunchedEffect
                 val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
                     android.Manifest.permission.RECORD_AUDIO
@@ -1551,7 +1572,8 @@ open class MainActivity : ComponentActivity() {
                 vm.getRestoredVaultTimestampsSnapshot()
             }
 
-            val toggleRealtimeVoiceOrb: () -> Unit = {
+            val toggleRealtimeVoiceOrb: () -> Unit = voice@{
+                if (!requirePremiumAi()) return@voice
                 val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
                     android.Manifest.permission.RECORD_AUDIO
@@ -1563,7 +1585,8 @@ open class MainActivity : ComponentActivity() {
                     micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
                 }
             }
-            val openCompanionChatForTrack: (String, String, Int, String?, String?) -> Unit = { title, artist, freshness, spotifyUri, trackId ->
+            val openCompanionChatForTrack: (String, String, Int, String?, String?) -> Unit = openChat@{ title, artist, freshness, spotifyUri, trackId ->
+                if (!requirePremiumAi()) return@openChat
                 updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                 showAgentCompanionScreen = true
                 agentVoiceManager.askAgentAboutTrack(
@@ -1665,7 +1688,6 @@ open class MainActivity : ComponentActivity() {
                                     vm.cycleAtmospherePalette()
                                 },
                                 forYouPicks = aiDiscoveryCrate,
-                                learningState = forYouLearningState,
                                 isDiscovering = isDiscovering,
                                 isForYouAiEnabled = vm.isForYouAiEnabled.collectAsState().value,
                                 onToggleForYouAi = { enabled -> vm.setForYouAiEnabled(enabled) },
@@ -1677,7 +1699,7 @@ open class MainActivity : ComponentActivity() {
                                 onEnsureForYouLoaded = {
                                     vm.ensureTodayForYouLoaded()
                                 },
-                                hasProAccess = billingState.hasProAccess,
+                                hasProAccess = hasPremiumAi,
                                 onOpenProUpgrade = { reason ->
                                     vm.openPaywall(reason)
                                 },
@@ -1824,8 +1846,10 @@ open class MainActivity : ComponentActivity() {
                                 activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
                                 chatMessages = chatMessages,
                                 onOpenChatCompanion = {
-                                    updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
-                                    showAgentCompanionScreen = true
+                                    if (requirePremiumAi()) {
+                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                                        showAgentCompanionScreen = true
+                                    }
                                 }
                             )
                         }
@@ -1921,8 +1945,10 @@ open class MainActivity : ComponentActivity() {
                         onSelectPage = { targetPage ->
                             coroutineScope.launch {
                                 if (targetPage == 1 && pagerState.currentPage == 1) {
-                                    updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
-                                    showAgentCompanionScreen = true
+                                    if (requirePremiumAi()) {
+                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                                        showAgentCompanionScreen = true
+                                    }
                                 } else {
                                     pagerState.animateScrollToPage(targetPage)
                                 }
@@ -2108,7 +2134,8 @@ open class MainActivity : ComponentActivity() {
                             selectedPlaylistNavName = null
                         },
                         onPlayTrack = ::playAnyTrack,
-                        onAskAgentForPlaylist = { prompt ->
+                        onAskAgentForPlaylist = askPlaylist@{ prompt ->
+                            if (!requirePremiumAi()) return@askPlaylist
                             showPlaylistsScreen = false
                             selectedPlaylistNavName = null
                             updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
@@ -2288,7 +2315,7 @@ open class MainActivity : ComponentActivity() {
 
                 // Dedicated Full-Screen Chat & Voice Companion Modal Overlay
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showAgentCompanionScreen,
+                    visible = showAgentCompanionScreen && hasPremiumAi,
                     enter = androidx.compose.animation.fadeIn() +
                         androidx.compose.animation.slideInVertically { it / 6 },
                     exit = androidx.compose.animation.fadeOut() +
@@ -2442,7 +2469,8 @@ open class MainActivity : ComponentActivity() {
                     com.tunemind.app.ui.components.TuneMindGuideSheet(
                         initialSection = activeGuideSection,
                         onDismiss = { showAgentGuideSheet = false },
-                        onRunPrompt = { prompt ->
+                        onRunPrompt = runPrompt@{ prompt ->
+                            if (!requirePremiumAi()) return@runPrompt
                             updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                             showAgentCompanionScreen = true
                             agentVoiceManager.submitChatTextMessage(prompt)

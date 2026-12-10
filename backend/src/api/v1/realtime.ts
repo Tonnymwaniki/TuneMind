@@ -1,5 +1,6 @@
+import { requirePremium } from '../../middleware/requirePremium';
 import { Router, Request, Response } from 'express';
-import { requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { requireAuth, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
 import { enforceAiQuota } from './reasoning';
 import { getOpenAIApiKey } from '../../domain/reasoning/OpenAIAdapter';
 import { SupabaseIntelligenceStore } from '../../domain/storage/SupabaseIntelligenceStore';
@@ -8,7 +9,7 @@ import { TrackCardStore } from '../../domain/storage/TrackCardStore';
 const router = Router();
 
 // Used by the verified Supabase realtime function before a provider token is minted.
-router.post('/admission', requireAuth, async (req: Request, res: Response) => {
+router.post('/admission', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     if (!(await enforceAiQuota(req, res))) return;
     res.json({ allowed: true });
@@ -35,7 +36,7 @@ function redactErrorDetails(raw: string): string {
  * and mints a short-lived ephemeral token (Gemini Live when GEMINI_API_KEY is active,
  * or OpenAI Realtime when configured/selected) so API keys stay server-side.
  */
-router.post('/session', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/session', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const apiKey = sanitizeApiKey(getOpenAIApiKey());
     const geminiApiKey = sanitizeApiKey(
@@ -48,7 +49,7 @@ router.post('/session', requireAuthInProduction, async (req: Request, res: Respo
     if (!apiKey && !geminiApiKey) {
       return res.status(503).json({ error: 'Neither GEMINI_API_KEY nor OPENAI_API_KEY is configured on backend' });
     }
-    if (req.authUser && !(await enforceAiQuota(req, res))) return;
+    if (!(await enforceAiQuota(req, res))) return;
 
     const body = req.body || {};
     const identity = resolveEffectiveUserIdentity(req, body.user_id, body.user_email);
