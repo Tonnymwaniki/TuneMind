@@ -381,7 +381,7 @@ open class MainActivity : ComponentActivity() {
             premiumExpired = true
         }
         val hasAiFeatureAccess = authSession.isSupabaseAuthenticated &&
-            (!billingState.paywallEnforced || (!premiumExpired && billingState.hasActivePremiumAccess))
+            (!billingState.hasConfirmedPaywall || (!premiumExpired && billingState.hasActivePremiumAccess))
         val requireAiFeatureAccess: () -> Boolean = {
             if (!authSession.isSupabaseAuthenticated) {
                 com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Sign in", "Sign in to use this feature.")

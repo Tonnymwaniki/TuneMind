@@ -78,6 +78,7 @@ data class TopUpPackUiModel(
 data class BillingUiState(
     val tier: TuneMindTier = TuneMindTier.FREE,
     val paywallEnforced: Boolean = true,
+    val entitlementConfirmed: Boolean = false,
     val hasProAccess: Boolean = false,
     val hasUltraAccess: Boolean = false,
     val isTrial: Boolean = false,
@@ -118,8 +119,11 @@ data class BillingUiState(
         get() = (hasProAccess || tier == TuneMindTier.PRO || tier == TuneMindTier.ULTRA) &&
             premiumAccessUntilMs > System.currentTimeMillis()
 
+    val hasConfirmedPaywall: Boolean
+        get() = entitlementConfirmed && paywallEnforced
+
     val hasAiFeatureAccess: Boolean
-        get() = !paywallEnforced || hasActivePremiumAccess
+        get() = !hasConfirmedPaywall || hasActivePremiumAccess
 
     val hasAnyBoostBalance: Boolean
         get() = boostVoiceMinutesRemaining > 0 ||
@@ -129,7 +133,7 @@ data class BillingUiState(
 
     val isNearDailyLimit: Boolean
         get() {
-            if (!paywallEnforced || !hasActivePremiumAccess) return false
+            if (!hasConfirmedPaywall || !hasActivePremiumAccess) return false
             val agentHot = dailyAgentLimit > 0 && dailyAgentUsed >= (dailyAgentLimit * 0.8f).toInt()
             val voiceHot = dailyVoiceMinutesLimit > 0 && dailyVoiceMinutesUsed >= (dailyVoiceMinutesLimit * 0.75f).toInt()
             return agentHot || voiceHot
@@ -704,14 +708,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 .url("$baseUrl/api/v1/billing/entitlement?userId=${Uri.encode(authSession.userId)}")
                 .get()
 
-            val accessToken = authMgr.getAccessToken()
-            if (accessToken.isNotBlank()) {
-                reqBuilder.header("Authorization", "Bearer $accessToken")
-            }
+            val accessToken = authMgr.ensureFreshAccessToken()
+            if (accessToken.isBlank() || authMgr.sessionFlow.value.userId != authSession.userId) return@withContext _state.value
+            reqBuilder.header("Authorization", "Bearer $accessToken")
 
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                Log.d(TAG, "Entitlement request returned HTTP ${resp.code}")
                 val text = resp.body?.string().orEmpty()
-                if (resp.isSuccessful && text.isNotBlank()) {
+                if (resp.isSuccessful && text.isNotBlank() && authMgr.sessionFlow.value.userId == authSession.userId) {
                     val root = JSONObject(text)
                     val entJson = root.optJSONObject("entitlement")
                     if (entJson != null) {
@@ -736,6 +740,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val next = _state.value.copy(
             tier = tier,
             paywallEnforced = entJson.optBoolean("paywallEnforced", true),
+            entitlementConfirmed = true,
             hasProAccess = entJson.optBoolean("hasProAccess", tier != TuneMindTier.FREE),
             hasUltraAccess = entJson.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
             isTrial = false,

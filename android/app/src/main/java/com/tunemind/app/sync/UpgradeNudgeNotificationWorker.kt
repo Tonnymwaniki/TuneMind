@@ -81,7 +81,7 @@ class UpgradeNudgeNotificationWorker(
             val isQuiet = VaultDigestPlanner.isWithinQuietHours(hourOfDay)
 
             val billingState = TuneMindBillingManager.getInstance(ctx).refreshEntitlementFromBackend()
-            if (!billingState.paywallEnforced) return Result.success()
+            if (!billingState.hasConfirmedPaywall) return Result.success()
             val lastFreeSentAt = prefs.getLong(KEY_LAST_FREE_NUDGE_MS, 0L)
             val lastBoostSentAt = prefs.getLong(KEY_LAST_BOOST_NUDGE_MS, 0L)
 

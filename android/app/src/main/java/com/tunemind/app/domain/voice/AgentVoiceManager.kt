@@ -4357,8 +4357,7 @@ class AgentVoiceManager(
                                     }
                                     "text_delta" -> appendChatDelta(turn, ev.optString("text"))
                                     "error" -> {
-                                        val errCode = ev.optInt("statusCode", 500)
-                                        if (errCode == 402 || errCode == 429) {
+                                        if (isChatBillingRestriction(ev)) {
                                             ev.optJSONObject("entitlement")?.let { entJson ->
                                                 com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
                                             }
@@ -4385,8 +4384,8 @@ class AgentVoiceManager(
                     return@launch
                 }
 
-                if ((respCode == 402 || respCode == 429) && !respStr.isNullOrBlank()) {
-                    val errJson = runCatching { JSONObject(respStr) }.getOrNull()
+                val errJson = respStr?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (isChatBillingRestriction(errJson)) {
                     errJson?.optJSONObject("entitlement")?.let { entJson ->
                         com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).applyEntitlementJson(entJson)
                     }
@@ -4398,7 +4397,7 @@ class AgentVoiceManager(
                     return@launch
                 }
 
-                val serverMsg = runCatching { JSONObject(respStr ?: "").optString("message", "") }.getOrNull()
+                val serverMsg = errJson?.optString("message", "")
                     ?.takeIf { it.isNotBlank() }
                 throw IllegalStateException(serverMsg ?: "Backend returned HTTP $respCode")
             } catch (e: Exception) {
@@ -4408,6 +4407,11 @@ class AgentVoiceManager(
                 finishInterruptedTurn(turn, "error", "TuneMind couldn’t finish this reply. Check your connection and retry.")
             }
         }
+    }
+
+    private fun isChatBillingRestriction(error: JSONObject?): Boolean = when (error?.optString("code")) {
+        "PRO_TRIAL_REQUIRED", "PRO_FAIR_USE_REACHED", "TRIAL_QUOTA_REACHED" -> true
+        else -> false
     }
 
     private fun parseRichTrackArray(arr: org.json.JSONArray?): List<com.tunemind.app.domain.execution.PlaylistTrackInput> {
