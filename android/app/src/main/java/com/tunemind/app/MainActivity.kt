@@ -2082,14 +2082,7 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Network Connectivity Offline Banner
-                com.tunemind.app.ui.components.NetworkConnectivityBanner(
-                    modifier = Modifier.align(Alignment.TopCenter),
-                    onRetrySync = {
-                        vm.refreshCrossAppIntelligence()
-                    }
-                )
-
+                // Network Connectivity & Feedback are docked cleanly together at BottomCenter below
                 var upgradeBannerDismissedForSession by remember { mutableStateOf(false) }
                 val canShowInlineUpgradeBanner = !upgradeBannerDismissedForSession &&
                     !showAgentCompanionScreen &&
@@ -2592,44 +2585,59 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Global top floating dark-glass error & recovery banner across every screen
-                com.tunemind.app.ui.feedback.TuneMindGlobalBannerHost(
-                    primaryAccent = adaptiveState.primaryAccent,
-                    onOpenSettings = { showSettingsScreen = true },
-                    onReconnectSpotify = {
-                        openSpotifySetupInSettings = true
-                        showSettingsScreen = true
-                    },
-                    onAllowMicPermission = {
-                        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                            context,
-                            android.Manifest.permission.RECORD_AUDIO
-                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                        if (!hasMic) {
-                            micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                        } else {
-                            com.tunemind.app.util.PermissionUtils.openAppDetailsSettings(context)
+                // Unified bottom-docked feedback & offline status stack (never blocks top headers or overlaps)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 92.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.tunemind.app.ui.feedback.TuneMindGlobalBannerHost(
+                        primaryAccent = adaptiveState.primaryAccent,
+                        onOpenSettings = { showSettingsScreen = true },
+                        onReconnectSpotify = {
+                            openSpotifySetupInSettings = true
+                            showSettingsScreen = true
+                        },
+                        onAllowMicPermission = {
+                            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                                context,
+                                android.Manifest.permission.RECORD_AUDIO
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                            if (!hasMic) {
+                                micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                com.tunemind.app.util.PermissionUtils.openAppDetailsSettings(context)
+                            }
+                        },
+                        onAllowNotificationAccess = {
+                            com.tunemind.app.util.PermissionUtils.openNotificationListenerSettings(context)
+                        },
+                        onUseYouTubeInApp = {
+                            val recovered = stalledRecoveryAttempt
+                            stalledRecoveryAttempt = null
+                            val target = recovered?.let { it.title to it.artist }
+                                ?: homeState.nowPlaying?.let { (it.title ?: "") to (it.artist ?: "") }
+                            if (target != null && target.first.isNotBlank()) {
+                                agentVoiceManager.playTrackImmediatelyWithVoice(
+                                    title = target.first,
+                                    artist = target.second,
+                                    targetPlayer = com.tunemind.app.provider.YouTubeMusicProvider.YTM_PACKAGE,
+                                    neverOpenExternalApp = true
+                                )
+                            }
                         }
-                    },
-                    onAllowNotificationAccess = {
-                        com.tunemind.app.util.PermissionUtils.openNotificationListenerSettings(context)
-                    },
-                    onUseYouTubeInApp = {
-                        val recovered = stalledRecoveryAttempt
-                        stalledRecoveryAttempt = null
-                        val target = recovered?.let { it.title to it.artist }
-                            ?: homeState.nowPlaying?.let { (it.title ?: "") to (it.artist ?: "") }
-                        if (target != null && target.first.isNotBlank()) {
-                            agentVoiceManager.playTrackImmediatelyWithVoice(
-                                title = target.first,
-                                artist = target.second,
-                                targetPlayer = com.tunemind.app.provider.YouTubeMusicProvider.YTM_PACKAGE,
-                                neverOpenExternalApp = true
-                            )
+                    )
+
+                    com.tunemind.app.ui.components.NetworkConnectivityBanner(
+                        onRetrySync = {
+                            vm.refreshCrossAppIntelligence()
                         }
-                    },
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
+                    )
+                }
             }
         }
     }

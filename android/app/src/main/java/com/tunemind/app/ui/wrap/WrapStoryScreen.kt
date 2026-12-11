@@ -458,21 +458,51 @@ fun WrapStoryScreen(
                         )
                     }
                     activeCard == null || snapshot == null -> {
+                        val nextDrop = remember(selectedType) {
+                            com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveNextDropCountdown(selectedType)
+                        }
                         Column(
                             modifier = Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            if (selectedType != WrapPeriodType.MINI) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = accentColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                                ) {
+                                    Text(
+                                        text = "Drops ${nextDrop.releaseDateLabel} · ${nextDrop.countdownLabel}",
+                                        color = accentColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
                             Text(
-                                text = "Not enough listening evidence yet",
+                                text = when (selectedType) {
+                                    WrapPeriodType.SUNDAY -> "Waiting for your first TuneMind Sunday"
+                                    WrapPeriodType.MONTHLY -> "Tracking ${nextDrop.periodBeingTrackedLabel}"
+                                    WrapPeriodType.YEARLY -> "Tracking ${nextDrop.periodBeingTrackedLabel}"
+                                    WrapPeriodType.MINI -> "Not enough listening evidence yet"
+                                },
                                 color = theme.primaryText,
                                 fontSize = 20.sp,
+                                lineHeight = 26.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "TuneMind never fabricates listening stats. Play a few songs in any music player on your phone and your ${selectedType.displayName} will unlock automatically — always free.",
+                                text = when (selectedType) {
+                                    WrapPeriodType.SUNDAY -> "Everyone on TuneMind unlocks Sunday Wrap together at 12:00 AM Sunday. Your listening this week (${nextDrop.periodBeingTrackedLabel}) is being tracked — tap Mini above for an instant preview anytime."
+                                    WrapPeriodType.MONTHLY -> "Monthly Wraps unlock automatically at 12:00 AM on the 1st of the next month once a full calendar month completes."
+                                    WrapPeriodType.YEARLY -> "Yearly Wraps unlock automatically at 12:00 AM on January 1st once a full calendar year completes."
+                                    WrapPeriodType.MINI -> "Play at least 4 songs in any music player on your phone and your First-Day Mini Wrap will unlock automatically — always free."
+                                },
                                 color = theme.secondaryText,
                                 fontSize = 14.sp,
+                                lineHeight = 20.sp,
                             )
                         }
                     }

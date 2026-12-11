@@ -37,7 +37,7 @@ object DailyInsightEngine {
         recentlyShownTemplateIds: Set<String> = emptySet(),
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
-        maxInsights: Int = 3,
+        maxInsights: Int = 8,
     ): List<DailyInsight> {
         val valid = allPlays.distinctBy { it.playId }.filterNot { it.wasSkipped }.sortedBy { it.playedAtMs }
         if (valid.isEmpty()) return emptyList()
@@ -350,6 +350,6 @@ object DailyInsightEngine {
             }
             .sortedByDescending { it.relevanceScore }
             .distinctBy { it.templateId }
-            .take(maxInsights.coerceIn(1, 3))
+            .take(maxInsights.coerceIn(1, 12))
     }
 }

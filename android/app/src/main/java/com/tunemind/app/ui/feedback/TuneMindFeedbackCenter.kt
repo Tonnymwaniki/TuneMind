@@ -7,6 +7,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,10 +26,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tunemind.app.ui.components.TuneMindNetworkState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,13 +73,46 @@ object TuneMindFeedbackCenter {
     private val _currentBanner = MutableStateFlow<TuneMindBannerMessage?>(null)
     val currentBanner: StateFlow<TuneMindBannerMessage?> = _currentBanner.asStateFlow()
 
+    @Volatile
+    private var lastShownKey: String = ""
+    @Volatile
+    private var lastShownAtMs: Long = 0L
+
+    private fun postIfNotDuplicate(banner: TuneMindBannerMessage) {
+        val now = System.currentTimeMillis()
+        val key = "${banner.severity}:${banner.title}:${banner.message}"
+        if (key == lastShownKey && (now - lastShownAtMs) < 3500L) {
+            return
+        }
+        lastShownKey = key
+        lastShownAtMs = now
+        _currentBanner.value = banner
+    }
+
     fun showMappedError(
         rawError: String?,
         contextHint: String? = null,
-        onRetry: (() -> Unit)? = null
+        onRetry: (() -> Unit)? = null,
+        forceShowWhenOffline: Boolean = false
     ) {
+        val lower = rawError.orEmpty().lowercase()
+        val isNetworkError = lower.contains("unknownhost") ||
+            lower.contains("unable to resolve host") ||
+            lower.contains("failed to connect") ||
+            lower.contains("network") ||
+            lower.contains("offline") ||
+            lower.contains("socket") ||
+            lower.contains("timeout") ||
+            lower.contains("timed out")
+
+        // When offline, suppress redundant background sync/network toasts because
+        // the bottom offline pill already communicates connectivity status calmly.
+        if (!TuneMindNetworkState.isOnline.value && isNetworkError && !forceShowWhenOffline) {
+            return
+        }
+
         val mapped = TuneMindErrorMapper.map(rawError, contextHint, onRetry)
-        _currentBanner.value = mapped
+        postIfNotDuplicate(mapped)
     }
 
     fun showError(
@@ -84,17 +120,19 @@ object TuneMindFeedbackCenter {
         message: String,
         action: TuneMindBannerAction = TuneMindBannerAction.NONE,
         actionLabel: String = "",
-        autoDismissMs: Long = 8000L,
+        autoDismissMs: Long = 6500L,
         onRetry: (() -> Unit)? = null
     ) {
-        _currentBanner.value = TuneMindBannerMessage(
-            title = title,
-            message = message,
-            severity = BannerSeverity.ERROR,
-            action = action,
-            actionLabel = actionLabel,
-            autoDismissMs = autoDismissMs,
-            onRetry = onRetry
+        postIfNotDuplicate(
+            TuneMindBannerMessage(
+                title = title,
+                message = message,
+                severity = BannerSeverity.ERROR,
+                action = action,
+                actionLabel = actionLabel,
+                autoDismissMs = autoDismissMs,
+                onRetry = onRetry
+            )
         )
     }
 
@@ -103,45 +141,51 @@ object TuneMindFeedbackCenter {
         message: String,
         action: TuneMindBannerAction = TuneMindBannerAction.NONE,
         actionLabel: String = "",
-        autoDismissMs: Long = 7500L,
+        autoDismissMs: Long = 6000L,
         onRetry: (() -> Unit)? = null
     ) {
-        _currentBanner.value = TuneMindBannerMessage(
-            title = title,
-            message = message,
-            severity = BannerSeverity.WARNING,
-            action = action,
-            actionLabel = actionLabel,
-            autoDismissMs = autoDismissMs,
-            onRetry = onRetry
+        postIfNotDuplicate(
+            TuneMindBannerMessage(
+                title = title,
+                message = message,
+                severity = BannerSeverity.WARNING,
+                action = action,
+                actionLabel = actionLabel,
+                autoDismissMs = autoDismissMs,
+                onRetry = onRetry
+            )
         )
     }
 
     fun showInfo(
         title: String,
         message: String,
-        autoDismissMs: Long = 4500L
+        autoDismissMs: Long = 4000L
     ) {
-        _currentBanner.value = TuneMindBannerMessage(
-            title = title,
-            message = message,
-            severity = BannerSeverity.INFO,
-            action = TuneMindBannerAction.NONE,
-            autoDismissMs = autoDismissMs
+        postIfNotDuplicate(
+            TuneMindBannerMessage(
+                title = title,
+                message = message,
+                severity = BannerSeverity.INFO,
+                action = TuneMindBannerAction.NONE,
+                autoDismissMs = autoDismissMs
+            )
         )
     }
 
     fun showSuccess(
         title: String,
         message: String,
-        autoDismissMs: Long = 3800L
+        autoDismissMs: Long = 3200L
     ) {
-        _currentBanner.value = TuneMindBannerMessage(
-            title = title,
-            message = message,
-            severity = BannerSeverity.SUCCESS,
-            action = TuneMindBannerAction.NONE,
-            autoDismissMs = autoDismissMs
+        postIfNotDuplicate(
+            TuneMindBannerMessage(
+                title = title,
+                message = message,
+                severity = BannerSeverity.SUCCESS,
+                action = TuneMindBannerAction.NONE,
+                autoDismissMs = autoDismissMs
+            )
         )
     }
 
@@ -345,72 +389,77 @@ fun TuneMindGlobalBannerHost(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        contentAlignment = Alignment.TopCenter
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
             visible = banner != null,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut()
+            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
         ) {
             val active = banner ?: return@AnimatedVisibility
             val (accentColor, bgColor, iconVec) = when (active.severity) {
-                BannerSeverity.ERROR -> Triple(Color(0xFFFF4D6D), Color(0xFF27111A), Icons.Rounded.ErrorOutline)
-                BannerSeverity.WARNING -> Triple(Color(0xFFF59E0B), Color(0xFF23180C), Icons.Rounded.WarningAmber)
-                BannerSeverity.SUCCESS -> Triple(Color(0xFF10B981), Color(0xFF0E241C), Icons.Rounded.CheckCircle)
-                BannerSeverity.INFO -> Triple(primaryAccent, Color(0xFF121828), Icons.Rounded.Info)
+                BannerSeverity.ERROR -> Triple(Color(0xFFFF6B81), Color(0xFF1F1216), Icons.Rounded.ErrorOutline)
+                BannerSeverity.WARNING -> Triple(Color(0xFFF59E0B), Color(0xFF1D160E), Icons.Rounded.WarningAmber)
+                BannerSeverity.SUCCESS -> Triple(Color(0xFF10B981), Color(0xFF0E1F18), Icons.Rounded.CheckCircle)
+                BannerSeverity.INFO -> Triple(primaryAccent, Color(0xFF131722), Icons.Rounded.Info)
             }
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = bgColor.copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.34f)),
                 shadowElevation = 10.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(active.id) {
+                        detectVerticalDragGestures { _, dragAmount ->
+                            if (dragAmount > 14f) {
+                                TuneMindFeedbackCenter.dismiss(active.id)
+                            }
+                        }
+                    }
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
+                        .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .background(accentColor.copy(alpha = 0.16f)),
+                            .background(accentColor.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = iconVec,
                             contentDescription = active.title,
                             tint = accentColor,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         Text(
                             text = active.title,
                             color = Color(0xFFFAFAFA),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = active.message,
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            maxLines = 3,
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

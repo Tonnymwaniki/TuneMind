@@ -299,6 +299,7 @@ private fun AuthLoginStep(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val savedAccounts by authManager.savedAccountsFlow.collectAsState()
     val remoteAuthError by authManager.lastAuthErrorFlow.collectAsState()
 
@@ -316,6 +317,7 @@ private fun AuthLoginStep(
 
     var showEmailSheet by remember { mutableStateOf(false) }
     var showGoogleConfirmSheet by remember { mutableStateOf(false) }
+    var isNativeGoogleSigningIn by remember { mutableStateOf(false) }
     var awaitingGoogleOAuthCallback by remember { mutableStateOf(false) }
     var googleLaunchStartedAtMs by remember { mutableStateOf(0L) }
     var selectedGoogleEmail by remember { mutableStateOf("") }
@@ -333,6 +335,29 @@ private fun AuthLoginStep(
             awaitingGoogleOAuthCallback = false
             authError = remoteAuthError
         }
+    }
+
+    // If the user dismisses the Chrome Custom Tab or Google refuses the account without redirecting
+    // back to AuthCallbackActivity, clear the stuck spinner shortly after TuneMind resumes.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingGoogleOAuthCallback) {
+                val launchTs = googleLaunchStartedAtMs
+                scope.launch {
+                    kotlinx.coroutines.delay(1500L)
+                    if (
+                        awaitingGoogleOAuthCallback &&
+                        authManager.sessionFlow.value.lastAuthCompletedAtMs <= launchTs &&
+                        authManager.lastAuthErrorFlow.value.isNullOrBlank()
+                    ) {
+                        awaitingGoogleOAuthCallback = false
+                        authInfoNotice = "Google sign-in didn't finish. You can try again or choose another account."
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val googleAccountPickerLauncher = rememberLauncherForActivityResult(
@@ -681,21 +706,41 @@ private fun AuthLoginStep(
                     }
                 }
 
-                // Primary CTA 1: Continue with Google (1-tap Login or Auto-Create Account)
+                // Primary CTA 1: Continue with Google (Native Credential Manager -> Supabase ID Token, fallback to PKCE OAuth)
                 val googleBtnInteraction = remember { MutableInteractionSource() }
+                val googleBusy = isNativeGoogleSigningIn || awaitingGoogleOAuthCallback
                 Button(
                     onClick = {
+                        if (googleBusy) return@Button
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         authError = null
                         authInfoNotice = null
                         authManager.clearLastAuthError()
                         if (authManager.isSupabaseConfigured()) {
-                            googleLaunchStartedAtMs = System.currentTimeMillis()
-                            val launched = authManager.launchGoogleLogin(context)
-                            if (launched) {
-                                awaitingGoogleOAuthCallback = true
-                            } else {
-                                launchGoogleAccountPicker()
+                            scope.launch {
+                                isNativeGoogleSigningIn = true
+                                val outcome = authManager.signInWithNativeGoogleCredentialManager(context)
+                                isNativeGoogleSigningIn = false
+                                when (outcome) {
+                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.Success -> {
+                                        onContinue()
+                                    }
+                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.Cancelled -> {
+                                        // User dismissed the Google sheet cleanly; no error shown.
+                                    }
+                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.FallbackToBrowser -> {
+                                        googleLaunchStartedAtMs = System.currentTimeMillis()
+                                        val launched = authManager.launchGoogleLogin(context)
+                                        if (launched) {
+                                            awaitingGoogleOAuthCallback = true
+                                        } else {
+                                            launchGoogleAccountPicker()
+                                        }
+                                    }
+                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.Failed -> {
+                                        authError = outcome.message
+                                    }
+                                }
                             }
                         } else {
                             launchGoogleAccountPicker()
@@ -716,7 +761,7 @@ private fun AuthLoginStep(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        if (awaitingGoogleOAuthCallback) {
+                        if (googleBusy) {
                             com.tunemind.app.ui.components.TuneMindStudioLoader(
                                 color = Color(0xFF0D0D0D),
                                 secondaryColor = Color(0xFF38BDF8),
@@ -732,7 +777,7 @@ private fun AuthLoginStep(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = if (awaitingGoogleOAuthCallback) {
+                            text = if (googleBusy) {
                                 "Finishing Google Sign-In…"
                             } else {
                                 "Continue with Google"

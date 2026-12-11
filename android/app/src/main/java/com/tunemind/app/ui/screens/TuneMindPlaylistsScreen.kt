@@ -289,7 +289,10 @@ fun TuneMindPlaylistsScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = colors.primaryAccent)
+                    com.tunemind.app.ui.components.TuneMindInlineLoadingPill(
+                        label = "Opening playlist…",
+                        accentColor = colors.primaryAccent
+                    )
                 }
             } else {
                 PlaylistDirectoryContent(

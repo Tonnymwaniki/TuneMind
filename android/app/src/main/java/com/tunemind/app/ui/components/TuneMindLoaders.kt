@@ -9,11 +9,20 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -26,9 +35,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 /**
@@ -212,6 +225,179 @@ fun TuneMindShimmerTrackSkeletonList(
                     .height(0.5.dp)
                     .background(Color.White.copy(alpha = 0.06f))
             )
+        }
+    }
+}
+
+/**
+ * Compact dark-glass loading pill with the branded TuneMind orbital loader.
+ * Preferred over bare stock CircularProgressIndicator across screens.
+ */
+@Composable
+fun TuneMindInlineLoadingPill(
+    label: String = "Loading…",
+    modifier: Modifier = Modifier,
+    accentColor: Color = LocalAdaptiveTheme.current.primaryAccent
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xFF161310).copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.24f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            TuneMindStudioLoader(
+                size = 16.dp,
+                color = accentColor,
+                strokeWidth = 2.dp
+            )
+            Text(
+                text = label,
+                color = Color(0xFFF3F4F6),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+/**
+ * Shimmering card placeholder for hero / insight / For You sections while fetching.
+ */
+@Composable
+fun TuneMindShimmerCardSkeleton(
+    height: Dp = 112.dp,
+    accentColor: Color = LocalAdaptiveTheme.current.primaryAccent,
+    modifier: Modifier = Modifier
+) {
+    val isLowTier = rememberIsLowTierDevice()
+    val shimmerOffset = if (isLowTier) {
+        0.5f
+    } else {
+        val inf = rememberInfiniteTransition(label = "tm_card_shimmer")
+        inf.animateFloat(
+            initialValue = -0.4f,
+            targetValue = 1.4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1300, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "tm_card_shimmer_sweep"
+        ).value
+    }
+
+    val brush = remember(shimmerOffset, accentColor) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.04f),
+                accentColor.copy(alpha = 0.12f),
+                Color.White.copy(alpha = 0.04f)
+            ),
+            start = Offset(shimmerOffset * 680f - 240f, 0f),
+            end = Offset(shimmerOffset * 680f + 240f, 160f)
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(18.dp))
+            .background(brush)
+    )
+}
+
+/**
+ * Calm, inline empty / offline / error state card matching TuneMind's dark molten-amber aesthetic.
+ * Never exposes raw stack traces or loud full-screen red alerts.
+ */
+@Composable
+fun TuneMindInlineStateCard(
+    title: String,
+    message: String,
+    modifier: Modifier = Modifier,
+    isOffline: Boolean = false,
+    icon: ImageVector? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val theme = LocalAdaptiveTheme.current
+    val resolvedIcon = icon ?: if (isOffline) Icons.Rounded.CloudOff else Icons.Rounded.ErrorOutline
+    val tint = if (isOffline) Color(0xFFF59E0B) else theme.primaryAccent
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF171310).copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.22f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(tint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = resolvedIcon,
+                    contentDescription = title,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = title,
+                color = Color(0xFFF8FAFC),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = message,
+                color = Color.White.copy(alpha = 0.68f),
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                textAlign = TextAlign.Center
+            )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = tint.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, tint.copy(alpha = 0.34f)),
+                    modifier = Modifier.clickable(onClick = onAction)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = actionLabel,
+                            color = tint,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }

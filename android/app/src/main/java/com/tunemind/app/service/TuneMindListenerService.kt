@@ -302,6 +302,39 @@ class TuneMindListenerService : NotificationListenerService() {
         }
 
         /**
+         * Explicit user-triggered reconnect from Listening Health: bypasses throttle,
+         * starts/refreshes the process-level MediaSessionObserver, and requests Android rebind.
+         */
+        fun forceRebindNow(context: Context): Boolean {
+            val appCtx = context.applicationContext
+            if (!NotificationAccess.isEnabled(appCtx)) return false
+            lastRebindAttemptElapsedMs = SystemClock.elapsedRealtime()
+            val obs = ensureObserverRunning(appCtx)
+            obs?.refreshSessions(force = true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching {
+                    requestRebind(ComponentName(appCtx, TuneMindListenerService::class.java))
+                    Log.i(TAG, "User-triggered NotificationListenerService forceRebindNow requested")
+                }.onFailure { err ->
+                    Log.w(TAG, "forceRebindNow failed: ${err.message}")
+                }
+            }
+            return isObserverActive(appCtx)
+        }
+
+        /**
+         * Returns true when either the Android NotificationListenerService binder is connected
+         * OR our resilient process-level MediaSessionObserver is actively running with permission.
+         */
+        fun isObserverActive(context: Context): Boolean {
+            val appCtx = context.applicationContext
+            if (!NotificationAccess.isEnabled(appCtx)) return false
+            if (isConnected) return true
+            val obs = ensureObserverRunning(appCtx)
+            return obs?.isStarted == true
+        }
+
+        /**
          * Ensures a live MediaSessionObserver is running whenever Notification Access is granted,
          * even if the OS has temporarily unbound [TuneMindListenerService].
          */

@@ -1,13 +1,27 @@
 package com.tunemind.app.data.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.tunemind.app.BuildConfig
 import com.tunemind.app.domain.network.BackendEndpointManager
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +35,15 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+
+sealed class NativeGoogleSignInOutcome {
+    data class Success(val session: TuneMindUserSession) : NativeGoogleSignInOutcome()
+    data object Cancelled : NativeGoogleSignInOutcome()
+    data class FallbackToBrowser(val reason: String) : NativeGoogleSignInOutcome()
+    data class Failed(val message: String) : NativeGoogleSignInOutcome()
+}
 
 data class TuneMindUserSession(
     val isLoggedIn: Boolean = false,
@@ -564,17 +586,169 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
     fun launchGoogleLogin(activityOrContext: Context): Boolean {
         val supabaseUrl = getSupabaseUrl()
         if (supabaseUrl.startsWith("https://")) {
+            val codeVerifier = generatePkceCodeVerifier()
+            val codeChallenge = computePkceCodeChallenge(codeVerifier)
+            fastPrefs.edit().putString(KEY_PENDING_PKCE_VERIFIER, codeVerifier).apply()
+
             val authUri = Uri.parse("$supabaseUrl/auth/v1/authorize").buildUpon()
                 .appendQueryParameter("provider", "google")
                 .appendQueryParameter("redirect_to", SUPABASE_REDIRECT_URI)
                 .appendQueryParameter("prompt", "select_account")
+                .appendQueryParameter("code_challenge", codeChallenge)
+                .appendQueryParameter("code_challenge_method", "S256")
                 .build()
 
-            Log.i(TAG, "Launching Supabase Google OAuth in Custom Chrome Tab: $authUri")
+            Log.i(TAG, "Launching Supabase Google OAuth (PKCE) in Custom Chrome Tab")
             openCustomTab(activityOrContext, authUri)
             return true
         }
         return false
+    }
+
+    /**
+     * Native Android Credential Manager Google Sign-In ("Sign in to TuneMind" bottom sheet).
+     * Never opens a browser or exposes the Supabase project domain.
+     * Falls back cleanly to browser OAuth if Credential Manager has no eligible credentials or
+     * is unsupported on the device.
+     */
+    suspend fun signInWithNativeGoogleCredentialManager(
+        activityOrContext: Context
+    ): NativeGoogleSignInOutcome {
+        if (!isSupabaseConfigured()) {
+            return NativeGoogleSignInOutcome.FallbackToBrowser("Supabase not configured")
+        }
+        val webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+        if (webClientId.isBlank()) {
+            return NativeGoogleSignInOutcome.FallbackToBrowser("Missing GOOGLE_WEB_CLIENT_ID")
+        }
+        val hostActivity = findActivity(activityOrContext)
+            ?: return NativeGoogleSignInOutcome.FallbackToBrowser("Activity context required")
+
+        val rawNonce = generatePkceCodeVerifier()
+        val hashedNonce = sha256Hex(rawNonce)
+
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(webClientId)
+            .setAutoSelectEnabled(false)
+            .setNonce(hashedNonce)
+            .build()
+
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
+        return try {
+            val credentialManager = CredentialManager.create(hostActivity)
+            val result = credentialManager.getCredential(
+                request = request,
+                context = hostActivity
+            )
+            val credential = result.credential
+            if (credential is CustomCredential &&
+                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
+                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                val authResult = signInWithGoogleIdToken(
+                    idToken = googleIdTokenCredential.idToken,
+                    rawNonce = rawNonce
+                )
+                authResult.fold(
+                    onSuccess = { NativeGoogleSignInOutcome.Success(it) },
+                    onFailure = { err ->
+                        NativeGoogleSignInOutcome.Failed(
+                            err.message ?: "Could not sign in with Google."
+                        )
+                    }
+                )
+            } else {
+                NativeGoogleSignInOutcome.FallbackToBrowser("Unexpected credential type")
+            }
+        } catch (_: GetCredentialCancellationException) {
+            NativeGoogleSignInOutcome.Cancelled
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "Native Credential Manager found no Google credentials, falling back to browser: ${e.message}")
+            NativeGoogleSignInOutcome.FallbackToBrowser("No native Google credentials")
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.w(TAG, "Credential Manager unsupported on device, falling back to browser: ${e.message}")
+            NativeGoogleSignInOutcome.FallbackToBrowser("Credential Manager unsupported")
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.w(TAG, "Credential Manager provider configuration issue, falling back to browser: ${e.message}")
+            NativeGoogleSignInOutcome.FallbackToBrowser("Credential Manager provider unavailable")
+        } catch (e: GoogleIdTokenParsingException) {
+            Log.w(TAG, "Invalid Google ID token response: ${e.message}")
+            NativeGoogleSignInOutcome.Failed("Invalid Google credential response. Please try again.")
+        } catch (e: GetCredentialException) {
+            Log.w(TAG, "Credential Manager error (${e.type}), falling back to browser: ${e.message}")
+            NativeGoogleSignInOutcome.FallbackToBrowser(e.message ?: "Credential Manager error")
+        } catch (e: Exception) {
+            Log.w(TAG, "Unexpected Credential Manager failure: ${e.message}")
+            NativeGoogleSignInOutcome.FallbackToBrowser(e.message ?: "Unexpected failure")
+        }
+    }
+
+    /**
+     * Signs into Supabase directly using a native Android Credential Manager Google ID token
+     * (`POST /auth/v1/token?grant_type=id_token`). Avoids opening any browser or exposing the
+     * Supabase project domain to the user.
+     */
+    suspend fun signInWithGoogleIdToken(
+        idToken: String,
+        rawNonce: String? = null
+    ): Result<TuneMindUserSession> = withContext(Dispatchers.IO) {
+        if (!isSupabaseConfigured()) {
+            return@withContext Result.failure(IllegalStateException("Supabase is not configured."))
+        }
+        if (idToken.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Google ID token is empty."))
+        }
+
+        val payload = JSONObject().apply {
+            put("provider", "google")
+            put("id_token", idToken)
+            if (!rawNonce.isNullOrBlank()) {
+                put("nonce", rawNonce)
+            }
+        }
+        val req = Request.Builder()
+            .url("${getSupabaseUrl()}/auth/v1/token?grant_type=id_token")
+            .addHeader("apikey", getSupabaseAnonKey())
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errMsg = runCatching {
+                        val json = JSONObject(bodyStr)
+                        json.optString("error_description")
+                            .ifBlank { json.optString("msg") }
+                            .ifBlank { json.optString("message") }
+                            .ifBlank { "Google sign-in failed (${resp.code})." }
+                    }.getOrDefault("Google sign-in failed (${resp.code}).")
+                    _lastAuthErrorFlow.value = errMsg
+                    error(errMsg)
+                }
+
+                val tokenJson = JSONObject(bodyStr)
+                val accessToken = tokenJson.optString("access_token")
+                val refreshToken = tokenJson.optString("refresh_token")
+                if (accessToken.isBlank()) {
+                    val errMsg = "Google sign-in did not return an access token."
+                    _lastAuthErrorFlow.value = errMsg
+                    error(errMsg)
+                }
+
+                finalizeSupabaseOAuthSession(
+                    accessToken = accessToken,
+                    refreshToken = refreshToken,
+                    initialUserJson = tokenJson.optJSONObject("user")
+                )
+                sessionFlow.value
+            }
+        }
     }
 
     fun completeOnDeviceGoogleSignIn(email: String, displayName: String) {
@@ -811,26 +985,106 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
             ?: fragmentParams["error"]
             ?: uri.getQueryParameter("error")
         if (!oauthError.isNullOrBlank()) {
+            fastPrefs.edit().remove(KEY_PENDING_PKCE_VERIFIER).apply()
             _lastAuthErrorFlow.value = Uri.decode(oauthError).replace('+', ' ').trim()
             return@withContext false
         }
 
-        val accessToken = fragmentParams["access_token"] ?: uri.getQueryParameter("access_token")
-        val refreshToken = fragmentParams["refresh_token"] ?: uri.getQueryParameter("refresh_token") ?: ""
-        val providerToken = fragmentParams["provider_token"] ?: uri.getQueryParameter("provider_token")
-        val providerRefreshToken = fragmentParams["provider_refresh_token"] ?: uri.getQueryParameter("provider_refresh_token")
+        var accessToken = fragmentParams["access_token"] ?: uri.getQueryParameter("access_token")
+        var refreshToken = fragmentParams["refresh_token"] ?: uri.getQueryParameter("refresh_token") ?: ""
+        var initialUserJson: JSONObject? = null
 
-        if (accessToken.isNullOrBlank()) {
+        val authCode = uri.getQueryParameter("code") ?: fragmentParams["code"]
+        if (accessToken.isNullOrBlank() && !authCode.isNullOrBlank()) {
+            val codeVerifier = fastPrefs.getString(KEY_PENDING_PKCE_VERIFIER, null).orEmpty()
+            fastPrefs.edit().remove(KEY_PENDING_PKCE_VERIFIER).apply()
+            if (!isSupabaseConfigured()) {
+                _lastAuthErrorFlow.value = "Supabase is not configured to complete Google sign-in."
+                return@withContext false
+            }
+            if (codeVerifier.isBlank()) {
+                _lastAuthErrorFlow.value = "Sign-in session expired. Please tap Continue with Google again."
+                return@withContext false
+            }
+
+            val exchangeBody = JSONObject().apply {
+                put("auth_code", authCode)
+                put("code_verifier", codeVerifier)
+            }
+            val exchangeReq = Request.Builder()
+                .url("${getSupabaseUrl()}/auth/v1/token?grant_type=pkce")
+                .addHeader("apikey", getSupabaseAnonKey())
+                .addHeader("Content-Type", "application/json")
+                .post(exchangeBody.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            val exchangeSuccess = runCatching {
+                httpClient.newCall(exchangeReq).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val errMsg = runCatching {
+                            val json = JSONObject(bodyStr)
+                            json.optString("error_description")
+                                .ifBlank { json.optString("msg") }
+                                .ifBlank { json.optString("message") }
+                                .ifBlank { "Google sign-in code exchange failed (${resp.code})." }
+                        }.getOrDefault("Google sign-in code exchange failed (${resp.code}).")
+                        _lastAuthErrorFlow.value = errMsg
+                        false
+                    } else {
+                        val tokenJson = JSONObject(bodyStr)
+                        accessToken = tokenJson.optString("access_token")
+                        refreshToken = tokenJson.optString("refresh_token")
+                        initialUserJson = tokenJson.optJSONObject("user")
+                        !accessToken.isNullOrBlank()
+                    }
+                }
+            }.getOrElse { err ->
+                Log.w(TAG, "PKCE token exchange failed: ${err.message}")
+                _lastAuthErrorFlow.value = "Could not complete Google sign-in: ${err.message ?: "network error"}"
+                false
+            }
+
+            if (!exchangeSuccess) {
+                return@withContext false
+            }
+        } else {
+            fastPrefs.edit().remove(KEY_PENDING_PKCE_VERIFIER).apply()
+        }
+
+        val resolvedAccessToken = accessToken
+        if (resolvedAccessToken.isNullOrBlank()) {
             _lastAuthErrorFlow.value = "Google sign-in did not return an access token. Ensure 'tunemind://supabase-auth-callback' is in Supabase Redirect URLs."
             return@withContext false
         }
 
-        var uid = ""
-        var email = ""
+        finalizeSupabaseOAuthSession(
+            accessToken = resolvedAccessToken,
+            refreshToken = refreshToken,
+            initialUserJson = initialUserJson
+        )
+        true
+    }
+
+    private suspend fun finalizeSupabaseOAuthSession(
+        accessToken: String,
+        refreshToken: String,
+        initialUserJson: JSONObject? = null
+    ) {
+        var uid = initialUserJson?.optString("id").orEmpty()
+        var email = initialUserJson?.optString("email").orEmpty()
         var displayName = ""
         var avatarUrl = ""
 
-        if (isSupabaseConfigured()) {
+        initialUserJson?.optJSONObject("user_metadata")?.let { meta ->
+            displayName = meta.optString("full_name")
+                .ifBlank { meta.optString("name") }
+                .ifBlank { email.substringBefore("@") }
+            avatarUrl = meta.optString("avatar_url")
+                .ifBlank { meta.optString("picture") }
+        }
+
+        if (isSupabaseConfigured() && (uid.isBlank() || email.isBlank())) {
             runCatching {
                 val req = Request.Builder()
                     .url("${getSupabaseUrl()}/auth/v1/user")
@@ -841,16 +1095,18 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val userJson = JSONObject(resp.body?.string() ?: "{}")
-                        uid = userJson.optString("id")
-                        email = userJson.optString("email")
+                        uid = userJson.optString("id").ifBlank { uid }
+                        email = userJson.optString("email").ifBlank { email }
                         val meta = userJson.optJSONObject("user_metadata")
                         displayName = meta?.optString("full_name")
                             ?.ifBlank { meta.optString("name") }
+                            ?.ifBlank { displayName }
                             ?.ifBlank { email.substringBefore("@") }
-                            ?: email.substringBefore("@")
+                            ?: displayName.ifBlank { email.substringBefore("@") }
                         avatarUrl = meta?.optString("avatar_url")
                             ?.ifBlank { meta.optString("picture") }
-                            ?: ""
+                            ?.ifBlank { avatarUrl }
+                            ?: avatarUrl
                     }
                 }
             }.onFailure {
@@ -896,7 +1152,6 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         lastAuthSuccessWallMs = System.currentTimeMillis()
         _lastAuthErrorFlow.value = null
         refreshSessionState(forceReloadEncrypted = true)
-        true
     }
 
     // ========================================================================
@@ -1258,19 +1513,46 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         signOutRemoteAndLocal(removeFromSavedRoster = true)
     }
 
+    private fun generatePkceCodeVerifier(): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    }
+
+    private fun computePkceCodeChallenge(verifier: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(verifier.toByteArray(Charsets.US_ASCII))
+        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    }
+
+    private fun findActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
     private fun openCustomTab(context: Context, uri: Uri) {
+        val hostActivity = findActivity(context)
+        val launchContext = hostActivity ?: context
         try {
             val customTabsIntent = CustomTabsIntent.Builder()
                 .setShowTitle(true)
                 .setUrlBarHidingEnabled(true)
                 .build()
-            customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            customTabsIntent.launchUrl(context, uri)
+            if (hostActivity == null) {
+                customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            customTabsIntent.launchUrl(launchContext, uri)
         } catch (e: Exception) {
             val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (hostActivity == null) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
-            context.startActivity(browserIntent)
+            launchContext.startActivity(browserIntent)
         }
     }
 
@@ -1308,6 +1590,7 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         private const val KEY_SAVED_ACCOUNTS_JSON = "saved_accounts_roster_v1"
         private const val KEY_SUPABASE_URL = "custom_supabase_url"
         private const val KEY_SUPABASE_ANON_KEY = "custom_supabase_anon_key"
+        private const val KEY_PENDING_PKCE_VERIFIER = "pending_oauth_pkce_verifier"
 
         @Volatile
         private var INSTANCE: TuneMindAuthSessionManager? = null

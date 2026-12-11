@@ -559,9 +559,13 @@ private fun ListeningStudioContent(
                     }
                 }
             }
-            if (loading) item("loading") { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(24.dp))
-            } }
+            if (loading) item("loading") {
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    com.tunemind.app.ui.components.TuneMindInlineLoadingPill(
+                        label = "Updating listening stats…"
+                    )
+                }
+            }
         }
     }
 

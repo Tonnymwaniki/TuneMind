@@ -275,4 +275,23 @@ class WrapEngineTest {
             )
         )
     }
+
+    @Test
+    fun `next drop countdown locks every user to the exact same real Sunday, month-end, and year-end`() {
+        val nairobi = ZoneId.of("Africa/Nairobi")
+        // User A installs Wednesday Dec 9, User B installs Friday Dec 11 -> BOTH unlock together Sunday Dec 13 at 12:00 AM
+        val wedMs = LocalDate.of(2026, 12, 9).atTime(14, 0).atZone(nairobi).toInstant().toEpochMilli()
+        val friMs = LocalDate.of(2026, 12, 11).atTime(21, 0).atZone(nairobi).toInstant().toEpochMilli()
+
+        val sunA = WrapPeriodResolver.resolveNextDropCountdown(WrapPeriodType.SUNDAY, wedMs, nairobi)
+        val sunB = WrapPeriodResolver.resolveNextDropCountdown(WrapPeriodType.SUNDAY, friMs, nairobi)
+        assertEquals(sunA.nextReleaseAtMs, sunB.nextReleaseAtMs)
+        assertEquals("Dec 13, 2026 at 12:00 AM", sunA.releaseDateLabel)
+
+        val monthDrop = WrapPeriodResolver.resolveNextDropCountdown(WrapPeriodType.MONTHLY, friMs, nairobi)
+        assertEquals("Jan 1, 2027 at 12:00 AM", monthDrop.releaseDateLabel)
+
+        val yearDrop = WrapPeriodResolver.resolveNextDropCountdown(WrapPeriodType.YEARLY, friMs, nairobi)
+        assertEquals("Jan 1, 2027 at 12:00 AM", yearDrop.releaseDateLabel)
+    }
 }

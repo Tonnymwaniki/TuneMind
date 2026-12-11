@@ -258,16 +258,13 @@ class WrapRepository(private val context: Context) {
     ): LoadedWrapSnapshot? = withContext(Dispatchers.IO) {
         val nowMs = System.currentTimeMillis()
         when (preferredType) {
-            WrapPeriodType.SUNDAY -> {
-                getOrGenerateWrap(WrapPeriodResolver.resolveLatestCompletedSundayWrap(nowMs, zoneId))
-                    ?: getOrGenerateWrap(WrapPeriodResolver.resolveCurrentWeekPreview(nowMs, zoneId))
-            }
+            // Strictly real completed calendar periods (never a fake mid-week rolling wrap!)
+            WrapPeriodType.SUNDAY -> getOrGenerateWrap(WrapPeriodResolver.resolveLatestCompletedSundayWrap(nowMs, zoneId))
             WrapPeriodType.MONTHLY -> getOrGenerateWrap(WrapPeriodResolver.resolveLatestCompletedMonthlyWrap(nowMs, zoneId))
             WrapPeriodType.YEARLY -> getOrGenerateWrap(WrapPeriodResolver.resolveLatestCompletedYearlyWrap(nowMs, zoneId))
             WrapPeriodType.MINI -> generateFirstDayMiniWrapIfEligible(zoneId)
             null -> {
                 getOrGenerateWrap(WrapPeriodResolver.resolveLatestCompletedSundayWrap(nowMs, zoneId))
-                    ?: getOrGenerateWrap(WrapPeriodResolver.resolveCurrentWeekPreview(nowMs, zoneId))
                     ?: generateFirstDayMiniWrapIfEligible(zoneId)
             }
         }

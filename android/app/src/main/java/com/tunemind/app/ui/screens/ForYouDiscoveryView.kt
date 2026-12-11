@@ -160,15 +160,39 @@ fun LazyListScope.forYouDiscoveryItems(
         val picks = recommendations.filter { it.subTier == mode.name }.take(5)
         if (picks.isEmpty()) {
             item("for_you_empty") {
-                val theme = LocalAdaptiveTheme.current
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (loading) "Finding your picks…" else syncError ?: "No picks in this mode today",
-                        Modifier.weight(1f), color = theme.secondaryText, fontSize = 14.sp
+                val isOnline by com.tunemind.app.ui.components.TuneMindNetworkState.isOnline.collectAsState()
+                if (loading) {
+                    com.tunemind.app.ui.components.TuneMindShimmerTrackSkeletonList(
+                        count = 5,
+                        modifier = Modifier.padding(vertical = 6.dp)
                     )
-                    if (!loading && (syncError != null || recommendations.isEmpty())) {
-                        TextButton(onClick = onSync) { Text("Sync", color = theme.primaryAccent) }
-                    }
+                } else if (!isOnline) {
+                    com.tunemind.app.ui.components.TuneMindInlineStateCard(
+                        title = "You're offline",
+                        message = "Daily AI picks need an internet connection to sync. Your Fresh, Resting & local history still work offline.",
+                        isOffline = true,
+                        actionLabel = "Try again",
+                        onAction = onSync,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else if (syncError != null) {
+                    com.tunemind.app.ui.components.TuneMindInlineStateCard(
+                        title = "Couldn't load today's picks",
+                        message = "Something interrupted the sync. Tap below to refresh your ${mode.name.lowercase()} drop.",
+                        isOffline = false,
+                        actionLabel = "Retry",
+                        onAction = onSync,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    com.tunemind.app.ui.components.TuneMindInlineStateCard(
+                        title = "No picks in this mode yet",
+                        message = "Tap sync to fetch your 5 ${mode.name.lowercase()} recommendations for today.",
+                        isOffline = false,
+                        actionLabel = "Sync picks",
+                        onAction = onSync,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
                 }
             }
         }

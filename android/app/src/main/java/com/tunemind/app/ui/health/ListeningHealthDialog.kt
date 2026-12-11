@@ -103,8 +103,12 @@ private data class HealthScreenData(
 private suspend fun loadListeningHealthData(context: Context): HealthScreenData = withContext(Dispatchers.IO) {
     val db = TuneMindDatabase.getInstance(context)
     val hasNotif = PermissionUtils.hasNotificationListenerPermission(context)
-    val isConnected = TuneMindListenerService.isConnected
-    val activeSnap = TuneMindListenerService.instance?.getActivePlaybackSnapshot()
+    if (hasNotif) {
+        TuneMindListenerService.ensureObserverRunning(context)?.refreshSessions(force = false)
+    }
+    val isConnected = TuneMindListenerService.isObserverActive(context)
+    val activeSnap = TuneMindListenerService.getActivePlaybackSnapshot(context)
+        ?: TuneMindListenerService.instance?.getActivePlaybackSnapshot()
     val batteryIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
@@ -249,7 +253,15 @@ fun ListeningHealthDialog(
                 }
                 Spacer(Modifier.height(6.dp))
                 HealthMetricRow("Notification Access", if (snap.hasNotificationAccess) "Granted" else "Missing", if (snap.hasNotificationAccess) green else red)
-                HealthMetricRow("Listener Service", if (snap.isListenerConnected) "Connected" else "Disconnected", if (snap.isListenerConnected) green else amber)
+                HealthMetricRow(
+                    "Listener Service",
+                    when {
+                        TuneMindListenerService.isConnected -> "Connected"
+                        snap.isListenerConnected -> "Connected (Active Observer)"
+                        else -> "Disconnected"
+                    },
+                    if (snap.isListenerConnected) green else amber
+                )
                 HealthMetricRow("Battery Optimisation", if (snap.isBatteryOptimizationIgnored) "Unrestricted" else "Restricted", if (snap.isBatteryOptimizationIgnored) green else amber)
                 HealthMetricRow(
                     "Active Media Session",
@@ -282,12 +294,25 @@ fun ListeningHealthDialog(
                             modifier = Modifier.weight(1f),
                         ) { Text("Fix Battery", color = amber, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
-                    if (snap.hasNotificationAccess && !snap.isListenerConnected) {
+                    if (snap.hasNotificationAccess && (!snap.isListenerConnected || !TuneMindListenerService.isConnected)) {
                         OutlinedButton(
                             onClick = {
-                                TuneMindListenerService.requestRebindThrottled(context)
-                                Toast.makeText(context, "Requested Android listener reconnect", Toast.LENGTH_SHORT).show()
-                                refreshNonce++
+                                scope.launch {
+                                    TuneMindListenerService.forceRebindNow(context)
+                                    delay(1000L)
+                                    val nowActive = TuneMindListenerService.isObserverActive(context)
+                                    refreshNonce++
+                                    if (nowActive) {
+                                        Toast.makeText(context, "Observer reconnected and active.", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Android held the old binding — toggle TuneMind off & on in Notification Access.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                                    }
+                                }
                             },
                             border = BorderStroke(1.dp, amber.copy(alpha = 0.5f)),
                             shape = RoundedCornerShape(12.dp),
@@ -311,11 +336,12 @@ fun ListeningHealthDialog(
                             val results = mutableListOf<Pair<String, String>>()
                             val notifOk = PermissionUtils.hasNotificationListenerPermission(context)
                             results += "Notification Access" to if (notifOk) "Passed" else "Failed — Grant in Android Settings"
-                            val connOk = TuneMindListenerService.isConnected
-                            results += "Observer Connection" to if (connOk) "Passed" else "Warning — Listener temporarily unbound"
+                            val connOk = TuneMindListenerService.isObserverActive(context)
+                            results += "Observer Connection" to if (connOk) "Passed" else "Warning — Tap Reconnect or toggle Notification Access"
                             testSteps = results.toList()
                             delay(500)
-                            val live = TuneMindListenerService.instance?.getActivePlaybackSnapshot()
+                            val live = TuneMindListenerService.getActivePlaybackSnapshot(context)
+                                ?: TuneMindListenerService.instance?.getActivePlaybackSnapshot()
                             results += "Media Session Detected" to if (live != null) {
                                 "Passed (${CrossAppPlayRecorder.resolveFriendlyPlayerName(live.packageName)})"
                             } else {

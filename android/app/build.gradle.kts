@@ -65,6 +65,11 @@ val supabaseUrl: String = resolveBuildProp("SUPABASE_URL", "VITE_SUPABASE_URL", 
 val supabaseAnonKey: String = resolveBuildProp("SUPABASE_ANON_KEY", "VITE_SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_KEY")
 
 val spotifyClientId: String = resolveBuildProp("SPOTIFY_CLIENT_ID", "VITE_SPOTIFY_CLIENT_ID")
+val googleWebClientId: String = resolveBuildProp(
+    "GOOGLE_WEB_CLIENT_ID",
+    "VITE_GOOGLE_WEB_CLIENT_ID",
+    default = "949647189657-e2graovi2flgieloasch6lnlq81dem1j.apps.googleusercontent.com"
+)
 
 val keystoreProps = Properties()
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -105,6 +110,7 @@ android {
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
     }
 
     if (hasReleaseSigning) {
@@ -189,6 +195,9 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.13.0@aar")
     implementation("com.alphacephei:vosk-android:0.3.75@aar")
     implementation(libs.play.billing.ktx)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 
     // Firebase Crashlytics & Analytics (auto-activates when google-services.json is present)
     implementation(platform(libs.firebase.bom))

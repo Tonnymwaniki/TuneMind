@@ -1,13 +1,24 @@
 package com.tunemind.app.ui.retention
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,18 +31,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SyncProblem
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -53,11 +71,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.sp
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.local.TuneMindDatabase
@@ -118,6 +139,62 @@ private fun currentUserId(context: android.content.Context): String =
     runCatching { TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.userId }
         .getOrNull()?.takeIf { it.isNotBlank() } ?: "local_device_user"
 
+private fun buildPermissionHealthInsights(context: Context): List<DailyInsight> {
+    val alerts = mutableListOf<DailyInsight>()
+    val hasNotif = com.tunemind.app.util.PermissionUtils.hasNotificationListenerPermission(context)
+    if (!hasNotif) {
+        alerts += DailyInsight(
+            templateId = "health_permission_notif",
+            eyebrow = "ACTION NEEDED · PERMISSION",
+            headline = "Music tracking is paused",
+            body = "Grant Notification Access so TuneMind can automatically record songs from Spotify, YouTube Music & Boomplay.",
+            metricValue = "Enable",
+            accentHex = "#EF4444",
+            relevanceScore = 120.0,
+            actionTarget = "perm_notification"
+        )
+    } else {
+        val observerRunning = com.tunemind.app.service.TuneMindListenerService.isConnected ||
+            com.tunemind.app.service.TuneMindListenerService.ensureObserverRunning(context)?.isStarted == true
+        if (!observerRunning) {
+            alerts += DailyInsight(
+                templateId = "health_observer_reconnect",
+                eyebrow = "LISTENING HEALTH",
+                headline = "Observer needs reconnect",
+                body = "Android paused the background listener. Tap to reconnect and resume live song detection.",
+                metricValue = "Reconnect",
+                accentHex = "#F59E0B",
+                relevanceScore = 115.0,
+                actionTarget = "perm_reconnect"
+            )
+        }
+    }
+
+    val batteryIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+    } else true
+    if (!batteryIgnored) {
+        alerts += DailyInsight(
+            templateId = "health_permission_battery",
+            eyebrow = "BACKGROUND TRACKING",
+            headline = "Allow unrestricted battery",
+            body = "Keep TuneMind unrestricted in battery settings so plays are never missed when your screen is off.",
+            metricValue = "Fix",
+            accentHex = "#F59E0B",
+            relevanceScore = 105.0,
+            actionTarget = "perm_battery"
+        )
+    }
+    return alerts
+}
+
+private fun parseAccentHex(hex: String, fallback: Color): Color {
+    return runCatching {
+        Color(android.graphics.Color.parseColor(hex))
+    }.getOrDefault(fallback)
+}
+
 @Composable
 fun DailyIntelligenceOverviewCard(
     today: LocalDate,
@@ -128,10 +205,10 @@ fun DailyIntelligenceOverviewCard(
     val auth = remember(context) { TuneMindAuthSessionManager.getInstance(context) }
     val owner by auth.activePartitionKeyFlow.collectAsState()
     var insights by remember(owner) { mutableStateOf<List<DailyInsight>>(emptyList()) }
-    var selectedTemplate by remember(owner) { mutableStateOf<String?>(null) }
     var emptyMessage by remember(owner) { mutableStateOf("Reading your listening history…") }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(owner, today) {
+    LaunchedEffect(owner, today, refreshTrigger) {
         val expectedOwner = owner
         val db = TuneMindDatabase.getInstance(context)
         val uid = currentUserId(context)
@@ -160,20 +237,30 @@ fun DailyIntelligenceOverviewCard(
                         )
                     }
                 }
-                val updated = withContext(Dispatchers.Default) {
-                    DailyInsightEngine.generateDailyInsights(plays, transitions, recentShown, nowMs = nowMs)
+                val musicInsights = withContext(Dispatchers.Default) {
+                    DailyInsightEngine.generateDailyInsights(
+                        allPlays = plays,
+                        recentVaultTransitions = transitions,
+                        recentlyShownTemplateIds = recentShown,
+                        nowMs = nowMs,
+                        maxInsights = 10
+                    )
                 }
+                val permissionAlerts = withContext(Dispatchers.IO) {
+                    buildPermissionHealthInsights(context)
+                }
+                val combined = (permissionAlerts + musicInsights).distinctBy { it.templateId }
                 if (expectedOwner != auth.activePartitionKeyFlow.value) return@collect
                 emptyMessage = if (plays.none { !it.wasSkipped }) {
-                    "Insights appear after TuneMind records a play."
+                    "Play a song in your music player — your live daily updates will start flowing here."
                 } else {
-                    "New insights appear as your listening changes."
+                    "New daily updates appear automatically as your listening evolves."
                 }
 
-                if (updated != insights) {
-                    insights = updated
+                if (combined != insights) {
+                    insights = combined
                     withContext(Dispatchers.IO) {
-                        updated.forEach { insight ->
+                        musicInsights.forEach { insight ->
                             db.retentionDao().recordDailyInsight(
                                 DailyInsightHistoryEntity(
                                     insightId = "${uid}_${dayKey}_${insight.templateId}",
@@ -188,7 +275,7 @@ fun DailyIntelligenceOverviewCard(
                         }
                     }
                 }
-                if (!trackedView && updated.isNotEmpty()) {
+                if (!trackedView && combined.isNotEmpty()) {
                     trackedView = true
                     RetentionAnalyticsClient.track(context, "daily_insight_viewed", "flow_overview")
                 }
@@ -201,56 +288,249 @@ fun DailyIntelligenceOverviewCard(
     }
 
     val theme = LocalAdaptiveTheme.current
-    val index = insights.indexOfFirst { it.templateId == selectedTemplate }.coerceAtLeast(0)
-    val insight = insights.getOrNull(index)
-    val openInsight = when (insight?.actionTarget) {
-        "time_machine" -> onOpenTimeMachine
-        "wrap" -> onOpenWrapStory
-        else -> null
+    val scope = rememberCoroutineScope()
+
+    if (insights.isEmpty()) {
+        SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = theme.primaryAccent) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Daily updates",
+                        color = theme.primaryText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = emptyMessage,
+                    color = theme.secondaryText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    lineHeight = 19.sp
+                )
+            }
+        }
+        return
     }
 
-    SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = theme.primaryAccent) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { insights.size })
+    val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
+
+    // Continuously auto-advance daily insight cards every 4.8s; pauses seamlessly while user swipes
+    LaunchedEffect(insights.size, isDragged) {
+        if (insights.size <= 1 || isDragged) return@LaunchedEffect
+        while (true) {
+            delay(4800L)
+            val next = (pagerState.currentPage + 1) % insights.size
+            runCatching { pagerState.animateScrollToPage(next) }
+        }
+    }
+
+    val activeInsight = insights.getOrNull(pagerState.currentPage.coerceIn(0, insights.lastIndex))
+    val activeAccent by animateColorAsState(
+        targetValue = activeInsight?.let { parseAccentHex(it.accentHex, theme.primaryAccent) } ?: theme.primaryAccent,
+        animationSpec = tween(350),
+        label = "daily_insight_accent"
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = activeAccent,
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = "Daily updates",
+                modifier = Modifier.weight(1f),
+                color = theme.primaryText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = activeAccent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.30f))
             ) {
-                Icon(Icons.Rounded.Insights, contentDescription = null, tint = theme.primaryAccent, modifier = Modifier.size(20.dp))
                 Text(
-                    "Daily insights", Modifier.weight(1f), color = theme.primaryText,
-                    style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    text = "${pagerState.currentPage + 1} / ${insights.size}",
+                    color = activeAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                 )
-                if (insights.size > 1) {
-                    Text("${index + 1} / ${insights.size}", color = theme.secondaryText, style = MaterialTheme.typography.labelMedium)
-                    IconButton(enabled = index > 0, onClick = { selectedTemplate = insights.getOrNull(index - 1)?.templateId }) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Previous insight")
+            }
+        }
+
+        HorizontalPager(
+            state = pagerState,
+            pageSpacing = 12.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) { page ->
+            val item = insights[page]
+            val cardAccent = parseAccentHex(item.accentHex, theme.primaryAccent)
+            val isPermissionCard = item.actionTarget?.startsWith("perm_") == true
+            val onCardClick: (() -> Unit)? = when (item.actionTarget) {
+                "time_machine" -> onOpenTimeMachine
+                "wrap" -> onOpenWrapStory
+                "perm_notification" -> ({
+                    runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                })
+                "perm_battery" -> ({
+                    runCatching {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                        intent.data = Uri.parse("package:${context.packageName}")
+                        context.startActivity(intent)
                     }
-                    IconButton(enabled = index < insights.lastIndex, onClick = { selectedTemplate = insights.getOrNull(index + 1)?.templateId }) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next insight")
+                })
+                "perm_reconnect" -> ({
+                    scope.launch {
+                        com.tunemind.app.service.TuneMindListenerService.ensureObserverRunning(context)?.refreshSessions(force = true)
+                        com.tunemind.app.service.TuneMindListenerService.requestRebindThrottled(context)
+                        delay(800L)
+                        refreshTrigger++
+                    }
+                })
+                else -> null
+            }
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xFF171310).copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.38f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (onCardClick != null) Modifier.clickable(onClick = onCardClick) else Modifier)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    cardAccent.copy(alpha = 0.20f),
+                                    cardAccent.copy(alpha = 0.04f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                        .padding(horizontal = 16.dp, vertical = 15.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val badgeIcon = when (item.actionTarget) {
+                                    "perm_notification" -> Icons.Rounded.NotificationsOff
+                                    "perm_battery" -> Icons.Rounded.BatteryAlert
+                                    "perm_reconnect" -> Icons.Rounded.SyncProblem
+                                    else -> Icons.Rounded.Insights
+                                }
+                                Icon(
+                                    imageVector = badgeIcon,
+                                    contentDescription = null,
+                                    tint = cardAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = item.eyebrow.uppercase(),
+                                    color = cardAccent,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.9.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (!item.metricValue.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = cardAccent.copy(alpha = if (isPermissionCard) 0.24f else 0.16f),
+                                    border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.42f))
+                                ) {
+                                    Text(
+                                        text = item.metricValue,
+                                        color = if (isPermissionCard) Color.White else cardAccent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = item.headline,
+                            color = Color(0xFFFDFCFB),
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            lineHeight = 24.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Text(
+                            text = item.body,
+                            color = Color.White.copy(alpha = 0.76f),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
-            Column(
-                modifier = Modifier.fillMaxWidth().then(if (openInsight != null) Modifier.clickable(onClick = openInsight) else Modifier),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+        }
+
+        if (insights.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        insight?.headline ?: "Your listening story",
-                        Modifier.weight(1f), color = theme.primaryText, style = MaterialTheme.typography.titleLarge,
-                        minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis
+                insights.indices.forEach { dotIdx ->
+                    val selected = dotIdx == pagerState.currentPage
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (selected) 20.dp else 6.dp,
+                        animationSpec = tween(240),
+                        label = "dot_w_$dotIdx"
                     )
-                    if (!insight?.metricValue.isNullOrBlank()) Text(
-                        insight?.metricValue.orEmpty(), Modifier.widthIn(max = 108.dp),
-                        color = theme.primaryAccent, style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .height(6.dp)
+                            .width(dotWidth)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) activeAccent else Color.White.copy(alpha = 0.22f)
+                            )
+                            .clickable {
+                                scope.launch { pagerState.animateScrollToPage(dotIdx) }
+                            }
                     )
                 }
-                Text(
-                    insight?.body ?: emptyMessage, color = theme.secondaryText, style = MaterialTheme.typography.bodyMedium,
-                    minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

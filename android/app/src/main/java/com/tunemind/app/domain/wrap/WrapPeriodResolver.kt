@@ -178,6 +178,63 @@ object WrapPeriodResolver {
         )
     }
 
+    data class NextDropCountdown(
+        val nextReleaseAtMs: Long,
+        val releaseDateLabel: String,
+        val countdownLabel: String,
+        val periodBeingTrackedLabel: String,
+    )
+
+    /**
+     * Computes the exact next real-calendar release timestamp (local 12:00 AM) so every TuneMind
+     * listener unlocks Sunday Wrap on the exact same Sunday, Monthly Wrap at the real end of the
+     * month (1st at 12:00 AM), and Yearly Wrap at the real end of the year (Jan 1 at 12:00 AM).
+     */
+    fun resolveNextDropCountdown(
+        type: WrapPeriodType,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): NextDropCountdown {
+        val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val (releaseDate, trackingLabel) = when (type) {
+            WrapPeriodType.SUNDAY -> {
+                val nextSunday = today.with(TemporalAdjusters.next(DayOfWeek.SUNDAY))
+                val currentWeekStart = nextSunday.minusDays(7)
+                val currentWeekEnd = nextSunday.minusDays(1)
+                nextSunday to "${currentWeekStart.format(shortMonthDay)} – ${currentWeekEnd.format(monthDayYear)}"
+            }
+            WrapPeriodType.MONTHLY -> {
+                val currentYm = YearMonth.from(today)
+                currentYm.plusMonths(1).atDay(1) to currentYm.format(fullMonthYear)
+            }
+            WrapPeriodType.YEARLY -> {
+                LocalDate.of(today.year + 1, 1, 1) to "${today.year} Yearly Wrap"
+            }
+            WrapPeriodType.MINI -> {
+                today to "First-Day Mini Wrap"
+            }
+        }
+        val releaseAtMs = releaseDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val diffMs = (releaseAtMs - nowMs).coerceAtLeast(0L)
+        val totalMinutes = diffMs / 60_000L
+        val days = totalMinutes / (24L * 60L)
+        val hours = (totalMinutes % (24L * 60L)) / 60L
+        val mins = totalMinutes % 60L
+        val countdown = when {
+            days >= 2 -> "${days}d ${hours}h to go"
+            days == 1L -> "1d ${hours}h to go"
+            hours >= 1 -> "${hours}h ${mins}m to go"
+            else -> "${mins.coerceAtLeast(1)}m to go"
+        }
+        val releaseLabel = "${releaseDate.format(monthDayYear)} at 12:00 AM"
+        return NextDropCountdown(
+            nextReleaseAtMs = releaseAtMs,
+            releaseDateLabel = releaseLabel,
+            countdownLabel = countdown,
+            periodBeingTrackedLabel = trackingLabel,
+        )
+    }
+
     fun listRecentPeriods(
         type: WrapPeriodType,
         nowMs: Long = System.currentTimeMillis(),

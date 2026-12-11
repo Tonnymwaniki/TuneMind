@@ -63,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -375,17 +376,53 @@ fun PulseAgentScreen(
                         )
                     }
 
-                    // Editorial Headline
+                    // Live Daily Editorial Headline — refreshes automatically every calendar day
+                    val dailyGreeting = remember(isMusicPlaying, currentTrackName) {
+                        val today = java.time.LocalDate.now()
+                        val hour = java.time.LocalTime.now().hour
+                        val dayIndex = (today.year * 366 + today.dayOfYear)
+                        val dailyHeadlines = listOf(
+                            "A fresh day, a fresh soundtrack." to "Explore your listening memory, catch half-remembered songs, or speak live.",
+                            "What's the mood today?" to "Every play shapes your musical story. Ask TuneMind anything or tap the orb.",
+                            "New day. New frequencies." to "Rediscover forgotten favorites, track your rotation, or find what fits right now.",
+                            "Your sound, remembered." to "From late-night repeats to brand-new gems — your listening memory is live.",
+                            "Let the music lead today." to "Ask about any song in your head, build a playlist, or start a live voice session.",
+                            "Every day has a rhythm." to "TuneMind is quietly capturing your plays across every music app you love.",
+                            "Ready for today's rotation?" to "Check what's Fresh, revisit Resting classics, or talk live with your companion.",
+                            "Welcome back to your sound." to "Pick up where yesterday's soundtrack left off, or explore somewhere new.",
+                            "Press play on today." to "Your listening timeline, vault, and AI music companion are all tuned in.",
+                            "Discover what moves you." to "Describe a melody, a lyric, or a feeling — TuneMind helps you track it down.",
+                            "Your daily musical pulse." to "See how your taste evolves each day and unlock deeper stories every Sunday.",
+                            "Music hits different today." to "Tap the orb to talk music live, or dive into your personal listening memory.",
+                            "Curated by your own ears." to "Every song you love leaves a trace. Ask TuneMind to surface the best ones.",
+                            "Good to hear you today." to "Whether you want focus, nostalgia, or something brand new — just ask."
+                        )
+                        if (isMusicPlaying && !currentTrackName.isNullOrBlank()) {
+                            val playingLines = listOf(
+                                "Tuned into your vibe.",
+                                "Locked into this track.",
+                                "Feeling the frequency.",
+                                "Right in the groove."
+                            )
+                            playingLines[dayIndex % playingLines.size] to
+                                "Now observing \"$currentTrackName\" — ask about this track or queue what's next."
+                        } else {
+                            val (headline, sub) = dailyHeadlines[dayIndex % dailyHeadlines.size]
+                            val timePrefix = when (hour) {
+                                in 5..11 -> "Good morning · "
+                                in 12..16 -> "Good afternoon · "
+                                in 17..21 -> "Good evening · "
+                                else -> "Late night session · "
+                            }
+                            headline to "$timePrefix$sub"
+                        }
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = if (isMusicPlaying && !currentTrackName.isNullOrBlank()) {
-                                "Tuned into your vibe."
-                            } else {
-                                "Your music companion."
-                            },
+                            text = dailyGreeting.first,
                             fontFamily = FontFamily.Serif,
                             fontSize = 30.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -395,12 +432,12 @@ fun PulseAgentScreen(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "Explore your listening memory, catch half-remembered songs, or speak live.",
+                            text = dailyGreeting.second,
                             color = colors.secondaryText,
                             fontSize = 13.5.sp,
                             lineHeight = 20.sp,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.widthIn(max = 288.dp)
+                            modifier = Modifier.widthIn(max = 296.dp)
                         )
                     }
 
@@ -647,6 +684,7 @@ fun AgentCompanionOverlay(
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
+    val chatScreenState = rememberSaveableStateHolder()
     LaunchedEffect(drawerState.isOpen, chatManager) {
         if (drawerState.isOpen) chatManager?.refreshChatHistory()
     }
@@ -672,7 +710,10 @@ fun AgentCompanionOverlay(
                     onSelectThread(id)
                     drawerScope.launch { drawerState.close() }
                 },
-                onDeleteThread = onDeleteThread,
+                onDeleteThread = { id ->
+                    chatScreenState.removeState(id)
+                    onDeleteThread(id)
+                },
                 onClose = {
                     drawerScope.launch { drawerState.close() }
                 }
@@ -681,13 +722,13 @@ fun AgentCompanionOverlay(
     ) {
         StudioAmbientBackground(
             accentOverride = activeAccent,
-            isActivePulse = selectedModeTab == AgentModeTab.VOICE || agentState != AgentState.IDLE
+            isActivePulse = selectedModeTab == AgentModeTab.VOICE
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(top = 12.dp),
+                    .padding(top = if (selectedModeTab == AgentModeTab.CHAT) 4.dp else 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // Ultra-Clean 1-Row Top Header with Slide-Over History Drawer trigger
@@ -729,24 +770,9 @@ fun AgentCompanionOverlay(
                         }
 
                         if (selectedModeTab == AgentModeTab.CHAT) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(glassFill)
-                                    .border(1.dp, glassBorder, CircleShape)
-                                    .clickable {
-                                        drawerScope.launch { drawerState.open() }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Menu,
-                                    contentDescription = "Chat history",
-                                    tint = colors.primaryText,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                            ChatActionIcon(Icons.Rounded.Menu, "Chat history", {
+                                drawerScope.launch { drawerState.open() }
+                            })
                         }
                     }
 
@@ -790,22 +816,7 @@ fun AgentCompanionOverlay(
                 }
 
                 if (selectedModeTab == AgentModeTab.CHAT) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(glassFill)
-                            .border(1.dp, glassBorder, CircleShape)
-                            .clickable { onClearChat() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "New chat",
-                            tint = colors.primaryText,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    ChatActionIcon(Icons.Rounded.Edit, "New chat", onClearChat)
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -857,30 +868,32 @@ fun AgentCompanionOverlay(
                 }
             }
             if (selectedModeTab == AgentModeTab.CHAT) {
-                AgentChatTabContent(
-                    messages = chatMessages,
-                    thinkingSteps = thinkingSteps,
-                    agentState = agentState,
-                    currentTrackName = currentTrackName,
-                    artistName = artistName,
-                    currentTrackPlayerLabel = currentTrackPlayerLabel,
-                    defaultPlayerName = defaultPlayerName,
-                    onSendMessage = onSendChatMessage,
-                    onSwitchToVoice = {
-                        onSelectModeTab(AgentModeTab.VOICE)
-                        onOrbTapped()
-                    },
-                    onPlayTrack = onPlayChatTrack,
-                    onOpenPlaylists = onOpenPlaylists,
-                    onInspectUniversalCard = onInspectUniversalCard,
-                    savedTrackKeys = savedTrackKeys,
-                    onSaveTrack = onSaveChatTrack,
-                    onSaveJourney = onSaveJourney,
-                    chatManager = chatManager,
-                    activeThread = savedThreads.firstOrNull { it.id == activeThreadId },
-                    threadKey = activeThreadId,
-                    modifier = Modifier.weight(1f)
-                )
+                chatScreenState.SaveableStateProvider(activeThreadId) {
+                    AgentChatTabContent(
+                        messages = chatMessages,
+                        thinkingSteps = thinkingSteps,
+                        agentState = agentState,
+                        currentTrackName = currentTrackName,
+                        artistName = artistName,
+                        currentTrackPlayerLabel = currentTrackPlayerLabel,
+                        defaultPlayerName = defaultPlayerName,
+                        onSendMessage = onSendChatMessage,
+                        onSwitchToVoice = {
+                            onSelectModeTab(AgentModeTab.VOICE)
+                            onOrbTapped()
+                        },
+                        onPlayTrack = onPlayChatTrack,
+                        onOpenPlaylists = onOpenPlaylists,
+                        onInspectUniversalCard = onInspectUniversalCard,
+                        savedTrackKeys = savedTrackKeys,
+                        onSaveTrack = onSaveChatTrack,
+                        onSaveJourney = onSaveJourney,
+                        chatManager = chatManager,
+                        activeThread = savedThreads.firstOrNull { it.id == activeThreadId },
+                        threadKey = activeThreadId,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             } else {
                 // ── IMMERSIVE LIVE VOICE COMPANION (ADAPTIVE THEME) ──
                 val context = LocalContext.current

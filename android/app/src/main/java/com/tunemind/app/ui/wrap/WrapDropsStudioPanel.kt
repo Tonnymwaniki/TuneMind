@@ -104,8 +104,8 @@ fun WrapDropsStudioPanel() {
         val loaded = if (forceRegenerate && snapshot != null) {
             repo.getOrGenerateWrap(snapshot!!.payload.period, forceRegenerate = true)
         } else {
+            // Strictly real calendar periods — Sunday drops on Sunday, Monthly at month-end, Yearly at year-end
             repo.getOrGenerateBestAvailableWrap(selectedType)
-                ?: if (selectedType == WrapPeriodType.SUNDAY) repo.generateFirstDayMiniWrapIfEligible() else null
         }
         snapshot = loaded
         loading = false
@@ -204,29 +204,70 @@ fun WrapDropsStudioPanel() {
                 }
             }
             snapshot == null || cards.isEmpty() -> {
+                val nextDrop = remember(selectedType) {
+                    com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveNextDropCountdown(selectedType)
+                }
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = theme.border,
-                    border = BorderStroke(1.dp, amber.copy(alpha = 0.25f)),
+                    border = BorderStroke(1.dp, amber.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier.padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = amber, modifier = Modifier.size(30.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = amber.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, amber.copy(alpha = 0.45f)),
+                        ) {
+                            Text(
+                                text = "Drops ${nextDrop.releaseDateLabel} · ${nextDrop.countdownLabel}",
+                                color = amber,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
                         Text(
-                            text = "Your ${selectedType.displayName} is building",
+                            text = when (selectedType) {
+                                WrapPeriodType.SUNDAY -> "Next TuneMind Sunday is Locked In"
+                                WrapPeriodType.MONTHLY -> "Tracking ${nextDrop.periodBeingTrackedLabel}"
+                                WrapPeriodType.YEARLY -> "Building ${nextDrop.periodBeingTrackedLabel}"
+                                WrapPeriodType.MINI -> "Your First-Day Mini Wrap is building"
+                            },
                             color = theme.primaryText,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Keep playing songs in Spotify, YouTube Music, Boomplay, or phone audio. Your Sunday, Monthly, and Yearly shareable cards unlock automatically as listening evidence grows.",
+                            text = when (selectedType) {
+                                WrapPeriodType.SUNDAY -> "Every listener unlocks Sunday Wrap together at 12:00 AM Sunday. Keep playing songs this week (${nextDrop.periodBeingTrackedLabel}) — your first Sunday drop will auto-unlock on Sunday!"
+                                WrapPeriodType.MONTHLY -> "Monthly Wraps unlock automatically at 12:00 AM on the 1st of the new month after the full calendar month finishes."
+                                WrapPeriodType.YEARLY -> "Yearly Wraps unlock automatically at 12:00 AM on January 1st after the full calendar year closes."
+                                WrapPeriodType.MINI -> "Play a few songs in any music player to unlock your First-Day Mini Wrap."
+                            },
                             color = theme.secondaryText,
                             fontSize = 13.sp,
+                            lineHeight = 19.sp,
                         )
+                        if (selectedType == WrapPeriodType.SUNDAY) {
+                            OutlinedButton(
+                                onClick = { showFullStory = true },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, amber.copy(alpha = 0.50f)),
+                            ) {
+                                Text(
+                                    text = "Preview First-Day Mini Wrap",
+                                    color = amber,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -453,7 +494,7 @@ fun WrapDropsStudioPanel() {
 
     if (showFullStory) {
         WrapStoryDialog(
-            initialPeriodType = selectedType,
+            initialPeriodType = if (snapshot == null && selectedType == WrapPeriodType.SUNDAY) WrapPeriodType.MINI else selectedType,
             initialSnapshotId = snapshot?.entity?.snapshotId,
             onDismiss = { showFullStory = false },
         )
