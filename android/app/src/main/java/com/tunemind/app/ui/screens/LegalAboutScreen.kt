@@ -20,10 +20,8 @@ import androidx.compose.ui.unit.sp
 import com.tunemind.app.BuildConfig
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
-import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioHairlineDivider
-import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 @Composable
@@ -33,10 +31,8 @@ fun LegalAboutScreen(
     onOpenSupport: (() -> Unit)? = null
 ) {
     val theme = LocalAdaptiveTheme.current
+    val accent = theme.primaryAccent
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 2)) }
-    val neonCyan = theme.primaryAccent
-    val electricPurple = theme.secondaryAccent
-    val safeGreen = Color(0xFF10B981)
 
     StudioAmbientBackground {
         Column(
@@ -56,14 +52,14 @@ fun LegalAboutScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color(0xFFF8FAFC)
+                        tint = theme.primaryText
                     )
                 }
                 Text(
                     text = "Privacy, Terms & About",
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
+                    color = theme.primaryText
                 )
             }
 
@@ -71,156 +67,159 @@ fun LegalAboutScreen(
 
             MagicalSegmentedTabs(
                 tabs = listOf(
-                    MagicalTabItem("Privacy Policy", neonCyan),
-                    MagicalTabItem("Terms of Use", electricPurple),
-                    MagicalTabItem("About & Licenses", safeGreen)
+                    MagicalTabItem("Privacy", accent),
+                    MagicalTabItem("Terms", accent),
+                    MagicalTabItem("About", accent)
                 ),
                 selectedIndex = selectedTab,
                 onSelectTab = { selectedTab = it }
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             when (selectedTab) {
                 0 -> {
-                    SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = neonCyan) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.Policy, contentDescription = null, tint = neonCyan)
-                                Column {
-                                    Text(
-                                        text = "TuneMind Privacy Policy",
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFF8FAFC)
-                                    )
-                                    Text(
-                                        text = "Effective November 2026 · tunemind.co/privacy",
-                                        fontSize = 12.sp,
-                                        color = Color(0xFFB8B2CC)
-                                    )
-                                }
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Policy, contentDescription = null, tint = accent)
+                            Column {
+                                Text(
+                                    text = "TuneMind Privacy Policy",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primaryText
+                                )
+                                Text(
+                                    text = "Updated December 2026 · tunemind.co/privacy",
+                                    fontSize = 12.sp,
+                                    color = theme.secondaryText
+                                )
                             }
-                            StudioHairlineDivider()
-                            LegalParagraph(
-                                title = "1. Data We Collect",
-                                body = "TuneMind collects only what is needed for your listening companion: account email and display name, encrypted OAuth tokens (Spotify), playlists, liked songs, listening history and play counts, and device/app identifiers."
-                            )
-                            LegalParagraph(
-                                title = "2. AI Processing & Insights",
-                                body = "Your listening history, track metadata, and voice/text prompts are processed by AI to generate musical insights, satiety scores, and personalized daily picks. TuneMind never sells your data."
-                            )
-                            LegalParagraph(
-                                title = "3. Third-Party Processors",
-                                body = "TuneMind integrates with: Anthropic (Claude API) for AI music reasoning; Supabase for authentication, encrypted database storage, and private user file storage; Spotify, Google / YouTube Data API, and Audiomack for music metadata and playback; Google Play Billing for subscriptions; and Namecheap Private Email for account and trial-reminder emails."
-                            )
-                            LegalParagraph(
-                                title = "4. Device Permissions",
-                                body = "• Microphone: Activated only when you say the wake word or tap the TuneMind orb for voice commands.\n• Music Detection (Notification Listener): Reads currently playing track metadata locally on-device across installed music players (such as Spotify, YouTube Music, Audiomack, Boomplay, and phone audio).\n• Local Audio Storage: Optional read-only access so the built-in player can search and play local audio files."
-                            )
-                            LegalParagraph(
-                                title = "5. Your Data Controls & Hard Deletion",
-                                body = "From Profile or Settings you can Export your data in JSON, Clear Listening History, or permanently Delete Account & Wipe Data (cascading deletion of cloud rows, OAuth tokens, and private storage files)."
-                            )
                         }
+                        StudioHairlineDivider()
+                        LegalParagraph(
+                            title = "1. Data We Collect",
+                            body = "TuneMind collects only what is needed to power your personal music intelligence: account email and display name (via Google Sign-In or email), observed song metadata and play counts, Fresh/Resting vault states, TuneMind playlists, and basic app diagnostics. TuneMind never sells your data."
+                        )
+                        LegalParagraph(
+                            title = "2. Local-First Listening Observations",
+                            body = "Your listening history, Sunday/Monthly/Yearly Wraps, Musical DNA, and Listening Health diagnostics are stored locally on your device first (Android Room) and synced securely to your account when signed in. Turning on Private Session pauses tracking immediately."
+                        )
+                        LegalParagraph(
+                            title = "3. AI Processing (Pro & Ultra)",
+                            body = "When you use For You AI Drops, Music Research Chat, or Live Voice, compact taste summaries and your prompts are processed via Google Gemini API to generate recommendations and answers. Raw listening logs are never shared publicly."
+                        )
+                        LegalParagraph(
+                            title = "4. Universal Music Links & Musical Compatibility",
+                            body = "Public Universal Music Links contain only song metadata and verified platform links — never your listening history or account identity. Musical Compatibility invites require explicit consent from both users, compare derived summaries only, and can be withdrawn or deleted at any time."
+                        )
+                        LegalParagraph(
+                            title = "5. Device Permissions",
+                            body = "• Music Detection (Notification Listener): Reads currently playing track metadata across installed music players (Spotify, YouTube Music, Boomplay, Audiomack, Apple Music, and local phone audio).\n• Microphone: Activated strictly while a Voice Companion session is open.\n• Local Audio Storage (Optional): Allows TuneMind's built-in player to find and play audio files saved on your phone."
+                        )
+                        LegalParagraph(
+                            title = "6. Third-Party Services",
+                            body = "TuneMind uses Supabase (authentication and encrypted cloud storage), Google Gemini API (AI reasoning and live voice), Google Play Billing v8 (subscriptions and Boost packs), Firebase Crashlytics & Analytics (stability), and public music catalog APIs (YouTube Data API, MusicBrainz/iTunes metadata)."
+                        )
+                        LegalParagraph(
+                            title = "7. Your Controls & Permanent Deletion",
+                            body = "You can reset local listening data in Settings or permanently delete your account and all cloud records from Profile -> Delete Account."
+                        )
                     }
                 }
                 1 -> {
-                    SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = electricPurple) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = electricPurple)
-                                Column {
-                                    Text(
-                                        text = "Terms of Service",
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFF8FAFC)
-                                    )
-                                    Text(
-                                        text = "TuneMind Personal Listening Companion",
-                                        fontSize = 12.sp,
-                                        color = Color.White.copy(alpha = 0.56f)
-                                    )
-                                }
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = accent)
+                            Column {
+                                Text(
+                                    text = "Terms of Service",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primaryText
+                                )
+                                Text(
+                                    text = "TuneMind Personal Music Intelligence",
+                                    fontSize = 12.sp,
+                                    color = theme.secondaryText
+                                )
                             }
-                            StudioHairlineDivider()
-                            LegalParagraph(
-                                title = "1. Personal Listening Companion",
-                                body = "TuneMind helps you track repetition fatigue, protect song freshness, monitor safe volume headroom, and control playback across supported music services for personal, non-commercial use."
-                            )
-                            LegalParagraph(
-                                title = "2. Third-Party Players & Catalogs",
-                                body = "TuneMind interacts with music players installed on your device via standard Android media controls and public catalog APIs under their respective terms. Audio playback rights remain with your chosen player; TuneMind does not bypass DRM or redistribute copyrighted audio."
-                            )
-                            LegalParagraph(
-                                title = "3. Safe Listening Disclaimer",
-                                body = "Decibel headroom and hearing health estimates are informational heuristics derived from device volume steps and audio route characteristics. They are not medical advice—always adjust volume comfortably to protect your hearing."
-                            )
-                            LegalParagraph(
-                                title = "4. Subscriptions & Refund Policy",
-                                body = "TuneMind Pro includes a 7-day free trial via Google Play Billing ($4.99/mo or $29.99/yr, localized by region). Cancel anytime in Google Play Subscriptions with one tap before Day 7. Within 48 hours of an accidental renewal, request a refund directly in Google Play Order History or email support@tunemind.co."
-                            )
-                            LegalParagraph(
-                                title = "5. Account Termination",
-                                body = "You may stop using TuneMind or permanently delete your account, OAuth tokens, and cloud data at any time from Profile or Settings -> Delete Account & Wipe Data."
-                            )
                         }
+                        StudioHairlineDivider()
+                        LegalParagraph(
+                            title = "1. What Is Free Forever",
+                            body = "TuneMind's core music intelligence — cross-app tracking, Universal Song Cards, Fresh & Resting Vault, Sunday/Monthly/Yearly Wraps, Musical DNA, Daily Updates, Time Machine, Musical Compatibility, Universal Music Links, Home-Screen Widgets, and Listening Health — is free for personal, non-commercial use."
+                        )
+                        LegalParagraph(
+                            title = "2. Pro, Ultra & Boost Top-Ups",
+                            body = "Optional paid subscriptions — TuneMind Pro ($4.99/mo or KSh 649) and TuneMind Ultra ($14.99/mo or KSh 1,951), billed via Google Play Billing with no free trial — unlock Autonomous Voice AI, Music Research Chat, and For You Midnight Drops + Wildcards. Optional one-time Boost Top-Up packs add extra AI capacity valid for 90 days. Manage or cancel subscriptions anytime in Google Play Subscriptions."
+                        )
+                        LegalParagraph(
+                            title = "3. Third-Party Music Players & Copyright",
+                            body = "TuneMind does not own streaming catalogs, host copyrighted streams, or bypass DRM. Playback handoff uses standard Android intents and authorized APIs; audio rights remain with your chosen music service."
+                        )
+                        LegalParagraph(
+                            title = "4. Safe Listening & Musical DNA Disclaimer",
+                            body = "Safe listening headroom estimates are informational heuristics derived from device volume levels, not medical advice. Musical DNA and Freshness % are mathematical models of observed listening behavior, not psychological or neurological diagnoses."
+                        )
+                        LegalParagraph(
+                            title = "5. Account Termination",
+                            body = "You may stop using TuneMind or permanently delete your account and associated cloud data at any time from Profile -> Delete Account."
+                        )
                     }
                 }
                 else -> {
-                    SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = safeGreen) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.Info, contentDescription = null, tint = safeGreen)
-                                Column {
-                                    Text(
-                                        text = "TuneMind Android",
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFF8FAFC)
-                                    )
-                                    Text(
-                                        text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                                        fontSize = 12.sp,
-                                        color = safeGreen,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Info, contentDescription = null, tint = accent)
+                            Column {
+                                Text(
+                                    text = "TuneMind Android",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primaryText
+                                )
+                                Text(
+                                    text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                    fontSize = 12.sp,
+                                    color = accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
+                        }
+                        StudioHairlineDivider()
+                        LegalParagraph(
+                            title = "Official Developer Contact",
+                            body = "TuneMind Labs · Support: support@tunemind.co · Legal: legal@tunemind.co · Web: https://tunemind.co"
+                        )
+                        LegalParagraph(
+                            title = "SDKs & Open-Source Attributions",
+                            body = "• Jetpack Compose, AndroidX Room, Credentials & Google ID, Security Crypto (Apache 2.0)\n• OkHttp, Retrofit, Gson & Coil Image Loading (Apache 2.0)\n• Lottie Android & Vosk Offline Engine (Apache 2.0)\n• Firebase Crashlytics & Analytics, Google Play Billing v8\n• Supabase Auth/Postgres/Storage & Google Gemini API"
+                        )
+                        if (onOpenSupport != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
                             StudioHairlineDivider()
-                            LegalParagraph(
-                                title = "Official Developer Contact",
-                                body = "TuneMind Labs · Support: support@tunemind.co · Legal: legal@tunemind.co · Web: https://tunemind.co"
-                            )
-                            LegalParagraph(
-                                title = "Third-Party SDKs & Open-Source Attributions",
-                                body = "• Jetpack Compose, AndroidX Room, Material Icons & Security Crypto (Apache 2.0)\n• Retrofit, OkHttp, Gson & Coil Image Loading (Apache 2.0)\n• Lottie Android & Vosk Offline Wake-Word Engine (Apache 2.0)\n• Firebase Crashlytics & Analytics, Google Play Billing v7\n• Supabase Auth/Postgres/Storage & Anthropic Claude API (backend)"
-                            )
-                            if (onOpenSupport != null) {
-                                StudioHairlineDivider()
-                                Button(
-                                    onClick = onOpenSupport,
-                                    shape = RoundedCornerShape(28.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = theme.primaryAccent,
-                                        contentColor = Color(0xFF0D0D0D)
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                ) {
-                                    Text("Open Help & Send Feedback", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                }
+                            Button(
+                                onClick = onOpenSupport,
+                                shape = RoundedCornerShape(28.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = Color(0xFF0D0D0D)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Text("Open Help & Send Feedback", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             }
                         }
                     }
@@ -234,17 +233,18 @@ fun LegalAboutScreen(
 
 @Composable
 private fun LegalParagraph(title: String, body: String) {
+    val theme = LocalAdaptiveTheme.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = title,
-            fontSize = 14.sp,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Color(0xFFF8FAFC)
+            color = theme.primaryText
         )
         Text(
             text = body,
             fontSize = 13.sp,
-            color = Color.White.copy(alpha = 0.70f),
+            color = theme.secondaryText,
             lineHeight = 19.sp
         )
     }

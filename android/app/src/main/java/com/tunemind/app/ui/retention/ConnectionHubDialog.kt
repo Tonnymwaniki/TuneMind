@@ -98,43 +98,53 @@ private suspend fun buildDerivedCompatibilitySummary(context: Context): JSONObje
         allHistoryPlays = plays,
     )
     JSONObject().apply {
-        put("totalPlays", stats.totalPlays)
-        put("totalMinutes", stats.totalMinutes)
+        put("totalPlays", stats.totalPlays.coerceIn(0, 1_000_000))
+        put("totalMinutes", stats.totalMinutes.coerceIn(0, 1_000_000))
         put("topArtists", JSONArray().apply {
-            stats.topArtists.take(40).forEach { a ->
-                put(JSONObject().apply {
-                    put("key", a.key)
-                    put("label", a.title.take(80))
-                    put("weight", a.plays)
-                })
-            }
+            stats.topArtists
+                .filter { it.key.isNotBlank() && it.title.isNotBlank() && it.plays > 0 }
+                .take(40)
+                .forEach { a ->
+                    put(JSONObject().apply {
+                        put("key", a.key.trim().take(80))
+                        put("label", a.title.trim().take(95))
+                        put("weight", a.plays.coerceIn(1, 100_000))
+                    })
+                }
         })
         put("topSongs", JSONArray().apply {
-            stats.topSongs.take(40).forEach { s ->
-                put(JSONObject().apply {
-                    put("key", s.key)
-                    put("label", "${s.title} – ${s.subtitle}".take(95))
-                    put("weight", s.plays)
-                })
-            }
+            stats.topSongs
+                .filter { it.key.isNotBlank() && it.title.isNotBlank() && it.plays > 0 }
+                .take(40)
+                .forEach { s ->
+                    val label = if (s.subtitle.isNotBlank()) "${s.title} – ${s.subtitle}" else s.title
+                    put(JSONObject().apply {
+                        put("key", s.key.trim().take(80))
+                        put("label", label.trim().take(95))
+                        put("weight", s.plays.coerceIn(1, 100_000))
+                    })
+                }
         })
         put("topGenres", JSONArray().apply {
-            stats.topGenres.take(20).forEach { g ->
-                put(JSONObject().apply {
-                    put("key", g.key)
-                    put("label", g.title.take(60))
-                    put("weight", g.plays)
-                })
-            }
+            stats.topGenres
+                .filter { it.key.isNotBlank() && it.title.isNotBlank() && it.plays > 0 }
+                .take(20)
+                .forEach { g ->
+                    put(JSONObject().apply {
+                        put("key", g.key.trim().take(80))
+                        put("label", g.title.trim().take(60))
+                        put("weight", g.plays.coerceIn(1, 100_000))
+                    })
+                }
         })
         if (stats.dna.sufficientEvidence) {
             put("dna", JSONObject().apply {
-                put("exploration", stats.dna.exploration)
-                put("repetition", stats.dna.repetition)
-                put("artistLoyalty", stats.dna.artistLoyalty)
-                put("diversity", stats.dna.diversity)
-                put("rediscovery", stats.dna.rediscovery)
-                put("consistency", stats.dna.consistency)
+                put("exploration", stats.dna.exploration.coerceIn(0, 100))
+                put("repetition", stats.dna.repetition.coerceIn(0, 100))
+                put("artistLoyalty", stats.dna.artistLoyalty.coerceIn(0, 100))
+                put("diversity", stats.dna.diversity.coerceIn(0, 100))
+                put("rediscovery", stats.dna.rediscovery.coerceIn(0, 100))
+                put("consistency", stats.dna.consistency.coerceIn(0, 100))
             })
         }
     }
@@ -148,28 +158,43 @@ private suspend fun callConnectionApi(
 ): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
     val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
     val sessionMgr = TuneMindAuthSessionManager.getInstance(context)
-    val token = runCatching { sessionMgr.ensureFreshAccessToken() }.getOrNull().orEmpty()
     val uid = sessionMgr.sessionFlow.value.userId
-    val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
-        requestMethod = method
-        connectTimeout = 10_000
-        readTimeout = 12_000
-        setRequestProperty("Content-Type", "application/json")
-        if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
-        if (uid.isNotBlank()) setRequestProperty("X-Dev-User-Id", uid)
-        if (body != null) doOutput = true
-    }
-    try {
-        if (body != null) {
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+
+    suspend fun executeOnce(forceRefresh: Boolean): Pair<Int, JSONObject?> {
+        val token = runCatching { sessionMgr.ensureFreshAccessToken(forceRefresh = forceRefresh) }
+            .getOrNull().orEmpty()
+        return runCatching {
+            val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                setRequestProperty("Content-Type", "application/json")
+                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+                if (uid.isNotBlank()) setRequestProperty("X-Dev-User-Id", uid)
+                if (body != null) doOutput = true
+            }
+            try {
+                if (body != null) {
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+                }
+                val code = conn.responseCode
+                val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.readText().orEmpty()
+                val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                code to parsed
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse { err ->
+            -1 to JSONObject().put("message", "Could not reach TuneMind right now. Check your connection and try again.")
         }
-        val code = conn.responseCode
-        val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.readText().orEmpty()
-        val parsed = runCatching { JSONObject(raw) }.getOrNull()
-        code to parsed
-    } finally {
-        conn.disconnect()
+    }
+
+    val first = executeOnce(forceRefresh = false)
+    if (first.first == 401) {
+        executeOnce(forceRefresh = true)
+    } else {
+        first
     }
 }
 
@@ -227,7 +252,14 @@ fun CompatibilityScreen(onBack: () -> Unit) {
                                 RetentionAnalyticsClient.track(context, "compatibility_invite_created", "connection_hub")
                                 statusMsg = "Invite code created (expires in 7 days)."
                             } else {
-                                statusMsg = resp?.optString("message")?.ifBlank { null } ?: "Sign in to create a compatibility invite."
+                                val serverMsg = resp?.optString("message")?.ifBlank { null }
+                                    ?: resp?.optString("error")?.ifBlank { null }
+                                statusMsg = when (code) {
+                                    401 -> "Your session needs a quick refresh. Open Profile -> Log out and sign back in."
+                                    400 -> serverMsg ?: "Play a few songs first to build your compatibility snapshot."
+                                    -1 -> serverMsg ?: "No internet connection. Try again when online."
+                                    else -> serverMsg ?: "Could not create invite right now (HTTP $code). Please try again."
+                                }
                             }
                         }
                     },

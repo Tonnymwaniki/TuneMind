@@ -2,17 +2,16 @@ package com.tunemind.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,225 +26,175 @@ private data class GuideCategory(
     val title: String,
     val subtitle: String,
     val icon: ImageVector,
-    val accent: Color,
     val prompts: List<String>
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Full-screen Voice & Chat Command Guide (replaces the old small purple bottom sheet).
+ * Uses a cohesive monochrome + molten-amber layout with tappable live prompts.
+ */
 @Composable
 fun AgentGuideSheet(
     onDismiss: () -> Unit,
     onRunPrompt: (String) -> Unit
 ) {
     val theme = LocalAdaptiveTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val neonCyan = theme.primaryAccent
-    val electricPurple = theme.secondaryAccent
-    val safeGreen = Color(0xFF10B981)
-    val warmGold = Color(0xFFF59E0B)
+    val accent = theme.primaryAccent
 
-    val categories = listOf(
-        GuideCategory(
-            title = "Play & Discover Anywhere",
-            subtitle = "Play inside TuneMind or across Boomplay, YouTube Music, Spotify & Audiomack",
-            icon = Icons.Rounded.PlayArrow,
-            accent = neonCyan,
-            prompts = listOf(
-                "What do you have for me in For You today?",
-                "Play songs I listened to on Boomplay",
-                "Play something fresh I haven't overplayed",
-                "Play Sauti Sol or Burna Boy"
-            )
-        ),
-        GuideCategory(
-            title = "Vault & Dopamine Protection",
-            subtitle = "Play rested songs, inspect your Vault, and guard fresh taste",
-            icon = Icons.Rounded.Shield,
-            accent = warmGold,
-            prompts = listOf(
-                "Play for me a song in the Vault",
-                "Quarantine the current track to the Vault",
-                "Which songs are getting overplayed this week?",
-                "Open my Cooldown Vault screen"
-            )
-        ),
-        GuideCategory(
-            title = "Player, Volume & Theme",
-            subtitle = "Control system volume, default player, and studio lighting",
-            icon = Icons.Rounded.Palette,
-            accent = electricPurple,
-            prompts = listOf(
-                "Set media volume to 65 percent",
-                "Set Boomplay as my default music player",
-                "Shift the atmosphere to deep violet night",
-                "Turn on Hands-Free DJ mode"
-            )
-        ),
-        GuideCategory(
-            title = "Stats, Hearing & Library Tabs",
-            subtitle = "Voice analytics, acoustic headroom, and per-app tabs",
-            icon = Icons.Rounded.Hearing,
-            accent = safeGreen,
-            prompts = listOf(
-                "How are my listening stats this week?",
-                "Check my safe listening headroom right now",
-                "Give me my weekly listening recap",
-                "Open my Cross-App Library screen"
-            )
-        ),
-        GuideCategory(
-            title = "TuneMind Playlists, Kids & Sleep",
-            subtitle = "In-app playlists stored in TuneMind, kid-safe tracks, and sleep timers",
-            icon = Icons.Rounded.QueueMusic,
-            accent = neonCyan,
-            prompts = listOf(
-                "Add this song to a new playlist",
-                "Build a workout TuneMind playlist and open it",
-                "Play kid-friendly bedtime songs",
-                "Set a 20-minute sleep timer"
+    val categories = remember {
+        listOf(
+            GuideCategory(
+                title = "Find & Research Songs",
+                subtitle = "Identify half-remembered tracks, explore artists, or check chart history",
+                icon = Icons.Rounded.GraphicEq,
+                prompts = listOf(
+                    "Find a song with lyrics about midnight rain",
+                    "What are the top songs from 2008 in Kenya?",
+                    "Tell me the story behind this artist",
+                    "Play something fresh I haven't overplayed"
+                )
+            ),
+            GuideCategory(
+                title = "Fresh, Resting & For You",
+                subtitle = "Check song freshness, rest overplayed tracks, or explore your daily drops",
+                icon = Icons.Rounded.Shield,
+                prompts = listOf(
+                    "What's in my For You drops today?",
+                    "Which songs are getting overplayed this week?",
+                    "Move the current track to Resting",
+                    "Play a rested song from my Vault"
+                )
+            ),
+            GuideCategory(
+                title = "Playlists & Listening Memory",
+                subtitle = "Build TuneMind playlists and inspect your personal stats",
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                prompts = listOf(
+                    "Create a late-night chill playlist from my top songs",
+                    "Add this song to a new playlist",
+                    "How are my listening stats this week?",
+                    "How many times have I played this track?"
+                )
+            ),
+            GuideCategory(
+                title = "Playback, Volume & Safe Listening",
+                subtitle = "Control your active player, volume, sleep timer, and hearing headroom",
+                icon = Icons.Rounded.Hearing,
+                prompts = listOf(
+                    "Set media volume to 65 percent",
+                    "Check my safe listening headroom right now",
+                    "Set a 20-minute sleep timer",
+                    "Pause the music"
+                )
             )
         )
-    )
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF130B22),
-        contentColor = Color(0xFFF8FAFC),
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.24f)) }
+    StudioFeaturePage(
+        title = "Voice & Chat Guide",
+        onBack = onDismiss
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
+        Text(
+            text = "Tap any prompt below to try it immediately with TuneMind.",
+            fontSize = 13.5.sp,
+            color = theme.secondaryText,
+            lineHeight = 19.sp
+        )
+
+        categories.forEachIndexed { idx, cat ->
+            if (idx > 0) StudioHairlineDivider()
+
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "What TuneMind Can Do",
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFF8FAFC)
-                    )
-                    Text(
-                        text = "Say \"Hey TuneMind\" anytime or tap any command below to run it immediately.",
-                        fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.64f),
-                        lineHeight = 18.sp
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close Guide",
-                        tint = Color.White.copy(alpha = 0.72f)
-                    )
-                }
-            }
-
-            categories.forEach { cat ->
-                SoftGlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    accentTint = cat.accent,
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(16.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(cat.accent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = cat.icon,
-                                    contentDescription = null,
-                                    tint = cat.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = cat.title,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                                Text(
-                                    text = cat.subtitle,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.56f)
-                                )
-                            }
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = cat.icon,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = cat.title,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = theme.primaryText
+                        )
+                        Text(
+                            text = cat.subtitle,
+                            fontSize = 12.5.sp,
+                            color = theme.secondaryText
+                        )
+                    }
+                }
 
-                        cat.prompts.forEach { prompt ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color.White.copy(alpha = 0.05f),
-                                border = BorderStroke(1.dp, cat.accent.copy(alpha = 0.24f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        onRunPrompt(prompt)
-                                        onDismiss()
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 13.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "\"$prompt\"",
-                                        color = Color(0xFFF8FAFC),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(
-                                        imageVector = Icons.Rounded.Mic,
-                                        contentDescription = "Run command",
-                                        tint = cat.accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                cat.prompts.forEach { prompt ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.04f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                onRunPrompt(prompt)
+                                onDismiss()
                             }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "\"$prompt\"",
+                                color = theme.primaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Run command",
+                                tint = accent,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
                 }
             }
+        }
 
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(28.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = theme.primaryAccent,
-                    contentColor = Color(0xFF0D0D0D)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Text("Got It", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            }
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Button(
+            onClick = onDismiss,
+            shape = RoundedCornerShape(24.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = Color(0xFF0D0D0D)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Text("Done", fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

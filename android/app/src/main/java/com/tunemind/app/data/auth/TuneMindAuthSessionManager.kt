@@ -258,10 +258,10 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         }
     }
 
-    suspend fun ensureFreshAccessToken(): String = withContext(Dispatchers.IO) {
+    suspend fun ensureFreshAccessToken(forceRefresh: Boolean = false): String = withContext(Dispatchers.IO) {
         val currentAccess = prefs.getString(KEY_SUPABASE_ACCESS_TOKEN, "")?.trim().orEmpty()
         val refreshToken = prefs.getString(KEY_SUPABASE_REFRESH_TOKEN, "")?.trim().orEmpty()
-        if (currentAccess.isNotBlank() && !isJwtExpiringSoon(currentAccess)) {
+        if (!forceRefresh && currentAccess.isNotBlank() && !isJwtExpiringSoon(currentAccess)) {
             return@withContext currentAccess
         }
         if (refreshToken.isBlank() || !isSupabaseConfigured()) {

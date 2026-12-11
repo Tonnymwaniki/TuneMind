@@ -292,245 +292,80 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // 1. Voice & Playback (Open-Canvas Section)
+            // 1. Playback & Voice (Open-Canvas Section)
             Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "Voice & Playback")
+                StudioSectionHeader(title = "Playback & Voice")
                 Spacer(modifier = Modifier.height(6.dp))
                 StudioHairlineDivider()
 
-            SettingsSwitchRow(
-                title = "Hands-Free DJ",
-                description = if (autonomousDjEnabled) {
-                    "Asks what to play next when a song finishes."
-                } else {
-                    "Off: TuneMind stays quiet until you speak or tap."
-                },
-                checked = autonomousDjEnabled,
-                onCheckedChange = {
-                    com.tunemind.app.domain.voice.AgentSettingsStore.setAutonomousDjEnabled(context, it)
-                }
-            )
-            StudioHairlineDivider()
-
-            SettingsSwitchRow(
-                title = "Override External Player Queue (Up Next)",
-                description = if (upNextAutoOverrideEnabled) {
-                    "ON: When playing in Spotify or any music player, TuneMind plays your 5-song Fresh Up Next queue next instead of the player's queue."
-                } else {
-                    "OFF: Lets Spotify or your music player advance its own queue unless you tap Next."
-                },
-                checked = upNextAutoOverrideEnabled,
-                onCheckedChange = {
-                    vm.setUpNextAutoOverrideEnabled(it)
-                }
-            )
-            StudioHairlineDivider()
-
-            SettingsSwitchRow(
-                title = "Never Leave TuneMind",
-                description = if (strictNoAppSwitchEnabled) {
-                    "Strictly keeps playback in TuneMind (Spotify Premium Direct Connect, Local, Audius, warm session, or built-in full player)."
-                } else {
-                    "Hybrid Mode: Plays inside TuneMind first, then opens exact links when external apps are cold."
-                },
-                checked = strictNoAppSwitchEnabled,
-                onCheckedChange = {
-                    com.tunemind.app.domain.voice.AgentSettingsStore.setStrictNoAppSwitchEnabled(context, it)
-                }
-            )
-            StudioHairlineDivider()
-
-            SettingsSwitchRow(
-                title = "Kids & Family Safe Mode",
-                description = if (kidsModeEnabled) {
-                    "Active: Filters explicit songs and favors kid-safe music."
-                } else {
-                    "Off: Ask TuneMind for kids songs anytime or toggle safe mode here."
-                },
-                checked = kidsModeEnabled,
-                onCheckedChange = {
-                    com.tunemind.app.domain.voice.AgentSettingsStore.setKidsModeEnabled(context, it)
-                }
-            )
-            StudioHairlineDivider()
-
-            SettingsSwitchRow(
-                title = "Stay in TuneMind",
-                description = if (stayInTuneMindEnabled) {
-                    "Controls active Boomplay, YouTube Music, Spotify, and Audiomack sessions quietly without app-switching."
-                } else {
-                    "Off: Opens your selected music app directly when starting a track."
-                },
-                checked = stayInTuneMindEnabled,
-                onCheckedChange = {
-                    com.tunemind.app.domain.voice.AgentSettingsStore.setStayInTuneMindEnabled(context, it)
-                }
-            )
-            StudioHairlineDivider()
-
-            SettingsSwitchRow(
-                title = "Built-In Audio Player",
-                description = if (preferInAppPlayerEnabled) {
-                    "Plays local files, Audius streams, and previews directly in TuneMind."
-                } else {
-                    "Off: Routes playback to your selected music app."
-                },
-                checked = preferInAppPlayerEnabled,
-                onCheckedChange = {
-                    com.tunemind.app.domain.voice.AgentSettingsStore.setPreferInAppPlayerEnabled(context, it)
-                }
-            )
-            StudioHairlineDivider()
-
-            SettingsSwitchRow(
-                title = "Auto-Switch Overplayed Songs",
-                description = if (backgroundAutoPlayEnabled) {
-                    "Automatically switches away when a song gets overplayed."
-                } else {
-                    "Recommended off: You approve every track change."
-                },
-                checked = backgroundAutoPlayEnabled,
-                onCheckedChange = {
-                    com.tunemind.app.domain.voice.AgentSettingsStore.setBackgroundAutoPlayEnabled(context, it)
-                }
-            )
-            StudioHairlineDivider()
-
-            // Hybrid Cross-App Detection inline status
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Cross-App Hybrid Engine",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFF8FAFC)
-                    )
-                    Text(
-                        text = if (hasNotificationAccess) "Ready" else "Grant Access",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (hasNotificationAccess) safeGreen else warnAmber
-                    )
-                }
-
-                Text(
-                    text = if (hasNotificationAccess) {
-                        "Detected ${providers.size} installed music player(s). Songs played across any app are saved permanently into dynamic Library tabs."
+                SettingsSwitchRow(
+                    title = "Hands-Free DJ",
+                    description = if (autonomousDjEnabled) {
+                        "Offers what to play next when a song finishes."
                     } else {
-                        "Grant Music Detection access below so TuneMind detects songs from Boomplay, YouTube Music, Spotify, Audiomack, and phone audio automatically."
+                        "Off: TuneMind stays quiet until you speak or tap."
                     },
-                    fontSize = 12.sp,
-                    color = if (hasNotificationAccess) Color.White.copy(alpha = 0.60f) else warnAmber,
-                    lineHeight = 17.sp
+                    checked = autonomousDjEnabled,
+                    onCheckedChange = {
+                        com.tunemind.app.domain.voice.AgentSettingsStore.setAutonomousDjEnabled(context, it)
+                    }
                 )
-            }
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
-            // 1b. Partner Streaming & Sync (Coming Soon — Official Partner Integrations)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "Streaming Partners · Coming Soon")
-                Spacer(modifier = Modifier.height(6.dp))
                 StudioHairlineDivider()
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Direct Library Sync & In-App Streaming",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "Official partner integrations with Spotify, Boomplay, Audiomack, and YouTube Music are coming soon so you can sync playlists and stream directly without leaving TuneMind.",
-                                fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.64f),
-                                lineHeight = 17.sp
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = colors.primaryAccent.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = "Coming Soon",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primaryAccent,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
+                SettingsSwitchRow(
+                    title = "Built-In Audio Player",
+                    description = if (preferInAppPlayerEnabled) {
+                        "Plays local phone audio files directly inside TuneMind."
+                    } else {
+                        "Off: Routes playback to your selected external music app."
+                    },
+                    checked = preferInAppPlayerEnabled,
+                    onCheckedChange = {
+                        com.tunemind.app.domain.voice.AgentSettingsStore.setPreferInAppPlayerEnabled(context, it)
                     }
+                )
+                StudioHairlineDivider()
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        com.tunemind.app.ui.components.SpotifyAttributionBadge()
-                        listOf("YouTube Music", "Boomplay", "Audiomack").forEach { partnerName ->
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.White.copy(alpha = 0.06f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
-                            ) {
-                                Text(
-                                    text = partnerName,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
+                SettingsSwitchRow(
+                    title = "Kids & Family Safe Mode",
+                    description = if (kidsModeEnabled) {
+                        "Active: Filters explicit songs and favors family-safe music."
+                    } else {
+                        "Off: Standard catalog filtering."
+                    },
+                    checked = kidsModeEnabled,
+                    onCheckedChange = {
+                        com.tunemind.app.domain.voice.AgentSettingsStore.setKidsModeEnabled(context, it)
                     }
+                )
+                StudioHairlineDivider()
 
-                    Text(
-                        text = "Active in v1.0 today: Automatic Listening Detection logs plays across Spotify, Boomplay, Audiomack & YouTube Music. Phone Audio files play right inside TuneMind, while streaming apps open cleanly to your chosen track.",
-                        fontSize = 11.5.sp,
-                        color = safeGreen.copy(alpha = 0.88f),
-                        lineHeight = 16.sp
-                    )
+                SettingsSwitchRow(
+                    title = "Auto-Switch Overplayed Songs",
+                    description = if (backgroundAutoPlayEnabled) {
+                        "Automatically suggests a fresh switch when a track gets overplayed."
+                    } else {
+                        "Recommended off: You approve every track change."
+                    },
+                    checked = backgroundAutoPlayEnabled,
+                    onCheckedChange = {
+                        com.tunemind.app.domain.voice.AgentSettingsStore.setBackgroundAutoPlayEnabled(context, it)
+                    }
+                )
+                StudioHairlineDivider()
 
-                    if (spotifyConnectStatus.isConnected) {
-                        OutlinedButton(
-                            onClick = {
-                                com.tunemind.app.provider.SpotifyPremiumConnectManager.disconnect(context)
-                            },
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                            shape = RoundedCornerShape(22.dp),
-                            border = BorderStroke(1.dp, dangerRed.copy(alpha = 0.45f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = dangerRed)
-                        ) {
-                            Text("Clear Legacy Spotify Session", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                if (spotifyConnectStatus.isConnected) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            com.tunemind.app.provider.SpotifyPremiumConnectManager.disconnect(context)
+                        },
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, dangerRed.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = dangerRed)
+                    ) {
+                        Text("Clear Legacy Spotify Session", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -818,26 +653,10 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("TuneMind App Guide", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text("How Freshness, Resting Vault, Voice AI & Music Apps work", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
+                            Text("TuneMind Guide", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
+                            Text("Wraps, Freshness, Voice AI, Chat & Music Tracking", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.primaryAccent)
-                    }
-                    StudioHairlineDivider()
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onReplayWelcomeTour() }
-                            .padding(vertical = 13.dp, horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Replay 4-Step Welcome Tour", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text("Quick visual overview of TuneMind essentials", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
-                        }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f))
                     }
                     StudioHairlineDivider()
 
@@ -851,7 +670,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Help & Send Feedback", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text("Troubleshooting guides & bug report form", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
+                            Text("Troubleshooting & bug reports", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f))
                     }
@@ -866,10 +685,10 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Privacy Policy, Terms & About", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF5F3FF))
-                            Text("Version, permissions disclosure & open-source notices", fontSize = 12.sp, color = Color(0xFFB8B2CC))
+                            Text("Privacy Policy, Terms & About", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
+                            Text("Permissions, AI disclosure & app version", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
                         }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color(0xFFB8B2CC))
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f))
                     }
                     StudioHairlineDivider()
 
@@ -893,10 +712,10 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Manage or Cancel Subscription", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF5F3FF))
-                            Text("Open Google Play Subscriptions in one tap", fontSize = 12.sp, color = Color(0xFFB8B2CC))
+                            Text("Manage Subscription", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
+                            Text("Open Google Play Subscriptions", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
                         }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color(0xFFB8B2CC))
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f))
                     }
                     StudioHairlineDivider()
             }

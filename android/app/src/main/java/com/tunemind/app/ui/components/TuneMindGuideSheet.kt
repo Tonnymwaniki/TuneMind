@@ -1,6 +1,5 @@
 package com.tunemind.app.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,8 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,12 +24,12 @@ import androidx.compose.ui.unit.sp
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 enum class TuneMindGuideSection(val label: String) {
-    SETUP("Quick Setup"),
+    SETUP("Setup"),
     PLAYBACK("Music Apps"),
-    VOICE("Voice AI"),
-    VAULT_FRESH("Fresh & Vault"),
-    LIBRARY_CARDS("Song Cards"),
-    HEARING_TRIAL("Hearing & Trial")
+    VOICE("Voice & Chat"),
+    VAULT_FRESH("Vault & For You"),
+    LIBRARY_CARDS("Wraps & Memory"),
+    HEARING_TRIAL("Plans & Safety")
 }
 
 private data class AppGuideTopic(
@@ -39,15 +38,14 @@ private data class AppGuideTopic(
     val summary: String,
     val bullets: List<String>,
     val icon: ImageVector,
-    val accent: Color,
     val samplePrompts: List<String> = emptyList()
 )
 
 /**
- * Unified interactive App Guide Hub covering every TuneMind screen & feature,
- * with contextual deep-links (`initialSection`) and tappable Voice Companion prompts.
+ * Full-screen editorial TuneMind Guide.
+ * Uses StudioFeaturePage (true edge-to-edge full screen) with a calm monochrome + molten amber
+ * hierarchy — zero cramped popups or multi-color card clutter.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TuneMindGuideSheet(
     initialSection: TuneMindGuideSection? = null,
@@ -57,356 +55,306 @@ fun TuneMindGuideSheet(
     onReplayWelcomeTour: (() -> Unit)? = null
 ) {
     val theme = LocalAdaptiveTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val accent = theme.primaryAccent
     var selectedSection by remember(initialSection) {
-        mutableStateOf(initialSection ?: TuneMindGuideSection.VOICE)
+        mutableStateOf(initialSection ?: TuneMindGuideSection.SETUP)
     }
 
-    val neonCyan = theme.primaryAccent
-    val electricPurple = theme.secondaryAccent
-    val safeGreen = Color(0xFF10B981)
-    val warmGold = Color(0xFFF59E0B)
-
-    val topics = listOf(
-        AppGuideTopic(
-            section = TuneMindGuideSection.SETUP,
-            title = "Setup in 30 Seconds",
-            summary = "Allow these 2 permissions once so TuneMind captures every play and hears your voice cleanly.",
-            bullets = listOf(
-                "Notification Access: Lets TuneMind automatically log what you play on Spotify, Boomplay, Audiomack, and YouTube Music — no manual entry.",
-                "Microphone Permission: Used only while your voice session is active so you can speak naturally to TuneMind.",
-                "Battery Unrestricted (Optional): Prevents Android from pausing background play tracking on Xiaomi/Redmi, Tecno, Infinix, and Samsung phones."
+    val topics = remember {
+        listOf(
+            AppGuideTopic(
+                section = TuneMindGuideSection.SETUP,
+                title = "Setup & Listening Health",
+                summary = "Grant these permissions once so TuneMind captures every play reliably in the background.",
+                bullets = listOf(
+                    "Music Detection (Notification Access): Automatically observes what plays in Spotify, YouTube Music, Boomplay, Audiomack, Apple Music, and local phone audio.",
+                    "Unrestricted Battery: Prevents Android (especially Xiaomi/Redmi, Samsung, Tecno, Infinix) from pausing background play tracking when your screen is off.",
+                    "Microphone (Optional): Only activated when you tap the Voice orb or waveform button — never listens in the background.",
+                    "Listening Health Centre: Open Settings -> Listening Health anytime to verify observer status, run a live playback test, or reconnect."
+                ),
+                icon = Icons.Rounded.Tune
             ),
-            icon = Icons.Rounded.Tune,
-            accent = neonCyan
-        ),
-        AppGuideTopic(
-            section = TuneMindGuideSection.PLAYBACK,
-            title = "How Playback Works Per Music App",
-            summary = "TuneMind adapts to whichever music app you use so playback stays reliable.",
-            bullets = listOf(
-                "Spotify Premium: Plays silently in the background without ever leaving TuneMind.",
-                "Spotify Free: Spotify blocks silent remote playback on Free accounts, so TuneMind opens Spotify directly to play the track.",
-                "YouTube Music: Plays right inside TuneMind's built-in YouTube player when selected as your player.",
-                "Boomplay, Audiomack & Other Apps: TuneMind detects your installed apps and opens the selected app directly to play your song."
+            AppGuideTopic(
+                section = TuneMindGuideSection.PLAYBACK,
+                title = "Works Across Every Music App",
+                summary = "TuneMind sits above your existing music players without forcing you to switch services.",
+                bullets = listOf(
+                    "Universal Song Cards: Every song you play across any app merges into one clean Song Card showing real play count, freshness, and listening history.",
+                    "Universal Music Links: Share any song via a single TuneMind link — friends open it on whichever music platform they prefer, no account needed.",
+                    "Built-In Phone Audio Player: Local audio files stored on your phone play directly inside TuneMind with real seek and duration controls.",
+                    "Default Player Handoff: Pick your favorite streaming app in Settings (or enable Always Ask) to open full tracks cleanly."
+                ),
+                icon = Icons.Rounded.PlayArrow
             ),
-            icon = Icons.Rounded.PlayArrow,
-            accent = safeGreen
-        ),
-        AppGuideTopic(
-            section = TuneMindGuideSection.VOICE,
-            title = "Talking to TuneMind (Voice AI)",
-            summary = "Say \"Hi TuneMind\" or tap the glowing orb. TuneMind always asks \"Should I play…?\" before launching music.",
-            bullets = listOf(
-                "Approval Gate: Ask for any song, mood, or playlist — TuneMind tells you the match and waits for \"Yes\" or \"No\" before playing.",
-                "Reads All Screens: Ask about your Fresh songs, For You crate, TuneMind playlists, Song Cards, stats, or live playback.",
-                "Controls Everything: Adjust volume, set sleep timers, quarantine songs to the Vault, switch themes, or save songs to playlists by voice."
+            AppGuideTopic(
+                section = TuneMindGuideSection.VOICE,
+                title = "Live Voice & Music Research Chat",
+                summary = "Talk music live or chat with Song Detective to track down any song, artist, or connection.",
+                bullets = listOf(
+                    "Live Voice Companion: Tap the orb on the TuneMind hub or the waveform button inside Chat to speak naturally about music, stats, or playlists.",
+                    "Music Research & Song Detective: Describe half-remembered lyrics, a vibe, or an era — TuneMind searches its Music Graph and verified charts to identify exact tracks.",
+                    "Playlist Builder: Ask Chat or Voice to build a TuneMind playlist from any mood, era, or set of songs and save it straight to your Library."
+                ),
+                icon = Icons.Rounded.GraphicEq,
+                samplePrompts = listOf(
+                    "Play something fresh I haven't heard lately",
+                    "How many times have I played this song?",
+                    "Build a late-night chill playlist from my history",
+                    "Find that 2000s Kenyan classic with the guitar riff"
+                )
             ),
-            icon = Icons.Rounded.GraphicEq,
-            accent = Color(0xFF38BDF8),
-            samplePrompts = listOf(
-                "Play something fresh I haven't heard lately",
-                "How many times have I played this song?",
-                "What's in my For You picks today?",
-                "Set a 20-minute sleep timer"
-            )
-        ),
-        AppGuideTopic(
-            section = TuneMindGuideSection.VAULT_FRESH,
-            title = "Freshness %, Resting Vault & For You",
-            summary = "Stop killing your favorite songs through loop fatigue.",
-            bullets = listOf(
-                "Freshness %: Starts at 100% and drops when you replay a track heavily in a short window.",
-                "Resting Vault: Overplayed songs enter the Vault on a cooldown timer so you can miss them and restore their thrill.",
-                "Manual Fresh & For You: Pin songs you want ready in Fresh, or explore daily personalized picks in For You (Taste Match grows as you listen).",
-                "Restore Anytime: You can bring any track out of the Vault back to Fresh with one tap — or ask TuneMind by voice."
+            AppGuideTopic(
+                section = TuneMindGuideSection.VAULT_FRESH,
+                title = "Fresh, Resting Vault & For You",
+                summary = "Protect your favorite songs from overplay fatigue and discover 15 tailored picks every midnight.",
+                bullets = listOf(
+                    "Fresh & Resting (100% Free): Freshness % tracks how heavily you've replayed a song. Overplayed tracks enter Resting on a cooldown timer so they feel fresh again later.",
+                    "For You Midnight Drops (Pro & Ultra): Drops 15 unique, never-repeated picks at local midnight across Familiar (5), Balanced (5), and Explore (5).",
+                    "48-Hour Wildcards (Pro & Ultra): Every two days at midnight, tap to reveal 2 chart-topping tracks from any year (1960–2025) globally or from your chosen country."
+                ),
+                icon = Icons.Rounded.Shield,
+                samplePrompts = listOf(
+                    "Which songs are getting overplayed this week?",
+                    "Move this track to Resting",
+                    "Play a rested song from my Vault"
+                )
             ),
-            icon = Icons.Rounded.Shield,
-            accent = warmGold,
-            samplePrompts = listOf(
-                "Which songs are getting overplayed this week?",
-                "Quarantine this track to the Vault",
-                "Play a rested song from my Vault"
-            )
-        ),
-        AppGuideTopic(
-            section = TuneMindGuideSection.LIBRARY_CARDS,
-            title = "Song Cards, Cross-App Library & Playlists",
-            summary = "Every app you listen on merges cleanly into one permanent personal music memory.",
-            bullets = listOf(
-                "Unified Song Cards: Tap any song to see verified play count, skip count, relationship stage (e.g. Heavy Repeat vs. Fresh Discovery), first/last played dates, and sonic traits.",
-                "Player Tabs: Browse All Music, Spotify, Boomplay, Audiomack, YouTube Music, Phone Audio, Liked tracks, and TuneMind Playlists.",
-                "In-App Playlists: Build playlists manually or ask TuneMind by voice (\"Add this song to my workout playlist\")."
+            AppGuideTopic(
+                section = TuneMindGuideSection.LIBRARY_CARDS,
+                title = "Wraps, Musical DNA & Time Machine",
+                summary = "Your personal music intelligence — completely free, every day, every Sunday, every month, and every year.",
+                bullets = listOf(
+                    "TuneMind Sundays: Every Sunday at midnight, receive a dynamic story Wrap with your top track playing as the soundtrack and 15-second MP4 Video Status export.",
+                    "Monthly & Yearly Wraps: Deeper full-screen stories generated at the real end of every calendar month and year.",
+                    "Daily Updates & Time Machine: Swipe through live daily listening shifts on Overview, or revisit On This Day, Forgotten Favorites, and Comebacks.",
+                    "Musical Compatibility: Create an explicit-consent invite code to mathematically compare your 30-day Musical DNA and shared artists with a friend."
+                ),
+                icon = Icons.Rounded.AutoAwesome,
+                samplePrompts = listOf(
+                    "How are my listening stats this week?",
+                    "Show my TuneMind playlists"
+                )
             ),
-            icon = Icons.Rounded.LibraryMusic,
-            accent = electricPurple,
-            samplePrompts = listOf(
-                "Add this song to a new playlist",
-                "Open my Cross-App Library screen",
-                "Show my TuneMind playlists"
-            )
-        ),
-        AppGuideTopic(
-            section = TuneMindGuideSection.HEARING_TRIAL,
-            title = "Hearing Health & 7-Day Free Trial",
-            summary = "Monitor safe headphone volume and understand your TuneMind Pro trial.",
-            bullets = listOf(
-                "Safe Listening Headroom: Estimates live output dBA for Bluetooth earbuds, wired headphones, or speakers and alerts you when approaching daily limits.",
-                "7-Day Free Trial: New listeners get 7 days of full TuneMind Pro access (Voice Companion, Song Cards, Vault & Discovery). Note that your TuneMind trial is separate from Spotify Premium.",
-                "Need Help?: Visit Settings -> Help & Send Feedback anytime to send diagnostics or suggestions directly."
-            ),
-            icon = Icons.Rounded.Hearing,
-            accent = safeGreen,
-            samplePrompts = listOf(
-                "Check my safe listening headroom right now",
-                "Give me my weekly listening recap"
+            AppGuideTopic(
+                section = TuneMindGuideSection.HEARING_TRIAL,
+                title = "Free Core, AI Plans & Safe Listening",
+                summary = "Personal listening stats and Wraps are free forever. Paid plans fund live AI compute.",
+                bullets = listOf(
+                    "100% Free Forever: Listening tracking, Universal Song Cards, Fresh & Resting Vault, Sunday/Monthly/Yearly Wraps, Musical DNA, Time Machine, Compatibility, Universal Links, Widgets, and Listening Health.",
+                    "TuneMind Pro & Ultra: Both unlock Autonomous Voice AI, Music Research Chat, and For You Midnight Drops + Wildcards. Pro ($4.99 / KSh 649) and Ultra ($14.99 / KSh 1,951) differ only by daily capacity — never intelligence quality.",
+                    "90-Day Boost Top-Ups: If you hit a daily AI limit, optional one-time Boost packs add extra chats or voice minutes valid for 90 days.",
+                    "Safe Listening Alerts: Estimates listening headroom across headphones and speakers and warns before extended high-volume sessions."
+                ),
+                icon = Icons.Rounded.VerifiedUser
             )
         )
-    )
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF130B22),
-        contentColor = Color(0xFFF8FAFC),
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.24f)) }
+    val activeTopic = topics.firstOrNull { it.section == selectedSection } ?: topics.first()
+
+    StudioFeaturePage(
+        title = "TuneMind Guide",
+        onBack = onDismiss
     ) {
-        Column(
+        Text(
+            text = "Everything TuneMind does — clearly organized, with zero guesswork.",
+            color = theme.secondaryText,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp
+        )
+
+        // Clean single-accent section tabs
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 22.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            TuneMindGuideSection.entries.forEach { sec ->
+                val active = sec == selectedSection
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (active) accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { selectedSection = sec }
+                ) {
                     Text(
-                        text = "TuneMind Guide",
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFF8FAFC)
-                    )
-                    Text(
-                        text = "Quick guide to every feature — tap any prompt to try it live.",
+                        text = sec.label,
                         fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.64f)
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) accent else theme.primaryText.copy(alpha = 0.78f),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
                 }
-                IconButton(onClick = onDismiss) {
+            }
+        }
+
+        StudioHairlineDivider()
+
+        // Active section detail (editorial open-canvas layout)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close Guide",
-                        tint = Color.White.copy(alpha = 0.72f)
+                        imageVector = activeTopic.icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = activeTopic.title,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.primaryText
+                    )
+                    Text(
+                        text = activeTopic.summary,
+                        fontSize = 13.sp,
+                        color = theme.secondaryText,
+                        lineHeight = 18.sp
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Quick section jump strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TuneMindGuideSection.entries.forEach { sec ->
-                    val active = sec == selectedSection
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (active) neonCyan.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f),
-                        border = BorderStroke(1.dp, if (active) neonCyan else Color.White.copy(alpha = 0.14f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { selectedSection = sec }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                activeTopic.bullets.forEach { bullet ->
+                    val colonIdx = bullet.indexOf(':')
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Text(
-                            text = sec.label,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) neonCyan else Color.White.copy(alpha = 0.80f),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 7.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accent)
                         )
+                        if (colonIdx > 0) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = bullet.substring(0, colonIdx),
+                                    color = theme.primaryText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = bullet.substring(colonIdx + 1).trim(),
+                                    color = theme.secondaryText,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = bullet,
+                                color = theme.secondaryText,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                topics.forEach { topic ->
-                    val expanded = topic.section == selectedSection
-                    SoftGlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        accentTint = topic.accent,
-                        cornerRadius = 18.dp,
-                        contentPadding = PaddingValues(15.dp)
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (activeTopic.samplePrompts.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                StudioHairlineDivider()
+                Text(
+                    text = "TRY ASKING TUNEMIND",
+                    color = accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    activeTopic.samplePrompts.forEach { prompt ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.White.copy(alpha = 0.04f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onRunPrompt(prompt)
+                                    onDismiss()
+                                }
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { selectedSection = topic.section },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(topic.accent.copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = topic.icon,
-                                        contentDescription = null,
-                                        tint = topic.accent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = topic.title,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFF8FAFC)
-                                    )
-                                    Text(
-                                        text = topic.summary,
-                                        fontSize = 12.sp,
-                                        color = Color.White.copy(alpha = 0.64f),
-                                        lineHeight = 16.sp
-                                    )
-                                }
+                                Text(
+                                    text = "\"$prompt\"",
+                                    color = theme.primaryText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Icon(
-                                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.62f)
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = "Try prompt",
+                                    tint = accent,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
-
-                            AnimatedVisibility(visible = expanded) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    StudioHairlineDivider()
-                                    topic.bullets.forEach { bullet ->
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 6.dp)
-                                                    .size(5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(topic.accent)
-                                            )
-                                            Text(
-                                                text = bullet,
-                                                fontSize = 12.5.sp,
-                                                color = Color.White.copy(alpha = 0.84f),
-                                                lineHeight = 18.sp
-                                            )
-                                        }
-                                    }
-
-                                    if (topic.samplePrompts.isNotEmpty()) {
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = "TRY SAYING",
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 1.sp,
-                                            color = topic.accent
-                                        )
-                                        topic.samplePrompts.forEach { prompt ->
-                                            Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = topic.accent.copy(alpha = 0.11f),
-                                                border = BorderStroke(1.dp, topic.accent.copy(alpha = 0.28f)),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .clickable {
-                                                        onDismiss()
-                                                        onRunPrompt(prompt)
-                                                    }
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        text = "\"$prompt\"",
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = Color(0xFFF8FAFC),
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ChevronRight,
-                                                        contentDescription = "Try prompt",
-                                                        tint = topic.accent,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
+            }
+        }
 
-                // Quick actions footer for Settings & Replay Welcome Tour
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (onReplayWelcomeTour != null) {
-                        OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onReplayWelcomeTour()
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, neonCyan.copy(alpha = 0.45f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Replay Welcome Tour", color = neonCyan, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onOpenSettings()
-                        },
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Open Settings", color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+        Spacer(modifier = Modifier.height(8.dp))
+        StudioHairlineDivider()
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenSettings()
+                },
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                modifier = Modifier.weight(1f).height(46.dp)
+            ) {
+                Text("Open Settings", color = theme.primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Button(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = Color(0xFF0D0D0D)
+                ),
+                modifier = Modifier.weight(1f).height(46.dp)
+            ) {
+                Text("Done", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
