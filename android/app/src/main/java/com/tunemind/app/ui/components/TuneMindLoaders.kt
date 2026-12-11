@@ -44,26 +44,51 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
+enum class DevicePerformanceTier {
+    BUDGET,   // <= 3.8 GB RAM, low-RAM flag, or <= 4 CPU cores
+    STANDARD, // 4–6.5 GB RAM
+    FLAGSHIP  // > 6.5 GB RAM & 6+ cores
+}
+
 /**
  * Lightweight device capability detector cached once per process so TuneMind never allocates
- * during Compose frames while keeping budget / <4GB phones fast and responsive.
+ * during Compose frames while keeping budget / <4GB phones fast, cool, and lag-free.
  */
 object TuneMindDevicePerf {
     @Volatile
-    private var cachedIsLowTier: Boolean? = null
+    private var cachedTier: DevicePerformanceTier? = null
 
-    fun isLowTierDevice(context: Context): Boolean {
-        cachedIsLowTier?.let { return it }
-        val result = runCatching {
+    fun getTier(context: Context): DevicePerformanceTier {
+        cachedTier?.let { return it }
+        val tier = runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                ?: return@runCatching false
-            if (am.isLowRamDevice) return@runCatching true
+                ?: return@runCatching DevicePerformanceTier.STANDARD
+            if (am.isLowRamDevice) return@runCatching DevicePerformanceTier.BUDGET
             val memInfo = ActivityManager.MemoryInfo()
             am.getMemoryInfo(memInfo)
-            memInfo.totalMem in 1L..3_800_000_000L
+            val cores = Runtime.getRuntime().availableProcessors()
+            when {
+                memInfo.totalMem in 1L..3_900_000_000L || cores <= 4 -> DevicePerformanceTier.BUDGET
+                memInfo.totalMem in 1L..6_800_000_000L -> DevicePerformanceTier.STANDARD
+                else -> DevicePerformanceTier.FLAGSHIP
+            }
+        }.getOrDefault(DevicePerformanceTier.STANDARD)
+        cachedTier = tier
+        return tier
+    }
+
+    fun isLowTierDevice(context: Context): Boolean {
+        return getTier(context) == DevicePerformanceTier.BUDGET
+    }
+
+    fun isReducedMotionEnabled(context: Context): Boolean {
+        return runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
         }.getOrDefault(false)
-        cachedIsLowTier = result
-        return result
     }
 }
 

@@ -1,7 +1,9 @@
 package com.tunemind.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.util.Log
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -10,29 +12,55 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.domain.network.BackendEndpointManager
+import com.tunemind.app.domain.network.TuneMindAuthOkHttp
+import com.tunemind.app.ui.components.DevicePerformanceTier
 import com.tunemind.app.ui.components.TuneMindDevicePerf
+import com.tunemind.app.ui.components.TuneMindNetworkState
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
 class TuneMindApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
-        val isLowTier = TuneMindDevicePerf.isLowTierDevice(applicationContext)
+        val tier = TuneMindDevicePerf.getTier(applicationContext)
+        val isBudget = tier == DevicePerformanceTier.BUDGET
+        val memPercent = when (tier) {
+            DevicePerformanceTier.BUDGET -> 0.10
+            DevicePerformanceTier.STANDARD -> 0.16
+            DevicePerformanceTier.FLAGSHIP -> 0.22
+        }
+        val diskBytes = when (tier) {
+            DevicePerformanceTier.BUDGET -> 35L * 1024 * 1024
+            DevicePerformanceTier.STANDARD -> 55L * 1024 * 1024
+            DevicePerformanceTier.FLAGSHIP -> 80L * 1024 * 1024
+        }
         return ImageLoader.Builder(applicationContext)
+            .okHttpClient { TuneMindAuthOkHttp.getLightweightImageClient(applicationContext) }
             .memoryCache {
                 MemoryCache.Builder(applicationContext)
-                    .maxSizePercent(if (isLowTier) 0.10 else 0.18)
+                    .maxSizePercent(memPercent)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(applicationContext.cacheDir, "tunemind_art_cache"))
-                    .maxSizeBytes(if (isLowTier) 25L * 1024 * 1024 else 50L * 1024 * 1024)
+                    .maxSizeBytes(diskBytes)
                     .build()
             }
-            .crossfade(if (isLowTier) 0 else 120)
+            .allowRgb565(isBudget)
+            .crossfade(if (isBudget) 0 else 120)
             .respectCacheHeaders(false)
             .build()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching {
+                Coil.imageLoader(applicationContext).memoryCache?.clear()
+            }
+        }
     }
     override fun onCreate() {
         super.onCreate()
@@ -71,15 +99,18 @@ class TuneMindApplication : Application(), ImageLoaderFactory {
                 }
             }
             runCatching {
-                val conn = (URL("${activeBaseUrl.trimEnd('/')}/health").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 5_000
-                    readTimeout = 5_000
-                }
-                try {
-                    conn.responseCode
-                } finally {
-                    conn.disconnect()
+                TuneMindNetworkState.checkNow(applicationContext)
+                if (!TuneMindNetworkState.shouldDeferHeavyBackgroundWork()) {
+                    val conn = (URL("${activeBaseUrl.trimEnd('/')}/health").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                    }
+                    try {
+                        conn.responseCode
+                    } finally {
+                        conn.disconnect()
+                    }
                 }
             }
         }.apply {

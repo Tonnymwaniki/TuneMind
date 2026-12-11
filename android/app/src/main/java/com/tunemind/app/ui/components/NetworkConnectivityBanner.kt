@@ -38,32 +38,92 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class NetworkQualityTier {
+    OFFLINE,
+    CONSTRAINED, // 2G/3G, < 1.5 Mbps, or Android Data Saver enabled
+    MODERATE,    // Metered 4G / LTE
+    FAST         // Unmetered Wi-Fi / 5G / high-bandwidth
+}
+
 /**
- * Process-wide reactive network state so feedback buses and inline screen states
- * know immediately when the device is offline and suppress redundant error banners.
+ * Process-wide reactive network state & quality classifier so HTTP clients, image loaders,
+ * background syncs, and inline screen states adapt smoothly from 2G/3G to 5G/Wi-Fi.
  */
 object TuneMindNetworkState {
     private val _isOnline = MutableStateFlow(true)
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
-    fun update(online: Boolean) {
+    private val _qualityTier = MutableStateFlow(NetworkQualityTier.FAST)
+    val qualityTier: StateFlow<NetworkQualityTier> = _qualityTier.asStateFlow()
+
+    fun update(online: Boolean, tier: NetworkQualityTier? = null) {
         if (_isOnline.value != online) {
             _isOnline.value = online
+        }
+        val resolvedTier = tier ?: if (!online) NetworkQualityTier.OFFLINE else _qualityTier.value.takeIf { it != NetworkQualityTier.OFFLINE } ?: NetworkQualityTier.MODERATE
+        if (_qualityTier.value != resolvedTier) {
+            _qualityTier.value = resolvedTier
+        }
+    }
+
+    fun classifyCapabilities(
+        context: Context,
+        caps: NetworkCapabilities?
+    ): NetworkQualityTier {
+        if (caps == null) return NetworkQualityTier.OFFLINE
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        if (!hasInternet || !isValidated) return NetworkQualityTier.OFFLINE
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val isDataSaver = runCatching {
+            cm?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        }.getOrDefault(false)
+        if (isDataSaver) return NetworkQualityTier.CONSTRAINED
+
+        val downKbps = caps.linkDownstreamBandwidthKbps
+        val isUnmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val isWifiOrEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+
+        return when {
+            downKbps in 1..1_500 -> NetworkQualityTier.CONSTRAINED
+            isUnmetered && (isWifiOrEthernet || downKbps >= 10_000) -> NetworkQualityTier.FAST
+            downKbps >= 15_000 -> NetworkQualityTier.FAST
+            else -> NetworkQualityTier.MODERATE
         }
     }
 
     fun checkNow(context: Context): Boolean {
-        val result = runCatching {
+        val tier = runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return@runCatching true
-            val network = cm.activeNetwork ?: return@runCatching false
-            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
-            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            hasInternet && isValidated
-        }.getOrDefault(true)
-        update(result)
-        return result
+                ?: return@runCatching NetworkQualityTier.MODERATE
+            val network = cm.activeNetwork ?: return@runCatching NetworkQualityTier.OFFLINE
+            val caps = cm.getNetworkCapabilities(network)
+            classifyCapabilities(context, caps)
+        }.getOrDefault(NetworkQualityTier.MODERATE)
+        val online = tier != NetworkQualityTier.OFFLINE
+        update(online, tier)
+        return online
+    }
+
+    fun recommendedConnectTimeoutMs(): Int = when (_qualityTier.value) {
+        NetworkQualityTier.OFFLINE -> 3_000
+        NetworkQualityTier.CONSTRAINED -> 22_000
+        NetworkQualityTier.MODERATE -> 15_000
+        NetworkQualityTier.FAST -> 10_000
+    }
+
+    fun recommendedReadTimeoutMs(): Int = when (_qualityTier.value) {
+        NetworkQualityTier.OFFLINE -> 4_000
+        NetworkQualityTier.CONSTRAINED -> 45_000
+        NetworkQualityTier.MODERATE -> 32_000
+        NetworkQualityTier.FAST -> 24_000
+    }
+
+    fun shouldDeferHeavyBackgroundWork(): Boolean {
+        return _qualityTier.value == NetworkQualityTier.OFFLINE ||
+            _qualityTier.value == NetworkQualityTier.CONSTRAINED
     }
 }
 
@@ -95,9 +155,9 @@ fun rememberIsNetworkOnline(): Pair<Boolean, () -> Unit> {
                     network: Network,
                     networkCapabilities: NetworkCapabilities
                 ) {
-                    val online = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    TuneMindNetworkState.update(online)
+                    val tier = TuneMindNetworkState.classifyCapabilities(context, networkCapabilities)
+                    val online = tier != NetworkQualityTier.OFFLINE
+                    TuneMindNetworkState.update(online, tier)
                     isOnline = online
                 }
             }
