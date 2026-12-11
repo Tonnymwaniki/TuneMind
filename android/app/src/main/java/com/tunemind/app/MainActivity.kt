@@ -323,6 +323,7 @@ open class MainActivity : ComponentActivity() {
         val aiDiscoveryCrate by vm.aiDiscoveryCrate.collectAsState()
         val savedAiRecommendations by vm.savedAiRecommendations.collectAsState()
         val isDiscovering by vm.isDiscovering.collectAsState()
+        val forYouSyncError by vm.forYouSyncError.collectAsState()
         val tasteShiftSummary by vm.tasteShiftSummary.collectAsState()
         val libraryActionFeedback by vm.libraryActionFeedback.collectAsState()
         val manualFreshTracks by vm.manualFreshTracks.collectAsState()
@@ -1724,6 +1725,7 @@ open class MainActivity : ComponentActivity() {
                                 },
                                 forYouPicks = aiDiscoveryCrate,
                                 isDiscovering = isDiscovering,
+                                forYouSyncError = forYouSyncError,
                                 isForYouAiEnabled = vm.isForYouAiEnabled.collectAsState().value,
                                 onToggleForYouAi = { enabled -> vm.setForYouAiEnabled(enabled) },
                                 resolvePlayCount = stableResolvePlayCount,

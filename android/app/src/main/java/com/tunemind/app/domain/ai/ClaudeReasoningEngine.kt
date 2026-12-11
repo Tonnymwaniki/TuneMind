@@ -621,7 +621,8 @@ object ClaudeReasoningEngine {
         artistGenres: Map<String, String> = emptyMap(),
         cleanPlayEvents: List<com.tunemind.app.domain.memory.UnifiedPlayEvent> = emptyList(),
         onLearningSummaryUpdated: ((ForYouLearningSummary) -> Unit)? = null,
-        onBillingRestriction: ((code: String, message: String) -> Unit)? = null
+        onBillingRestriction: ((code: String, message: String) -> Unit)? = null,
+        onSyncError: ((String) -> Unit)? = null
     ): List<AiRecommendationEntity> = withContext(Dispatchers.IO) {
         if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasAiFeatureAccess) {
             return@withContext emptyList()
@@ -861,9 +862,22 @@ object ClaudeReasoningEngine {
                     return@withContext emptyList()
                 }
 
-                if (statusCode in 200..299) {
+                if (statusCode !in 200..299) {
+                    onSyncError?.invoke(when (statusCode) {
+                        401 -> "Sign in again to sync your picks."
+                        409 -> "A new day started. Sync again for today’s picks."
+                        else -> "For You couldn’t sync. Try again shortly."
+                    })
+                    conn.disconnect()
+                    return@withContext emptyList()
+                }
+
+                run {
                     val text = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                    conn.disconnect()
                     val root = JSONObject(text)
+                    val modelLabel = root.optString("modelUsed", "unknown").take(80)
+                    Log.i("ClaudeReasoningEngine", "For You source=$modelLabel, cacheHit=${root.optBoolean("cacheHit")}")
                     root.optJSONObject("mpeExperiment")?.let { mpeExp ->
                         Log.i(
                             "ClaudeReasoningEngine",
@@ -969,11 +983,13 @@ object ClaudeReasoningEngine {
                         }
                     }
                 }
+                return@withContext emptyList()
             } catch (e: Exception) {
                 Log.w("ClaudeReasoningEngine", "daily-drop network error: ${e.message}")
             }
         }
 
+        onSyncError?.invoke("For You couldn’t sync. Try again shortly.")
         emptyList()
     }
 

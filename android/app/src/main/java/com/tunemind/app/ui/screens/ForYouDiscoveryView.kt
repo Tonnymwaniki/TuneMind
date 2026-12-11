@@ -73,6 +73,7 @@ fun LazyListScope.forYouDiscoveryItems(
     hasPremium: Boolean,
     enabled: Boolean,
     loading: Boolean,
+    syncError: String? = null,
     onEnable: (Boolean) -> Unit,
     onSync: () -> Unit,
     onUpgrade: () -> Unit,
@@ -162,10 +163,10 @@ fun LazyListScope.forYouDiscoveryItems(
                 val theme = LocalAdaptiveTheme.current
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (loading) "Finding your picks…" else "No picks in this mode today",
+                        if (loading) "Finding your picks…" else syncError ?: "No picks in this mode today",
                         Modifier.weight(1f), color = theme.secondaryText, fontSize = 14.sp
                     )
-                    if (!loading && recommendations.isEmpty()) {
+                    if (!loading && (syncError != null || recommendations.isEmpty())) {
                         TextButton(onClick = onSync) { Text("Sync", color = theme.primaryAccent) }
                     }
                 }

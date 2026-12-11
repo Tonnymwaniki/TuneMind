@@ -4,7 +4,8 @@ import { getDirectedRelations } from '../../musicGraph/tools/graph';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { callGeminiSingleShot, isGeminiActive } from '../reasoning/GeminiAdapter';
+import { callGeminiSingleShot, getGeminiApiKey, isGeminiActive } from '../reasoning/GeminiAdapter';
+import { callGeminiHydrogen } from '../reasoning/GeminiHydrogen';
 import { getLiveSupabaseClient, getSupabaseAdminClient, isSupabaseLive } from '../../config/supabase';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { TrackCardStore } from '../storage/TrackCardStore';
@@ -1650,6 +1651,7 @@ export class SelfLearningDiscoveryEngine {
   }
 
   public async generateDailyForYouDrop(payload: DailyDropRequest): Promise<DailyDropResponse> {
+    const useGemini = payload.discoveryModes ? Boolean(getGeminiApiKey()) : isGeminiActive();
     const userId = SelfLearningDiscoveryEngine.normalizeUserId(payload.userId, payload.userEmail);
     const supabaseOverride = { supabaseUrl: payload.supabaseUrl, supabaseKey: payload.supabaseKey };
     const model = await this.getOrCreateModel(userId, supabaseOverride);
@@ -1669,7 +1671,8 @@ export class SelfLearningDiscoveryEngine {
     }
 
     // Batch-classify any unknown played regional/global artists ONCE and cache persistently (skip when AI disabled)
-    if (!payload.skipClaude && (isGeminiActive() || this.anthropic) && Array.isArray(payload.recentTracks) && payload.recentTracks.length > 0) {
+    // The daily modes use their local genre inference and make one Hydrogen request for song proposals.
+    if (!payload.discoveryModes && !payload.skipClaude && (useGemini || this.anthropic) && Array.isArray(payload.recentTracks) && payload.recentTracks.length > 0) {
       const unknownArtists = Array.from(
         new Set(
           payload.recentTracks
@@ -1681,7 +1684,7 @@ export class SelfLearningDiscoveryEngine {
       if (unknownArtists.length > 0) {
         try {
           const clsPrompt = `Classify each music artist into ONE primary canonical genre (prefer exact East African/African & global labels like "Gikuyu / Mugithi", "Bongo Flava", "Gospel", "Kenyan Pop & Gengetone", "Ohangla & Benga", "Lingala & Rumba", "Afrobeats", "Amapiano", "Hip-Hop", "R&B", "Dancehall & Reggae", "Pop"). Return ONLY JSON object {"artist":"genre"}:\n${unknownArtists.join(', ')}`;
-          const clsResp = isGeminiActive()
+          const clsResp = useGemini
             ? await callGeminiSingleShot(undefined, clsPrompt, 260)
             : await (async () => {
                 const models = await this.getCandidateClaudeModels();
@@ -1994,6 +1997,7 @@ export class SelfLearningDiscoveryEngine {
 
     const preloadedHistoryMpe = mpeBridge && positiveHistory.length > 0
       ? await mpeBridge.preloadSummariesForTracks(positiveHistory, supabaseOverride)
+          .catch(() => new Map<string, ForYouMpePerceptionSummary>())
       : new Map<string, ForYouMpePerceptionSummary>();
     for (const summary of preloadedHistoryMpe.values()) {
       this.reinforceMpeCentroid(model, timeSlot, summary, 'PLAYED');
@@ -2134,8 +2138,8 @@ export class SelfLearningDiscoveryEngine {
     let isAiGenerated = false;
     let modelUsed = payload.skipClaude ? 'free-curated-fallback' : 'tunemind-contextual-bandit';
 
-    // 4. AI Deep Reasoning Synthesis (Gemini Flash first via GEMINI_API_KEY, optional Claude fallback)
-    if (!payload.skipClaude && (isGeminiActive() || this.anthropic)) {
+    // 4. Produce catalog proposals before existing music filters and ranking.
+    if (!payload.skipClaude && (useGemini || (!payload.discoveryModes && this.anthropic))) {
       const allocationInstruction = (requestedCap && requestedCap <= 3
         ? genreAllocation.slice(0, requestedCap).map((g) => `- 1 UNHEARD real song in "${g.genre}" (learned affinity ${(g.score * 100).toFixed(0)}%)`)
         : genreAllocation.map((g) => `- ${g.slots} UNHEARD real songs in "${g.genre}" (learned affinity ${(g.score * 100).toFixed(0)}%)`)
@@ -2188,14 +2192,20 @@ ${desiredWildcards > 0 ? `- ${desiredWildcards} "GLOBAL_WILDCARD" songs in 3 COM
 Return ONLY a raw JSON array:
 [{"title":"","artist":"","album":"","genre":"","category":"DOPAMINE_FLOW|PALATE_CLEANSER|CHRONO_RESTORE|NOVEL_EXPLORATION","subTier":"GENRE_PICK|GLOBAL_WILDCARD","isWildcard":false,"reason":"1 short sentence","confidence":0.93}]`;
 
-      if (isGeminiActive()) {
+      if (useGemini) {
         try {
-          const aiResp = await callGeminiSingleShot(
-            undefined,
-            prompt,
-            payload.discoveryModes ? 6500 : requestedCap && requestedCap <= 3 ? 1600 : 4096,
-            { jsonMode: true }
-          );
+          const aiResp = payload.discoveryModes
+            ? await callGeminiHydrogen(prompt, 6500, {
+                type: 'array', maxItems: 24,
+                items: {
+                  type: 'object', required: ['title', 'artist', 'genre', 'subTier', 'reason'],
+                  properties: {
+                    title: { type: 'string' }, artist: { type: 'string' }, genre: { type: 'string' },
+                    subTier: { type: 'string', enum: modes }, reason: { type: 'string' }
+                  }
+                }
+              })
+            : await callGeminiSingleShot(undefined, prompt, requestedCap && requestedCap <= 3 ? 1600 : 4096, { jsonMode: true });
           const rawText = (aiResp.content || [])
             .filter((b: any) => b.type === 'text')
             .map((b: any) => b.text)
@@ -2409,10 +2419,21 @@ Return ONLY a raw JSON array:
           }];
         });
       }));
-      const modePool = [...todayPool, ...backfills.flat()];
+      const preferredGenres = new Set(genreAllocation.map(item => item.genre));
+      const vettedBackfill = CURATED_GLOBAL_DISCOVERY_BANK.flatMap((track): ScoredDiscoveryTrack[] => {
+        if (this.isExcludedTrack(track.title, track.artist, excludedTitlesLower, excludedKeys,
+          track.spotifyUri, track.trackId, excludedUris, excludedIds)) return [];
+        const artist = this.normalizeArtistPrimary(track.artist);
+        const subTier = anchorArtists.has(artist) || anchorGenres.has(track.genre) ? 'FAMILIAR'
+          : knownArtists.has(artist) || preferredGenres.has(track.genre) ? 'BALANCED'
+          : 'EXPLORE';
+        return [{ ...track, subTier, isWildcard: false }];
+      });
+      const modePool = [...todayPool, ...backfills.flat(), ...vettedBackfill];
       let recommendations = modePool;
       if (mpeBridge && modePool.length) {
-        const cached = await mpeBridge.preloadSummariesForTracks(modePool, supabaseOverride);
+        const cached = await mpeBridge.preloadSummariesForTracks(modePool, supabaseOverride)
+          .catch(() => new Map<string, ForYouMpePerceptionSummary>());
         const perception = mpeBridge.evaluateCandidatesAndScheduleBackground({
           candidates: modePool,
           positiveHistoryTracks: positiveHistory,
@@ -2434,8 +2455,8 @@ Return ONLY a raw JSON array:
         status: 'ok',
         dropDate,
         nextRefreshLocalLabel: '12:00 AM local time',
-        isAiGenerated,
-        modelUsed,
+        isAiGenerated: todayPool.length > 0,
+        modelUsed: todayPool.length > 0 ? modelUsed : 'tunemind-contextual-bandit',
         wildcardCount: 0,
         learningSummary: this.buildLearningSummary(model, timeSlot),
         genreAllocation,

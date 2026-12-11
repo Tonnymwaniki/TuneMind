@@ -16,6 +16,7 @@ import { buildDeterministicTrackId, buildNormalizedMatchKey } from '../../domain
 const router = Router();
 
 router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res: Response) => {
+  let stage = 'read_cached_drop';
   try {
     const body = req.body || {};
     const effectiveUserId = req.authUser!.id;
@@ -29,9 +30,10 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
     const { data: cached, error: readError } = await db.from('for_you_daily_drops').select('payload')
       .eq('user_id', effectiveUserId).eq('drop_date', dropDate).maybeSingle();
     if (readError) throw readError;
+    stage = 'read_entitlement';
     const entitlement = await SubscriptionEntitlementStore.getEntitlement(effectiveUserId);
     if (cached) {
-      res.json({ ...cached.payload, entitlement, modelUsed: 'cached-daily-drop' });
+      res.json({ ...cached.payload, entitlement, cacheHit: true });
       return;
     }
     const quota = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'for_you', { consume: false });
@@ -54,6 +56,7 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
       (typeof body.spotifyAccessToken === 'string' ? body.spotifyAccessToken.trim() : '') ||
       (typeof body.spotify_access_token === 'string' ? body.spotify_access_token.trim() : '');
 
+    stage = 'generate_picks';
     const result = await engine.generateDailyForYouDrop({
       userId: effectiveUserId,
       userEmail: req.authUser!.email,
@@ -97,17 +100,22 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
       res.status(409).json({ message: 'A new day started. Sync the current drop.' });
       return;
     }
+    stage = 'commit_drop';
     const { data: committed, error: commitError } = await db.rpc('commit_for_you_drop', {
       p_user: effectiveUserId, p_day: dropDate, p_payload: result
     });
     if (commitError) throw commitError;
+    if (!committed || typeof committed !== 'object' || !Array.isArray(committed.recommendations)) {
+      throw new Error('Invalid For You commit result');
+    }
     const { _newDrop, ...drop } = committed;
+    stage = 'record_usage';
     const usage = result.isAiGenerated && _newDrop
       ? await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'for_you')
       : null;
     res.json({ ...drop, entitlement: usage?.entitlement ?? entitlement });
   } catch (error) {
-    console.error('[discovery] Daily drop unavailable:', error);
+    console.error(`[discovery] Daily drop unavailable at ${stage}:`, error);
     res.status(503).json({ message: 'Your daily drop is temporarily unavailable.' });
   }
 });

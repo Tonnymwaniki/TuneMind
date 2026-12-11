@@ -1130,6 +1130,8 @@ class TuneMindViewModel : ViewModel() {
 
     private val _isDiscovering = MutableStateFlow<Boolean>(false)
     val isDiscovering: StateFlow<Boolean> = _isDiscovering.asStateFlow()
+    private val _forYouSyncError = MutableStateFlow<String?>(null)
+    val forYouSyncError: StateFlow<String?> = _forYouSyncError.asStateFlow()
 
     private var forYouDiscoveryJob: kotlinx.coroutines.Job? = null
     private val _isForYouAiEnabled = MutableStateFlow(
@@ -5238,6 +5240,7 @@ class TuneMindViewModel : ViewModel() {
                 previousJob?.cancel()
                 previousJob?.join()
                 if (!_isForYouAiEnabled.value) return@launch
+                _forYouSyncError.value = null
 
                 val todayMidnightKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey()
                 com.tunemind.app.domain.mpe.OnDeviceMpeExtractor.warmupLocalLibraryAsync(
@@ -5415,7 +5418,9 @@ class TuneMindViewModel : ViewModel() {
                     onLearningSummaryUpdated = { summary ->
                         _forYouLearningState.value = summary
                     },
+                    onSyncError = { _forYouSyncError.value = it },
                     onBillingRestriction = { code, message ->
+                        _forYouSyncError.value = message
                         if (code == "PRO_TRIAL_REQUIRED") {
                             openPaywall(message, focusTopUps = false)
                         } else if (code == "PRO_FAIR_USE_REACHED") {
@@ -5512,7 +5517,10 @@ class TuneMindViewModel : ViewModel() {
                     lastFailedCycleKey = todayMidnightKey
                     lastFailedCycleAttemptAtMs = System.currentTimeMillis()
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
+                _forYouSyncError.value = "For You couldn’t sync. Try again shortly."
                 android.util.Log.e("TuneMindVM", "triggerChronoDiscovery error: ${e.message}", e)
             } finally {
                 _isDiscovering.value = false

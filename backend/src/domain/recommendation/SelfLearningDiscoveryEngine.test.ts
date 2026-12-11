@@ -1,8 +1,34 @@
 import { isStrictTitleArtistMatch } from '../../api/v1/musicProfiles';
 import { TrackCardStore } from '../storage/TrackCardStore';
 import { SelfLearningDiscoveryEngine } from './SelfLearningDiscoveryEngine';
+import * as hydrogen from '../reasoning/GeminiHydrogen';
 
 describe('SelfLearningDiscoveryEngine', () => {
+  it('keeps catalog-backed daily modes available during a Hydrogen outage without repeating known tracks', async () => {
+    const original = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'fixture-gemini-key';
+    const request = jest.spyOn(hydrogen, 'callGeminiHydrogen').mockRejectedValue(new Error('Gemini Hydrogen HTTP 503'));
+    const network = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('disabled for this fixture'));
+    try {
+      const drop = await new SelfLearningDiscoveryEngine().generateDailyForYouDrop({
+        userId: 'hydrogen-outage-fixture', dropDate: '2026-12-11@12AM', timezone: 'Africa/Nairobi',
+        discoveryModes: true, enableMpe: false, topArtists: ['Harmonize', 'Wizkid'],
+        recentTracks: [{ title: 'Kese (Dance)', artist: 'Wizkid', genre: 'Afrobeats', playCount: 20, playedAtMs: Date.parse('2026-12-10T19:00:00+03:00') }],
+        excludeTitles: ['MMS']
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(drop.status).toBe('ok');
+      expect(drop.modelUsed).toBe('tunemind-contextual-bandit');
+      expect(drop.isAiGenerated).toBe(false);
+      expect(new Set(drop.recommendations.map(pick => pick.subTier))).toEqual(new Set(['FAMILIAR', 'BALANCED', 'EXPLORE']));
+      expect(drop.recommendations.some(pick => /^(Kese \(Dance\)|MMS)$/.test(pick.title))).toBe(false);
+    } finally {
+      request.mockRestore();
+      network.mockRestore();
+      if (original === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = original;
+    }
+  });
   it('boosts genres on full high-volume plays and decays genres on early skips', async () => {
     const engine = new SelfLearningDiscoveryEngine();
     const userId = `test-user-${Date.now()}`;
