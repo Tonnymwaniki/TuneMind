@@ -90,11 +90,19 @@ class WrapRepository(private val context: Context) {
         val userId = resolveUserId()
         val dao = db.wrapSnapshotDao()
 
+        val isLiveOrMutablePeriod =
+            period.periodKey.startsWith("sunday:live:") || period.type == WrapPeriodType.MINI
+        val liveCacheTtlMs = 2L * 60_000L
+
         if (!forceRegenerate) {
             val existing = dao.findByKey(userId, period.type.wireValue, period.periodKey)
             if (existing != null) {
                 val parsed = WrapSnapshotPayload.fromJson(existing.payloadJson)
-                if (parsed != null) return@withContext LoadedWrapSnapshot(existing, parsed)
+                val isStaleLive = isLiveOrMutablePeriod && (System.currentTimeMillis() - existing.generatedAtMs > liveCacheTtlMs)
+                val isOutdatedCatalog = existing.templateVersion < WrapCardRegistry.CATALOG_VERSION
+                if (parsed != null && parsed.cards.isNotEmpty() && !isStaleLive && !isOutdatedCatalog) {
+                    return@withContext LoadedWrapSnapshot(existing, parsed)
+                }
             }
         }
 
@@ -180,6 +188,28 @@ class WrapRepository(private val context: Context) {
         val selectedCards = WrapRelevanceEngine.selectStoryCards(stats, recentTemplateSets)
         if (selectedCards.isEmpty()) return@withContext null
 
+        val topSong = stats.topSongs.firstOrNull()
+        val topSongTitle = topSong?.title?.takeIf { it.isNotBlank() }
+        val topSongArtist = topSong?.subtitle?.takeIf { it.isNotBlank() }
+        val cachedPreviewUrl = if (topSong != null) {
+            libraryTracks.firstOrNull { tr ->
+                (tr.recordingId.isNotBlank() && tr.recordingId == topSong.key) ||
+                    tr.canonicalTrackKey == topSong.key ||
+                    (tr.title.equals(topSong.title, ignoreCase = true) && tr.artist.equals(topSong.subtitle, ignoreCase = true))
+            }?.previewUrl?.takeIf { it.isNotBlank() }
+        } else null
+        val resolvedPreviewUrl = cachedPreviewUrl ?: if (topSongTitle != null) {
+            runCatching {
+                com.tunemind.app.provider.UniversalTrackResolver.resolveTrackBlocking(
+                    context = appContext,
+                    cleanTitle = topSongTitle,
+                    cleanArtist = topSongArtist.orEmpty(),
+                )?.let { links ->
+                    links.previewUrl?.takeIf { it.isNotBlank() } ?: links.audiusStreamUrl?.takeIf { it.isNotBlank() }
+                }
+            }.getOrNull()
+        } else null
+
         val existingForId = dao.findByKey(userId, period.type.wireValue, period.periodKey)
         val snapshotId = existingForId?.snapshotId ?: UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
@@ -194,6 +224,9 @@ class WrapRepository(private val context: Context) {
             totalMinutes = stats.totalMinutes,
             uniqueSongs = stats.uniqueSongs,
             uniqueArtists = stats.uniqueArtists,
+            topSongTitle = topSongTitle,
+            topSongArtist = topSongArtist,
+            topSongPreviewUrl = resolvedPreviewUrl,
         )
 
         val entity = WrapSnapshotEntity(

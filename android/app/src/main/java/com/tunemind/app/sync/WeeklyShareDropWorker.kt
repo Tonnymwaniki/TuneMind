@@ -67,73 +67,76 @@ class WeeklyShareDropWorker(
         }
         if (owner != TuneMindAccountStorage.resolveActivePartitionKey(ctx)) return Result.success()
 
-        // Respect local quiet hours (only notify between 8 AM and 9:59 PM)
+        val wrapRepo = com.tunemind.app.domain.wrap.WrapRepository(ctx)
+
+        // 1. Sunday Wrap Midnight Auto-Generation:
+        //    As soon as Sunday 12:00 AM local midnight passes, pre-generate the completed 7-day snapshot
+        //    immediately so opening TuneMind at midnight shows the fresh Sunday Wrap with zero wait.
+        val sundayPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedSundayWrap()
+        val weekKey = sundayPeriod.periodKey
+        val generatedSunday = if (prefs.getString(KEY_LAST_SUNDAY_WEEK, "") != weekKey) {
+            runCatching { wrapRepo.getOrGenerateWrap(sundayPeriod) }.getOrNull()
+        } else null
+
+        // Pre-generate Monthly (days 1..3) and Yearly (Jan 1..5) right after midnight too
+        val monthlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedMonthlyWrap()
+        val monthKey = monthlyPeriod.periodKey
+        val generatedMonthly = if (dayOfMonth in 1..3 && prefs.getString(KEY_LAST_MONTHLY_KEY, "") != monthKey) {
+            runCatching { wrapRepo.getOrGenerateWrap(monthlyPeriod) }.getOrNull()
+        } else null
+
+        val yearlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedYearlyWrap()
+        val yearKey = yearlyPeriod.periodKey
+        val generatedYearly = if (month == Calendar.JANUARY && dayOfMonth in 1..5 && prefs.getString(KEY_LAST_YEARLY_KEY, "") != yearKey) {
+            runCatching { wrapRepo.getOrGenerateWrap(yearlyPeriod) }.getOrNull()
+        } else null
+
+        // Respect local quiet hours for audible push notifications (only notify between 8 AM and 9:59 PM)
         if (hour !in 8..21) {
             return Result.success()
         }
 
-        val wrapRepo = com.tunemind.app.domain.wrap.WrapRepository(ctx)
-
-        // 1. Sunday Weekly Drop (pre-generates immutable snapshot, fires once per Sunday period)
-        val sundayPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedSundayWrap()
-        val weekKey = sundayPeriod.periodKey
-        if (AgentSettingsStore.isWeeklyRecapAlertsEnabled(ctx) &&
-            dayOfWeek == Calendar.SUNDAY &&
-            hour >= 9 &&
-            prefs.getString(KEY_LAST_SUNDAY_WEEK, "") != weekKey
+        if (generatedSunday != null &&
+            AgentSettingsStore.isWeeklyRecapAlertsEnabled(ctx) &&
+            shouldNotifySundayWrap(dayOfWeek, hour, prefs.getString(KEY_LAST_SUNDAY_WEEK, ""), weekKey)
         ) {
-            val generated = runCatching { wrapRepo.getOrGenerateWrap(sundayPeriod) }.getOrNull()
-            if (generated != null) {
-                postDropNotification(
-                    context = ctx,
-                    notificationId = NOTIF_ID_SUNDAY_DROP,
-                    title = "Your musical week is ready",
-                    body = "Discover your Sunday Wrap (${sundayPeriod.dateRangeLabel})."
-                )
-                prefs.edit().putString(KEY_LAST_SUNDAY_WEEK, weekKey).apply()
-            }
+            val anthemSuffix = generatedSunday.payload.topSongTitle?.let { " #1 track: $it." }.orEmpty()
+            postDropNotification(
+                context = ctx,
+                notificationId = NOTIF_ID_SUNDAY_DROP,
+                title = "Your Sunday Wrap is ready",
+                body = "Discover your week in sound (${sundayPeriod.dateRangeLabel}).$anthemSuffix"
+            )
+            prefs.edit().putString(KEY_LAST_SUNDAY_WEEK, weekKey).apply()
         }
 
-        // 2. Monthly Recap Drop (fires on the 1st of the month from 9 AM onward)
-        val monthlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedMonthlyWrap()
-        val monthKey = monthlyPeriod.periodKey
-        if (AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx) &&
-            dayOfMonth == 1 &&
+        if (generatedMonthly != null &&
+            dayOfMonth in 1..3 &&
             hour >= 9 &&
-            prefs.getString(KEY_LAST_MONTHLY_KEY, "") != monthKey
+            AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx)
         ) {
-            val generated = runCatching { wrapRepo.getOrGenerateWrap(monthlyPeriod) }.getOrNull()
-            if (generated != null) {
-                postDropNotification(
-                    context = ctx,
-                    notificationId = NOTIF_ID_MONTHLY_DROP,
-                    title = "${monthlyPeriod.label} is ready",
-                    body = "Explore your monthly listening story, Musical DNA, and Vault journey."
-                )
-                prefs.edit().putString(KEY_LAST_MONTHLY_KEY, monthKey).apply()
-            }
+            postDropNotification(
+                context = ctx,
+                notificationId = NOTIF_ID_MONTHLY_DROP,
+                title = "${monthlyPeriod.label} is ready",
+                body = "Explore your monthly listening story, Musical DNA, and Vault journey."
+            )
+            prefs.edit().putString(KEY_LAST_MONTHLY_KEY, monthKey).apply()
         }
 
-        // 3. Yearly Wrap Drop (fires Jan 1 from 10 AM onward when prior year has listening data)
-        if (AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx) &&
+        if (generatedYearly != null &&
             month == Calendar.JANUARY &&
-            dayOfMonth == 1 &&
-            hour >= 10
+            dayOfMonth in 1..5 &&
+            hour >= 10 &&
+            AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx)
         ) {
-            val yearlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedYearlyWrap()
-            val yearKey = yearlyPeriod.periodKey
-            if (prefs.getString(KEY_LAST_YEARLY_KEY, "") != yearKey) {
-                val generated = runCatching { wrapRepo.getOrGenerateWrap(yearlyPeriod) }.getOrNull()
-                if (generated != null) {
-                    postDropNotification(
-                        context = ctx,
-                        notificationId = NOTIF_ID_YEARLY_DROP,
-                        title = "Your ${yearlyPeriod.label} has arrived",
-                        body = "Relive your entire year in sound — always free."
-                    )
-                    prefs.edit().putString(KEY_LAST_YEARLY_KEY, yearKey).apply()
-                }
-            }
+            postDropNotification(
+                context = ctx,
+                notificationId = NOTIF_ID_YEARLY_DROP,
+                title = "Your ${yearlyPeriod.label} has arrived",
+                body = "Relive your entire year in sound — always free."
+            )
+            prefs.edit().putString(KEY_LAST_YEARLY_KEY, yearKey).apply()
         }
 
         return Result.success()
@@ -180,6 +183,24 @@ class WeeklyShareDropWorker(
 
         fun isSundayToday(): Boolean =
             Calendar.getInstance().get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY
+
+        /**
+         * Returns true when a Sunday Wrap notification should fire:
+         * - Sunday from 9:00 AM onward (within quiet-hours window), OR
+         * - Monday morning/daytime catch-up if the device was offline on Sunday.
+         * Never fires twice for the same [currentWeekKey].
+         */
+        fun shouldNotifySundayWrap(
+            dayOfWeek: Int,
+            hourOfDay: Int,
+            lastNotifiedWeekKey: String?,
+            currentWeekKey: String
+        ): Boolean {
+            if (currentWeekKey.isBlank() || lastNotifiedWeekKey == currentWeekKey) return false
+            if (hourOfDay !in 8..21) return false
+            return (dayOfWeek == Calendar.SUNDAY && hourOfDay >= 9) ||
+                (dayOfWeek == Calendar.MONDAY && hourOfDay >= 8)
+        }
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

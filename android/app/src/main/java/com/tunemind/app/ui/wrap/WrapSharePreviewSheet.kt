@@ -249,8 +249,50 @@ fun WrapSharePreviewSheet(
             )
         }
 
-        // Primary Image Export Actions
-        val caption = "My ${snapshot.payload.period.label} on TuneMind — ${privacy.brandPhrase} https://tunemind.co"
+        // Primary Image & Video Status Export Actions
+        val anthemLine = snapshot.payload.topSongTitle?.let { t ->
+            val artistPart = snapshot.payload.topSongArtist?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+            "My #1 track: $t$artistPart 🎵\n"
+        }.orEmpty()
+        val caption = "${anthemLine}My ${snapshot.payload.period.label} on TuneMind — ${privacy.brandPhrase} https://tunemind.co"
+
+        Button(
+            enabled = !busy && previewCard != null,
+            onClick = {
+                val cardToShare = previewCard ?: return@Button
+                scope.launch {
+                    busy = true
+                    statusText = "Rendering 15s MP4 Status with your #1 track…"
+                    val result = com.tunemind.app.domain.wrap.WrapVideoStatusExporter.exportStatusVideoToCacheUri(
+                        context = context,
+                        card = cardToShare,
+                        period = snapshot.payload.period,
+                        dna = snapshot.payload.dna,
+                        topSongTitle = snapshot.payload.topSongTitle,
+                        topSongArtist = snapshot.payload.topSongArtist,
+                        topSongPreviewUrl = snapshot.payload.topSongPreviewUrl,
+                        config = privacy,
+                    )
+                    busy = false
+                    if (result != null) {
+                        statusText = if (result.includesAudio) "15s MP4 Status ready with sound!" else "15s MP4 Status ready!"
+                        WrapPublicShareClient.trackGrowthEvent(context, "video_status_exported", snapshot.payload.period.type, cardToShare.category)
+                        WrapShareExporter.shareVideoToWhatsApp(context, result.uri, caption)
+                    } else {
+                        statusText = "Could not render MP4 video — try WhatsApp PNG below."
+                    }
+                }
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = theme.success, contentColor = theme.primaryBackground),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = if (busy) "Rendering 15s MP4…" else "WhatsApp Video Status (MP4 + #1 Song)",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.5.sp,
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

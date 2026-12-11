@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -62,6 +63,7 @@ import com.tunemind.app.domain.wrap.WrapPublicShareClient
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.domain.wrap.WrapShareExporter
 import com.tunemind.app.domain.wrap.WrapSharePrivacyConfig
+import com.tunemind.app.domain.wrap.WrapVideoStatusExporter
 import com.tunemind.app.domain.wrap.WrapVisualType
 import com.tunemind.app.ui.components.MagicalSegmentedTabs
 import com.tunemind.app.ui.components.MagicalTabItem
@@ -91,6 +93,7 @@ fun WrapDropsStudioPanel() {
     var loading by remember { mutableStateOf(true) }
     var snapshot by remember { mutableStateOf<LoadedWrapSnapshot?>(null) }
     var isExporting by remember { mutableStateOf(false) }
+    var isExportingVideo by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var showFullStory by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
@@ -114,6 +117,11 @@ fun WrapDropsStudioPanel() {
 
     val cards = snapshot?.payload?.cards.orEmpty()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { cards.size.coerceAtLeast(1) })
+    LaunchedEffect(snapshot?.entity?.snapshotId) {
+        if (pagerState.currentPage != 0) {
+            runCatching { pagerState.scrollToPage(0) }
+        }
+    }
     val activeCard = cards.getOrNull(pagerState.currentPage.coerceIn(0, (cards.size - 1).coerceAtLeast(0)))
 
     val amber = theme.primaryAccent
@@ -260,11 +268,61 @@ fun WrapDropsStudioPanel() {
                 val currentCard = activeCard ?: cards.first()
                 val currentSnap = snapshot!!
                 val defaultPrivacy = remember { WrapSharePrivacyConfig() }
-                val shareCaption = "My ${currentSnap.payload.period.label} on TuneMind — Your music. Your story. https://tunemind.co"
+                val anthemLine = currentSnap.payload.topSongTitle?.let { t ->
+                    val artistPart = currentSnap.payload.topSongArtist?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                    "My #1 track: $t$artistPart 🎵\n"
+                }.orEmpty()
+                val shareCaption = "${anthemLine}My ${currentSnap.payload.period.label} on TuneMind — Your music. Your story. https://tunemind.co"
 
                 Button(
                     onClick = {
-                        if (isExporting) return@Button
+                        if (isExporting || isExportingVideo) return@Button
+                        isExportingVideo = true
+                        feedback = "Rendering 15s MP4 Status with your #1 track…"
+                        scope.launch {
+                            val result = WrapVideoStatusExporter.exportStatusVideoToCacheUri(
+                                context = context,
+                                card = currentCard,
+                                period = currentSnap.payload.period,
+                                dna = currentSnap.payload.dna,
+                                topSongTitle = currentSnap.payload.topSongTitle,
+                                topSongArtist = currentSnap.payload.topSongArtist,
+                                topSongPreviewUrl = currentSnap.payload.topSongPreviewUrl,
+                                config = defaultPrivacy,
+                            )
+                            isExportingVideo = false
+                            if (result != null) {
+                                feedback = if (result.includesAudio) {
+                                    "15s MP4 Status ready with #1 track audio!"
+                                } else {
+                                    "15s MP4 Status ready (preview audio unavailable for this track)."
+                                }
+                                WrapPublicShareClient.trackGrowthEvent(context, "video_status_exported", currentSnap.payload.period.type, currentCard.category)
+                                WrapShareExporter.shareVideoToWhatsApp(context, result.uri, shareCaption)
+                            } else {
+                                feedback = "Could not render MP4 video — try the PNG card below."
+                            }
+                        }
+                    },
+                    enabled = !isExporting && !isExportingVideo,
+                    colors = ButtonDefaults.buttonColors(containerColor = whatsAppGreen),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Movie, contentDescription = null, tint = theme.primaryBackground, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isExportingVideo) "Rendering 15s MP4 with Sound…" else "Share Video Status (MP4 + #1 Song)",
+                        color = theme.primaryBackground,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (isExporting || isExportingVideo) return@OutlinedButton
                         isExporting = true
                         feedback = null
                         scope.launch {
@@ -285,19 +343,19 @@ fun WrapDropsStudioPanel() {
                             }
                         }
                     },
-                    enabled = !isExporting,
-                    colors = ButtonDefaults.buttonColors(containerColor = whatsAppGreen),
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    enabled = !isExporting && !isExportingVideo,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, whatsAppGreen.copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, tint = theme.primaryBackground, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Share, contentDescription = null, tint = whatsAppGreen, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isExporting) "Rendering 9:16 Card…" else "Share to WhatsApp / Status",
-                        color = theme.primaryBackground,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = if (isExporting) "Rendering 9:16 PNG…" else "Share Image Card (PNG) to WhatsApp",
+                        color = theme.primaryText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
 
@@ -447,28 +505,35 @@ private fun WrapDropCarouselCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = card.eyebrow.uppercase(),
                     color = accent,
                     fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.4.sp,
+                    letterSpacing = 1.2.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Text(
                     text = dateRangeLabel,
                     color = theme.secondaryText,
                     fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
             Text(
                 text = card.headline,
                 color = theme.primaryText,
-                fontSize = 23.sp,
-                lineHeight = 27.sp,
+                fontSize = 22.sp,
+                lineHeight = 28.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -477,25 +542,57 @@ private fun WrapDropCarouselCard(
             if (card.visualType == WrapVisualType.DNA_RADIAL) {
                 MusicalDnaFingerprintCanvas(dna = dna, accentColor = accent)
             } else {
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = card.heroValue,
-                        color = accent,
-                        fontSize = 40.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (card.heroUnit.isNotBlank()) {
+                val trimmedHero = card.heroValue.trim()
+                val heroIsLong = card.visualType == WrapVisualType.STORY_COVER || trimmedHero.length >= 12
+                val heroFontSize = if (heroIsLong) 26.sp else 38.sp
+                val heroLineHeight = if (heroIsLong) 34.sp else 44.sp
+                if (heroIsLong) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = card.heroUnit,
-                            color = theme.secondaryText,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(bottom = 6.dp),
+                            text = trimmedHero,
+                            color = accent,
+                            fontSize = heroFontSize,
+                            lineHeight = heroLineHeight,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        if (card.heroUnit.isNotBlank()) {
+                            Text(
+                                text = card.heroUnit,
+                                color = theme.secondaryText,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = trimmedHero,
+                            color = accent,
+                            fontSize = heroFontSize,
+                            lineHeight = heroLineHeight,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (card.heroUnit.isNotBlank()) {
+                            Text(
+                                text = card.heroUnit,
+                                color = theme.secondaryText,
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 5.dp),
+                            )
+                        }
                     }
                 }
 

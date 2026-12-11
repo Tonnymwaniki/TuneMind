@@ -340,6 +340,9 @@ data class WrapSnapshotPayload(
     val totalMinutes: Int,
     val uniqueSongs: Int,
     val uniqueArtists: Int,
+    val topSongTitle: String? = null,
+    val topSongArtist: String? = null,
+    val topSongPreviewUrl: String? = null,
     val brandPhrase: String = "Your music. Your story.",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -353,6 +356,9 @@ data class WrapSnapshotPayload(
         put("totalMinutes", totalMinutes)
         put("uniqueSongs", uniqueSongs)
         put("uniqueArtists", uniqueArtists)
+        if (!topSongTitle.isNullOrBlank()) put("topSongTitle", topSongTitle)
+        if (!topSongArtist.isNullOrBlank()) put("topSongArtist", topSongArtist)
+        if (!topSongPreviewUrl.isNullOrBlank()) put("topSongPreviewUrl", topSongPreviewUrl)
         put("brandPhrase", brandPhrase)
     }
 
@@ -376,6 +382,9 @@ data class WrapSnapshotPayload(
                 totalMinutes = obj.optInt("totalMinutes"),
                 uniqueSongs = obj.optInt("uniqueSongs"),
                 uniqueArtists = obj.optInt("uniqueArtists"),
+                topSongTitle = obj.optString("topSongTitle").takeIf { it.isNotBlank() },
+                topSongArtist = obj.optString("topSongArtist").takeIf { it.isNotBlank() },
+                topSongPreviewUrl = obj.optString("topSongPreviewUrl").takeIf { it.isNotBlank() },
                 brandPhrase = obj.optString("brandPhrase", "Your music. Your story."),
             )
         }.getOrNull()

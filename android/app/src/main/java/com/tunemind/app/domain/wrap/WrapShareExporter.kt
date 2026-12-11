@@ -101,16 +101,18 @@ object WrapShareExporter {
         val eyebrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accent
             textSize = 28f
-            letterSpacing = 0.16f
+            letterSpacing = 0.14f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText(redacted.eyebrow.uppercase(), marginX, cursorY, eyebrowPaint)
-
         val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(175, 255, 255, 255)
             textSize = 24f
             textAlign = Paint.Align.RIGHT
         }
+        val dateWidth = datePaint.measureText(period.dateRangeLabel)
+        val maxEyebrowWidth = (contentWidth - dateWidth - 28f).coerceAtLeast(220f)
+        val eyebrowFitted = ellipsizeSingleLine(redacted.eyebrow.uppercase(), eyebrowPaint, maxEyebrowWidth)
+        canvas.drawText(eyebrowFitted, marginX, cursorY, eyebrowPaint)
         canvas.drawText(period.dateRangeLabel, w - marginX, cursorY, datePaint)
         cursorY += 46f
 
@@ -145,8 +147,7 @@ object WrapShareExporter {
                 cursorY = cy + radius + 54f
             }
             redacted.visualType == WrapVisualType.BAR_CHART && redacted.items.isNotEmpty() -> {
-                drawHeroValueRow(canvas, redacted, marginX, cursorY, accent, compact = true)
-                cursorY += 110f
+                cursorY = drawHeroValueRow(canvas, redacted, marginX, cursorY, contentWidth.toFloat(), accent, compact = true) + 22f
                 val chartH = min(availableCenterH - 170f, 360f).coerceAtLeast(160f)
                 drawBarChart(canvas, redacted.items.take(12), marginX, cursorY, contentWidth.toFloat(), chartH, accent)
                 cursorY += chartH + 40f
@@ -159,16 +160,14 @@ object WrapShareExporter {
                 WrapVisualType.VAULT_RECOVERY,
                 WrapVisualType.SUMMARY_POSTER,
             ) -> {
-                drawHeroValueRow(canvas, redacted, marginX, cursorY, accent, compact = true)
-                cursorY += 110f
+                cursorY = drawHeroValueRow(canvas, redacted, marginX, cursorY, contentWidth.toFloat(), accent, compact = true) + 22f
                 cursorY = drawItemsList(canvas, redacted.items.take(5), marginX, cursorY, contentWidth.toFloat(), accent)
             }
             else -> {
                 // Expressive Hero Stat with geometric rings
                 val ringCy = cursorY + availableCenterH * 0.36f
                 drawDecorativeStudioRings(canvas, w / 2f, ringCy, min(contentWidth * 0.36f, availableCenterH * 0.34f), accent)
-                drawHeroValueRow(canvas, redacted, marginX, ringCy - 50f, accent, compact = false)
-                cursorY = ringCy + 135f
+                cursorY = drawHeroValueRow(canvas, redacted, marginX, ringCy - 64f, contentWidth.toFloat(), accent, compact = false) + 24f
             }
         }
 
@@ -206,33 +205,54 @@ object WrapShareExporter {
         return bmp
     }
 
+    private fun ellipsizeSingleLine(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 1 && paint.measureText(text.substring(0, end) + "…") > maxWidth) {
+            end--
+        }
+        return text.substring(0, end.coerceAtLeast(1)).trimEnd() + "…"
+    }
+
     private fun drawHeroValueRow(
         canvas: Canvas,
         card: WrapCard,
         x: Float,
         y: Float,
+        maxWidth: Float,
         accent: Int,
         compact: Boolean,
-    ) {
-        val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    ): Float {
+        val rawVal = card.heroValue.trim()
+        val isCover = card.visualType == WrapVisualType.STORY_COVER || rawVal.length >= 14
+        val startSize = when {
+            isCover -> if (compact) 54f else 76f
+            compact -> 80f
+            else -> 132f
+        }
+        val valPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accent
-            textSize = if (compact) 84f else 138f
+            textSize = startSize
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText(card.heroValue, x, y + (if (compact) 68f else 108f), valPaint)
-        if (card.heroUnit.isNotBlank()) {
-            val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(190, 255, 255, 255)
-                textSize = if (compact) 30f else 38f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            }
-            val valWidth = valPaint.measureText(card.heroValue)
-            if (compact) {
-                canvas.drawText(card.heroUnit, x + valWidth + 18f, y + 64f, unitPaint)
-            } else {
-                canvas.drawText(card.heroUnit, x, y + 156f, unitPaint)
+        // Auto-fit single-line short values, or cleanly wrap long values without overflowing canvas width
+        if (valPaint.measureText(rawVal) > maxWidth) {
+            var fitted = startSize
+            while (fitted > 44f && valPaint.measureText(rawVal) > maxWidth) {
+                fitted -= 4f
+                valPaint.textSize = fitted
             }
         }
+        var nextY = drawWrappedText(canvas, rawVal, valPaint, x, y, maxWidth.toInt(), maxLines = 2)
+        if (card.heroUnit.isNotBlank()) {
+            val unitPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(195, 255, 255, 255)
+                textSize = if (compact) 30f else 36f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            }
+            nextY = drawWrappedText(canvas, card.heroUnit, unitPaint, x, nextY + 12f, maxWidth.toInt(), maxLines = 2)
+        }
+        return nextY
     }
 
     private fun drawDecorativeStudioRings(canvas: Canvas, cx: Float, cy: Float, radius: Float, accent: Int) {
@@ -479,6 +499,28 @@ object WrapShareExporter {
             context.startActivity(intent)
         } else {
             shareViaSystemSheet(context, imageUri, caption)
+        }
+    }
+
+    fun shareVideoToWhatsApp(context: Context, videoUri: Uri, caption: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, videoUri)
+            putExtra(Intent.EXTRA_TEXT, caption)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            setPackage("com.whatsapp")
+        }
+        val pm = context.packageManager
+        if (intent.resolveActivity(pm) != null) {
+            context.startActivity(intent)
+        } else {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "video/mp4"
+                putExtra(Intent.EXTRA_STREAM, videoUri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(fallback, "Share Wrap Video Status"))
         }
     }
 

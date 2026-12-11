@@ -1,5 +1,7 @@
 package com.tunemind.app.ui.wrap
 
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -27,11 +29,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +44,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -69,8 +75,10 @@ import com.tunemind.app.domain.wrap.WrapVisualType
 import com.tunemind.app.ui.components.StudioDestinationRow
 import com.tunemind.app.ui.components.StudioFeatureWindow
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Fullscreen Interactive TuneMind Wrap Story Viewer.
@@ -114,6 +122,7 @@ fun WrapStoryScreen(
     }
 
     var selectedType by remember { mutableStateOf(initialPeriodType) }
+    var pendingExplicitId by remember(initialSnapshotId) { mutableStateOf(initialSnapshotId) }
     var loading by remember { mutableStateOf(true) }
     var snapshot by remember { mutableStateOf<LoadedWrapSnapshot?>(null) }
     var archiveList by remember { mutableStateOf<List<LoadedWrapSnapshot>>(emptyList()) }
@@ -122,7 +131,104 @@ fun WrapStoryScreen(
 
     var currentIndex by remember { mutableIntStateOf(0) }
     var isPaused by remember { mutableStateOf(reducedMotion) }
+    var isMuted by remember { mutableStateOf(false) }
     var cardProgress by remember { mutableFloatStateOf(0f) }
+
+    // Resolve #1 most-played track for the active Wrap (Sunday / Monthly / Yearly / Mini)
+    val anthemMeta = remember(snapshot?.entity?.snapshotId) {
+        val payload = snapshot?.payload ?: return@remember null
+        val directTitle = payload.topSongTitle?.takeIf { it.isNotBlank() }
+        if (directTitle != null) {
+            Triple(directTitle, payload.topSongArtist.orEmpty(), payload.topSongPreviewUrl)
+        } else {
+            val summaryItem = payload.cards
+                .firstOrNull { it.templateId == "wrap_summary_poster" }
+                ?.items
+                ?.firstOrNull { it.label.equals("Top Song", ignoreCase = true) }
+            val fallbackTitle = summaryItem?.value?.takeIf { it.isNotBlank() }
+            if (fallbackTitle != null) {
+                Triple(fallbackTitle, summaryItem.sublabel, null as String?)
+            } else null
+        }
+    }
+
+    var soundtrackUrl by remember(snapshot?.entity?.snapshotId) { mutableStateOf<String?>(null) }
+    var soundtrackReady by remember(snapshot?.entity?.snapshotId) { mutableStateOf(false) }
+    val soundtrackPlayerHolder = remember { arrayOfNulls<MediaPlayer>(1) }
+
+    LaunchedEffect(snapshot?.entity?.snapshotId, anthemMeta) {
+        soundtrackUrl = null
+        soundtrackReady = false
+        val meta = anthemMeta ?: return@LaunchedEffect
+        val existingUrl = meta.third?.takeIf { it.isNotBlank() }
+        if (existingUrl != null) {
+            soundtrackUrl = existingUrl
+            return@LaunchedEffect
+        }
+        val fetched = withContext(Dispatchers.IO) {
+            runCatching {
+                com.tunemind.app.provider.UniversalTrackResolver.resolveTrackBlocking(
+                    context = context,
+                    cleanTitle = meta.first,
+                    cleanArtist = meta.second,
+                )?.let { links ->
+                    links.previewUrl?.takeIf { it.isNotBlank() } ?: links.audiusStreamUrl?.takeIf { it.isNotBlank() }
+                }
+            }.getOrNull()
+        }
+        soundtrackUrl = fetched
+    }
+
+    // Lifecycle-safe MediaPlayer for automatic #1 song preview soundtrack
+    DisposableEffect(soundtrackUrl) {
+        val url = soundtrackUrl
+        if (!url.isNullOrBlank()) {
+            runCatching {
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    isLooping = true
+                    setVolume(0.78f, 0.78f)
+                    setDataSource(url)
+                    setOnPreparedListener { prepared ->
+                        soundtrackReady = true
+                        if (!isMuted && !isPaused && !showShareSheet && !showArchivePicker) {
+                            runCatching { prepared.start() }
+                        }
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        soundtrackReady = false
+                        true
+                    }
+                    prepareAsync()
+                }
+                soundtrackPlayerHolder[0] = mp
+            }
+        }
+        onDispose {
+            val mp = soundtrackPlayerHolder[0]
+            soundtrackPlayerHolder[0] = null
+            soundtrackReady = false
+            if (mp != null) {
+                runCatching { if (mp.isPlaying) mp.stop() }
+                runCatching { mp.release() }
+            }
+        }
+    }
+
+    LaunchedEffect(soundtrackReady, isMuted, isPaused, showShareSheet, showArchivePicker) {
+        val mp = soundtrackPlayerHolder[0] ?: return@LaunchedEffect
+        if (!soundtrackReady) return@LaunchedEffect
+        val shouldPlay = !isMuted && !isPaused && !showShareSheet && !showArchivePicker
+        runCatching {
+            if (shouldPlay && !mp.isPlaying) mp.start()
+            else if (!shouldPlay && mp.isPlaying) mp.pause()
+        }
+    }
 
     suspend fun loadWrap(type: WrapPeriodType, forceRegenerate: Boolean = false, explicitId: String? = null) {
         loading = true
@@ -144,8 +250,10 @@ fun WrapStoryScreen(
         loading = false
     }
 
-    LaunchedEffect(selectedType, initialSnapshotId) {
-        loadWrap(selectedType, explicitId = initialSnapshotId)
+    LaunchedEffect(selectedType) {
+        val explicit = pendingExplicitId
+        pendingExplicitId = null
+        loadWrap(selectedType, explicitId = explicit)
     }
 
     // Persist progress whenever the user advances cards
@@ -258,6 +366,15 @@ fun WrapStoryScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (anthemMeta != null) {
+                        IconButton(onClick = { isMuted = !isMuted }) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute #1 track" else "Mute #1 track",
+                                tint = if (isMuted) theme.secondaryText else accentColor,
+                            )
+                        }
+                    }
                     IconButton(onClick = { showArchivePicker = !showArchivePicker }) {
                         Icon(Icons.Rounded.History, contentDescription = "Wrap Archive", tint = theme.primaryText)
                     }
@@ -271,6 +388,33 @@ fun WrapStoryScreen(
                     IconButton(onClick = onClose) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close Wrap", tint = theme.primaryText)
                     }
+                }
+            }
+
+            if (anthemMeta != null && !showArchivePicker && !loading) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = if (isMuted) theme.secondaryText else accentColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    val artistSuffix = anthemMeta.second.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    Text(
+                        text = (if (isMuted) "Muted #1: " else "Playing #1: ") + anthemMeta.first + artistSuffix,
+                        color = theme.secondaryText,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
 
@@ -462,29 +606,38 @@ private fun WrapStoryCardStage(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = card.eyebrow.uppercase(),
                         color = accentColor,
                         fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.5.sp,
+                        letterSpacing = 1.2.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Text(
                         text = periodDateRange,
                         color = theme.secondaryText,
                         fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
                 Text(
                     text = card.headline,
                     color = theme.primaryText,
-                    fontSize = 28.sp,
-                    lineHeight = 33.sp,
+                    fontSize = 26.sp,
+                    lineHeight = 32.sp,
                     fontWeight = FontWeight.ExtraBold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -576,7 +729,13 @@ private fun WrapStoryCardStage(
                     }
                 }
                 else -> {
-                    HeroNumberBlock(card.heroValue, card.heroUnit, accentColor, large = true)
+                    HeroNumberBlock(
+                        value = card.heroValue,
+                        unit = card.heroUnit,
+                        accentColor = accentColor,
+                        large = card.visualType != WrapVisualType.STORY_COVER,
+                        isCoverDate = card.visualType == WrapVisualType.STORY_COVER,
+                    )
                 }
             }
 
@@ -602,13 +761,27 @@ private fun WrapStoryCardStage(
 }
 
 @Composable
-private fun HeroNumberBlock(value: String, unit: String, accentColor: Color, large: Boolean = false) {
+private fun HeroNumberBlock(
+    value: String,
+    unit: String,
+    accentColor: Color,
+    large: Boolean = false,
+    isCoverDate: Boolean = false,
+) {
     val theme = LocalAdaptiveTheme.current
-    Column {
+    val trimmed = value.trim()
+    val (fontSize, lineHeight) = when {
+        isCoverDate || trimmed.length >= 16 -> 32.sp to 40.sp
+        trimmed.length >= 10 -> (if (large) 40.sp else 32.sp) to (if (large) 48.sp else 40.sp)
+        large -> 54.sp to 64.sp
+        else -> 38.sp to 46.sp
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = value,
+            text = trimmed,
             color = accentColor,
-            fontSize = if (large) 56.sp else 38.sp,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
             fontWeight = FontWeight.Black,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -617,8 +790,11 @@ private fun HeroNumberBlock(value: String, unit: String, accentColor: Color, lar
             Text(
                 text = unit,
                 color = theme.secondaryText,
-                fontSize = if (large) 18.sp else 14.sp,
+                fontSize = if (large) 17.sp else 14.sp,
+                lineHeight = if (large) 22.sp else 19.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

@@ -225,4 +225,54 @@ class WrapEngineTest {
         assertEquals("••", redacted.first().heroValue)
         assertFalse(redacted.first().narrative.contains("140 minutes"))
     }
+
+    @Test
+    fun `sunday auto-update advances cleanly at Sunday midnight and catches up on Monday if offline`() {
+        val nairobi = ZoneId.of("Africa/Nairobi")
+        // Saturday 23:59 -> previous Sunday's completed week
+        val satLateMs = LocalDate.of(2026, 12, 12).atTime(23, 59).atZone(nairobi).toInstant().toEpochMilli()
+        // Sunday 00:01 -> immediately advances to the newly completed Dec 6..Dec 12 week
+        val sunEarlyMs = LocalDate.of(2026, 12, 13).atTime(0, 1).atZone(nairobi).toInstant().toEpochMilli()
+
+        val satWrap = WrapPeriodResolver.resolveLatestCompletedSundayWrap(satLateMs, nairobi)
+        val sunWrap = WrapPeriodResolver.resolveLatestCompletedSundayWrap(sunEarlyMs, nairobi)
+
+        assertEquals("sunday:2026-11-29", satWrap.periodKey)
+        assertEquals("sunday:2026-12-06", sunWrap.periodKey)
+        assertEquals(satWrap.endMs + 1L, sunWrap.startMs)
+
+        // Worker notification scheduling: Sunday >= 9 AM fires, Monday catch-up fires if Sunday missed, never duplicates
+        assertTrue(
+            com.tunemind.app.sync.WeeklyShareDropWorker.shouldNotifySundayWrap(
+                dayOfWeek = java.util.Calendar.SUNDAY,
+                hourOfDay = 9,
+                lastNotifiedWeekKey = "sunday:2026-11-29",
+                currentWeekKey = "sunday:2026-12-06",
+            )
+        )
+        assertTrue(
+            com.tunemind.app.sync.WeeklyShareDropWorker.shouldNotifySundayWrap(
+                dayOfWeek = java.util.Calendar.MONDAY,
+                hourOfDay = 10,
+                lastNotifiedWeekKey = "sunday:2026-11-29",
+                currentWeekKey = "sunday:2026-12-06",
+            )
+        )
+        assertFalse(
+            com.tunemind.app.sync.WeeklyShareDropWorker.shouldNotifySundayWrap(
+                dayOfWeek = java.util.Calendar.MONDAY,
+                hourOfDay = 10,
+                lastNotifiedWeekKey = "sunday:2026-12-06",
+                currentWeekKey = "sunday:2026-12-06",
+            )
+        )
+        assertFalse(
+            com.tunemind.app.sync.WeeklyShareDropWorker.shouldNotifySundayWrap(
+                dayOfWeek = java.util.Calendar.SUNDAY,
+                hourOfDay = 23,
+                lastNotifiedWeekKey = "sunday:2026-11-29",
+                currentWeekKey = "sunday:2026-12-06",
+            )
+        )
+    }
 }

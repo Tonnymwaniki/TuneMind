@@ -91,7 +91,7 @@ object SyncScheduler {
     fun scheduleRecapDropReminders(context: Context) {
         try {
             val periodic = PeriodicWorkRequestBuilder<WeeklyShareDropWorker>(
-                12L,
+                4L,
                 TimeUnit.HOURS
             )
                 .addTag("tunemind-share-drops")
