@@ -21,7 +21,9 @@ import legalRouter from './api/v1/legalRoutes';
 import { createPublicWrapsRouter } from './api/v1/publicWraps';
 import { createConnectionRouter } from './api/v1/connection';
 import { createUniversalLinksRouter } from './api/v1/universalLinks';
-import waitlistRouter, { renderWaitlistClientScript, renderWaitlistLandingHtml } from './api/v1/waitlist';
+import waitlistRouter from './api/v1/waitlist';
+import publicWebsiteRouter, { renderPublicWebsite } from './api/v1/publicWebsite';
+import checkoutRouter from './api/v1/checkout';
 import { SupabaseIntelligenceStore } from './domain/storage/SupabaseIntelligenceStore';
 import { DEFAULT_VAULT_MODEL_CONFIG, DopamineVaultEngine, VaultListeningEvidence } from './domain/vault/DopamineVaultEngine';
 import { DopamineVaultStore } from './domain/vault/DopamineVaultStore';
@@ -376,22 +378,17 @@ export function createApp(): express.Express {
     }
   });
 
-  app.get('/waitlist.js', (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.status(200).send(renderWaitlistClientScript());
-  });
-
+  app.use(publicWebsiteRouter);
+  app.use('/api/v1/checkout', sensitiveOpsLimiter, checkoutRouter);
   app.get('/waitlist', (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.status(200).send(renderWaitlistLandingHtml());
+    res.redirect(302, '/');
   });
 
   app.get('/', (req: Request, res: Response) => {
     const accept = String(req.headers.accept || '').toLowerCase();
     if (accept.includes('text/html')) {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.status(200).send(renderWaitlistLandingHtml());
+      res.status(200).send(renderPublicWebsite());
       return;
     }
     res.json({
@@ -399,7 +396,6 @@ export function createApp(): express.Express {
       service: 'TuneMind Cloud Brain (24/7 Online)',
       websocket_endpoint: '/ws/stt',
       health_endpoint: '/health',
-      waitlist_endpoint: '/waitlist',
       privacy_endpoint: '/privacy',
       terms_endpoint: '/terms',
       delete_account_endpoint: '/delete-account',

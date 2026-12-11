@@ -2573,7 +2573,7 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (showPaywallSheet) {
+                if (showPaywallSheet && billingState.playPurchasesEnabled) {
                     com.tunemind.app.ui.components.TuneMindProPaywallSheet(
                         billingState = billingState,
                         triggerReason = paywallTriggerReason,

@@ -1,21 +1,48 @@
 import request from 'supertest';
 import { createApp } from '../../app';
 
+jest.mock('../../config/supabase', () => ({
+  ...jest.requireActual('../../config/supabase'),
+  getSupabaseAdminClient: () => null,
+  getLiveSupabaseClient: () => null,
+}));
+
 const app = createApp();
 
 describe('Waitlist routes & API', () => {
-  it('serves the waitlist landing page on GET / for HTML clients', async () => {
+  it('serves the public website on GET / for HTML clients', async () => {
     const resp = await request(app).get('/').set('Accept', 'text/html');
     expect(resp.status).toBe(200);
-    expect(resp.text).toContain('id="waitlist-form"');
-    expect(resp.text).toContain('src="/waitlist.js"');
+    expect(resp.text).toContain('Music that understands you.');
+    expect(resp.text).toContain('id="pricing"');
+    expect(resp.text).not.toContain('id="waitlist-form"');
   });
 
-  it('serves waitlist client script on GET /waitlist.js', async () => {
-    const resp = await request(app).get('/waitlist.js');
-    expect(resp.status).toBe(200);
-    expect(resp.headers['content-type']).toContain('javascript');
-    expect(resp.text).toContain('/api/v1/waitlist');
+  it('redirects historical waitlist links to the public site', async () => {
+    const resp = await request(app).get('/waitlist');
+    expect(resp.status).toBe(302);
+    expect(resp.headers.location).toBe('/');
+  });
+
+  it('keeps checkout unavailable without configuration and blocks unsigned orders', async () => {
+    const config = await request(app).get('/api/v1/checkout/config');
+    expect(config.body).toEqual({ enabled: false });
+    expect(config.headers['cache-control']).toContain('no-store');
+    const order = await request(app).post('/api/v1/checkout/orders').send({ tier: 'PRO', amountKes: 1 });
+    expect(order.status).toBe(401);
+    const callback = await request(app).post('/api/v1/checkout/payhero/callback/wrong').send({});
+    expect(callback.status).toBe(404);
+  });
+
+  it('exposes responsive and reduced-motion styles and isolates checkout scripts', async () => {
+    const styles = await request(app).get('/launch.css');
+    expect(styles.text).toContain('@media(max-width:540px)');
+    expect(styles.text).toContain('@media(prefers-reduced-motion:reduce)');
+    const checkout = await request(app).get('/subscribe');
+    expect(checkout.text).toContain('role="status"');
+    expect(checkout.headers['content-security-policy']).toContain("script-src 'self'");
+    const js = await request(app).get('/checkout.js');
+    expect(() => new (require('node:vm').Script)(js.text)).not.toThrow();
   });
 
   it('rejects invalid email addresses on POST /api/v1/waitlist', async () => {

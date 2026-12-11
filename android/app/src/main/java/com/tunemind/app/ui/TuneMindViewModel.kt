@@ -299,9 +299,13 @@ class TuneMindViewModel : ViewModel() {
     }
 
     fun openPaywall(reason: String? = null, focusTopUps: Boolean = false) {
-        AppHolder.context?.let {
-            com.tunemind.app.billing.TuneMindBillingManager.getInstance(it).clearStatusMessage()
+        val context = AppHolder.context ?: return
+        val manager = com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
+        if (!manager.state.value.playPurchasesEnabled) {
+            manager.showPurchasesUnavailable()
+            return
         }
+        manager.clearStatusMessage()
         _paywallTriggerReason.value = reason?.takeIf { it.isNotBlank() }
         _paywallFocusTopUps.value = focusTopUps
         _showPaywallSheet.value = true

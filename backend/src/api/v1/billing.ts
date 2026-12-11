@@ -14,9 +14,11 @@ const router = Router();
  * Public plan metadata (localized Play Store prices take precedence on device).
  */
 router.get('/plans', (_req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+  const available = process.env.TUNEMIND_PLAY_PURCHASES_APPROVED === 'true';
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: 'ok',
+    playPurchasesEnabled: available,
     usdToKesRate: USD_TO_KES_RATE,
     trialDays: 0,
     freeForeverFeatures: [
@@ -25,18 +27,18 @@ router.get('/plans', (_req: Request, res: Response) => {
       'Dopamine Vault, Resting/Fresh recovery, Time Machine & Listening Health',
       'Universal Music Links, Music Circles & universal player handoff'
     ],
-    proFeatures: [
+    proFeatures: available ? [
       'Autonomous AI Voice Companion (45 min/mo, 8 min/day)',
       'AI Music Research Chatbot (120 std + 8 deep queries/mo)',
       'For You 15-song Midnight Drops + World Wildcards (35/mo)'
-    ],
-    ultraFeatures: [
+    ] : ['Autonomous AI Voice', 'Music Research Chat', 'For You AI Recommendations'],
+    ultraFeatures: available ? [
       'Autonomous AI Voice Companion (140 min/mo, 20 min/day)',
       'AI Music Research Chatbot (350 std + 30 deep queries/mo)',
       'For You 15-song Midnight Drops + priority refreshes (60/mo)'
-    ],
-    plans: TUNEMIND_BILLING_PLANS,
-    topUpPacks: TUNEMIND_TOPUP_PACKS
+    ] : ['Autonomous AI Voice', 'Music Research Chat', 'For You AI Recommendations'],
+    plans: available ? TUNEMIND_BILLING_PLANS : [],
+    topUpPacks: available ? TUNEMIND_TOPUP_PACKS : []
   });
 });
 

@@ -76,6 +76,7 @@ data class TopUpPackUiModel(
 )
 
 data class BillingUiState(
+    val playPurchasesEnabled: Boolean = false,
     val tier: TuneMindTier = TuneMindTier.FREE,
     val paywallEnforced: Boolean = true,
     val entitlementConfirmed: Boolean = false,
@@ -436,6 +437,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     fun launchSubscriptionPurchase(activity: Activity, productId: String) {
+        if (!_state.value.playPurchasesEnabled) {
+            showPurchasesUnavailable()
+            return
+        }
         if (!billingClient.isReady) {
             _state.value = _state.value.copy(
                 statusMessage = "Connecting to Google Play Store... please try again in a moment."
@@ -472,6 +477,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     fun launchTopUpPurchase(activity: Activity, packId: String) {
+        if (!_state.value.playPurchasesEnabled) {
+            showPurchasesUnavailable()
+            return
+        }
         if (!billingClient.isReady) {
             _state.value = _state.value.copy(
                 statusMessage = "Connecting to Google Play Store... please try again in a moment."
@@ -729,6 +738,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         _state.value
     }
 
+    fun showPurchasesUnavailable() {
+        _state.value = _state.value.copy(statusMessage = "Subscriptions are not yet available.")
+    }
+
     fun applyEntitlementJson(entJson: JSONObject) {
         val tierStr = entJson.optString("tier", "FREE").uppercase(Locale.US)
         val tier = when (tierStr) {
@@ -739,6 +752,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val boostJson = entJson.optJSONObject("boostWallet")
         val next = _state.value.copy(
             tier = tier,
+            playPurchasesEnabled = entJson.optBoolean("playPurchasesEnabled", false),
             paywallEnforced = entJson.optBoolean("paywallEnforced", true),
             entitlementConfirmed = true,
             hasProAccess = entJson.optBoolean("hasProAccess", tier != TuneMindTier.FREE),

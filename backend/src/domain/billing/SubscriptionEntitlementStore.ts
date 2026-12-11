@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getLiveSupabaseClient } from '../../config/supabase';
+import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
+import { readWebsiteAllowance } from './WebsitePlans';
 
 export type SubscriptionTier = 'FREE' | 'PRO' | 'ULTRA';
 export type SubscriptionPlanId =
@@ -72,7 +73,8 @@ export interface UserEntitlementSnapshot {
   hasUltraAccess: boolean;
   isTrial: boolean;
   planId: SubscriptionPlanId | null;
-  billingSource: 'google_play' | 'none';
+  billingSource: 'google_play' | 'payhero' | 'none';
+  playPurchasesEnabled: boolean;
   trialEndsAtMs: number | null;
   currentPeriodEndMs: number | null;
   trialDaysRemaining: number;
@@ -632,8 +634,11 @@ export class SubscriptionEntitlementStore {
   public static async getEntitlement(userId: string): Promise<UserEntitlementSnapshot> {
     const cleanId = this.normalizeUserId(userId);
     const rec = await this.loadSubscriptionRecord(cleanId);
-    const effectiveTier = this.evaluateEffectiveTier(rec);
-    const limits = this.resolveLimitsForTier(effectiveTier);
+    const playTier = this.evaluateEffectiveTier(rec);
+    const website = await this.activeWebsiteSubscription(cleanId);
+    const useWebsite = website && (playTier === 'FREE' || (playTier === 'PRO' && website.tier === 'ULTRA'));
+    const effectiveTier = useWebsite ? website.tier : playTier;
+    const limits = useWebsite ? website.allowance : this.resolveLimitsForTier(effectiveTier);
     const usage = this.getUsageBucket(cleanId);
     const boostWallet = this.getBoostWalletBalance(cleanId);
 
@@ -644,13 +649,14 @@ export class SubscriptionEntitlementStore {
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'ULTRA',
       hasUltraAccess: effectiveTier === 'ULTRA',
       isTrial: false,
-      planId: effectiveTier === 'FREE' ? null : rec.planId,
-      billingSource: effectiveTier === 'FREE' ? 'none' : rec.billingSource,
+      planId: useWebsite ? (website.tier === 'PRO' ? 'tunemind_pro_monthly' : 'tunemind_ultra_monthly') : effectiveTier === 'FREE' ? null : rec.planId,
+      billingSource: useWebsite ? 'payhero' : effectiveTier === 'FREE' ? 'none' : rec.billingSource,
+      playPurchasesEnabled: process.env.TUNEMIND_PLAY_PURCHASES_APPROVED === 'true',
       trialEndsAtMs: null,
-      currentPeriodEndMs: effectiveTier === 'FREE' ? null : rec.currentPeriodEndMs,
+      currentPeriodEndMs: useWebsite ? website.expiry : effectiveTier === 'FREE' ? null : rec.currentPeriodEndMs,
       trialDaysRemaining: 0,
-      autoRenewing: effectiveTier === 'FREE' ? false : rec.autoRenewing,
-      verificationMode: rec.verificationMode,
+      autoRenewing: !useWebsite && effectiveTier !== 'FREE' && rec.autoRenewing,
+      verificationMode: useWebsite ? 'payhero_verified' : rec.verificationMode,
       dailyAgentLimit: limits.dailyAgentLimit,
       dailyAgentUsed: usage.agentDailyUsed,
       dailyAgentRemaining: Math.max(0, limits.dailyAgentLimit - usage.agentDailyUsed),
@@ -672,6 +678,23 @@ export class SubscriptionEntitlementStore {
       usdToKesRate: USD_TO_KES_RATE,
       updatedAtMs: rec.updatedAtMs,
     };
+  }
+
+  private static async activeWebsiteSubscription(userId: string) {
+    const db = getSupabaseAdminClient();
+    if (!db) return null;
+    const now = new Date().toISOString();
+    try {
+      const { data, error } = await db.from('website_subscription_periods').select('tier,expires_at,allowance')
+        .eq('user_id', userId).is('revoked_at', null).lte('starts_at', now).gt('expires_at', now)
+        .order('expires_at', { ascending: false }).limit(1).maybeSingle();
+      if (error || !data || (data.tier !== 'PRO' && data.tier !== 'ULTRA')) return null;
+      const allowance = readWebsiteAllowance(data.allowance);
+      const expiry = Date.parse(data.expires_at);
+      return allowance && expiry > Date.now() ? { tier: data.tier as 'PRO' | 'ULTRA', allowance, expiry } : null;
+    } catch {
+      return null;
+    }
   }
 
   public static async checkAndConsumeAiQuota(
@@ -722,8 +745,7 @@ export class SubscriptionEntitlementStore {
         allowed: false,
         entitlement: ent,
         code: 'PRO_FAIR_USE_REACHED',
-        message:
-          'You reached your Research allowance. Add a Research Boost (+40 queries for $1.99 / KSh 259) or upgrade to Ultra to continue now.',
+        message: 'You reached your Music Research allowance. Try again after it resets.',
       };
     }
 
@@ -741,8 +763,7 @@ export class SubscriptionEntitlementStore {
         allowed: false,
         entitlement: ent,
         code: 'PRO_FAIR_USE_REACHED',
-        message:
-          'You used your Deep Research allowance for this month. Grab a Research Boost ($1.99 / KSh 259) or upgrade to Ultra.',
+        message: 'You reached your Deep Research allowance for this month.',
       };
     }
 
@@ -764,8 +785,7 @@ export class SubscriptionEntitlementStore {
         allowed: false,
         entitlement: ent,
         code: 'PRO_FAIR_USE_REACHED',
-        message:
-          'Daily or monthly Voice limit reached. Add +25 Live Voice Minutes ($1.99 / KSh 259) or upgrade to Ultra to keep talking.',
+        message: 'You reached your Voice allowance. Try again after it resets.',
       };
     }
 
@@ -787,8 +807,7 @@ export class SubscriptionEntitlementStore {
       allowed: false,
       entitlement: ent,
       code: 'PRO_FAIR_USE_REACHED',
-      message:
-        'You hit your For You drop limit. Add an All-In AI Boost ($3.99 / KSh 519) or wait for tomorrow\'s midnight reset.',
+      message: 'You reached your For You allowance. Try again after it resets.',
     };
   }
 

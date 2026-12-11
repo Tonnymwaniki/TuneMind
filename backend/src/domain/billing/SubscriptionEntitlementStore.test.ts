@@ -5,6 +5,7 @@ import { SubscriptionEntitlementStore } from './SubscriptionEntitlementStore';
 
 describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', () => {
   const originalPaywall = process.env.ENFORCE_PRO_PAYWALL;
+  const originalPlayPurchases = process.env.TUNEMIND_PLAY_PURCHASES_APPROVED;
 
   beforeEach(() => {
     process.env.ENFORCE_PRO_PAYWALL = 'true';
@@ -13,9 +14,12 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
   afterEach(() => {
     if (originalPaywall === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
     else process.env.ENFORCE_PRO_PAYWALL = originalPaywall;
+    if (originalPlayPurchases === undefined) delete process.env.TUNEMIND_PLAY_PURCHASES_APPROVED;
+    else process.env.TUNEMIND_PLAY_PURCHASES_APPROVED = originalPlayPurchases;
   });
 
   test('GET /api/v1/billing/plans returns Pro & Ultra zero-trial plans in dual USD/KES plus Top-Up Boost packs', async () => {
+    process.env.TUNEMIND_PLAY_PURCHASES_APPROVED = 'true';
     const app = createApp();
     const res = await request(app).get('/api/v1/billing/plans');
     expect(res.status).toBe(200);
@@ -80,7 +84,7 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
         expect(response.body.entitlement.userId).toBe(userId);
         expect(response.body.entitlement.freeForYouDailyPicks).toBe(0);
       }
-      await request(app).get('/api/v1/discovery/insights').set('Authorization', 'Bearer ' + token).expect(402);
+      await request(app).get('/api/v1/discovery/insights').set('Authorization', 'Bearer ' + token).expect(200);
     } finally {
       if (originalSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
       else process.env.SUPABASE_JWT_SECRET = originalSecret;

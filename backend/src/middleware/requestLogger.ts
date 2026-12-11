@@ -8,7 +8,8 @@ export function requestLogger(req: Request, res: Response, next: NextFunction): 
   const start = Date.now();
   res.on('finish', () => {
     const ms = Date.now() - start;
-    console.log(`${req.method} ${req.path} → ${res.statusCode} (${ms}ms)`);
+    const path = req.path.replace(/(\/api\/v1\/checkout\/payhero\/callback)\/[^/]+/i, '$1/[redacted]');
+    console.log(`${req.method} ${path} → ${res.statusCode} (${ms}ms)`);
   });
   next();
 }

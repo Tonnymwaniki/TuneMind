@@ -200,7 +200,7 @@ router.post('/feedback', requireAuth, requirePremium, async (req: Request, res: 
  * GET /api/v1/discovery/insights
  * Returns the user's learned genre weights, time-of-day volume profile, and daily match score.
  */
-router.get('/insights', requireAuth, requirePremium, async (req: Request, res: Response) => {
+router.get('/insights', requireAuth, async (req: Request, res: Response) => {
   try {
     const identity = resolveEffectiveUserIdentity(
       req,

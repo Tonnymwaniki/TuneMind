@@ -307,7 +307,7 @@ fun NotificationsScreen(
                 }
             }
 
-            if (billingState.hasActivePremiumAccess && billingState.isNearDailyLimit && !billingState.hasAnyBoostBalance) {
+            if (billingState.playPurchasesEnabled && billingState.hasActivePremiumAccess && billingState.isNearDailyLimit && !billingState.hasAnyBoostBalance) {
                 add(
                     TuneMindAlertItem(
                         id = "ai_quota_low",
@@ -325,7 +325,7 @@ fun NotificationsScreen(
                         }
                     )
                 )
-            } else if (billingState.hasConfirmedPaywall && !billingState.hasActivePremiumAccess) {
+            } else if (billingState.playPurchasesEnabled && billingState.hasConfirmedPaywall && !billingState.hasActivePremiumAccess) {
                 add(
                     TuneMindAlertItem(
                         id = "upgrade_plans_offer",
