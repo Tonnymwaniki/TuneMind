@@ -110,7 +110,7 @@ fun LegalAboutScreen(
                         )
                         LegalParagraph(
                             title = "3. AI Processing (Pro & Ultra)",
-                            body = "When you use For You AI Drops, Music Research Chat, or Live Voice, compact taste summaries and your prompts are processed via Google Gemini API to generate recommendations and answers. Raw listening logs are never shared publicly."
+                            body = "Research Chat and For You process relevant prompts and listening context. During a live Voice session, microphone audio is sent to the voice provider to generate replies. Raw listening logs are never shared publicly."
                         )
                         LegalParagraph(
                             title = "4. Universal Music Links & Musical Compatibility",
@@ -122,11 +122,11 @@ fun LegalAboutScreen(
                         )
                         LegalParagraph(
                             title = "6. Third-Party Services",
-                            body = "TuneMind uses Supabase (authentication and encrypted cloud storage), Google Gemini API (AI reasoning and live voice), Google Play Billing v8 (subscriptions and Boost packs), Firebase Crashlytics & Analytics (stability), and public music catalog APIs (YouTube Data API, MusicBrainz/iTunes metadata)."
+                            body = "Supabase provides account authentication and cloud storage. AI features send relevant requests and music context to model providers. Where checkout is available, PayHero processes M-Pesa payments. TuneMind also uses music catalog services and Firebase crash reporting."
                         )
                         LegalParagraph(
                             title = "7. Your Controls & Permanent Deletion",
-                            body = "You can reset local listening data in Settings or permanently delete your account and all cloud records from Profile -> Delete Account."
+                            body = "You can reset local listening data in Settings or request permanent account deletion from Profile -> Delete Account."
                         )
                     }
                 }
@@ -154,11 +154,11 @@ fun LegalAboutScreen(
                         StudioHairlineDivider()
                         LegalParagraph(
                             title = "1. What Is Free Forever",
-                            body = "TuneMind's core music intelligence — cross-app tracking, Universal Song Cards, Fresh & Resting Vault, Sunday/Monthly/Yearly Wraps, Musical DNA, Daily Updates, Time Machine, Musical Compatibility, Universal Music Links, Home-Screen Widgets, and Listening Health — is free for personal, non-commercial use."
+                            body = "TuneMind's core music intelligence — cross-app tracking, Universal Song Cards, Fresh & Resting Vault, Sunday/Monthly/Yearly Wraps, Musical DNA, Daily Updates, Time Machine, Universal Music Links, Home-Screen Widgets, and Listening Health — is free for personal, non-commercial use."
                         )
                         LegalParagraph(
-                            title = "2. Pro, Ultra & Boost Top-Ups",
-                            body = "Optional paid subscriptions — TuneMind Pro ($4.99/mo or KSh 649) and TuneMind Ultra ($14.99/mo or KSh 1,951), billed via Google Play Billing with no free trial — unlock Autonomous Voice AI, Music Research Chat, and For You Midnight Drops + Wildcards. Optional one-time Boost Top-Up packs add extra AI capacity valid for 90 days. Manage or cancel subscriptions anytime in Google Play Subscriptions."
+                            title = "2. Optional AI plans",
+                            body = "Pro and Ultra provide access to Music Research Chat, Voice and For You. Where available, the TuneMind website displays current prices before payment. M-Pesa payments through PayHero renew manually. Access is updated after payment verification."
                         )
                         LegalParagraph(
                             title = "3. Third-Party Music Players & Copyright",
@@ -198,12 +198,12 @@ fun LegalAboutScreen(
                         }
                         StudioHairlineDivider()
                         LegalParagraph(
-                            title = "Official Developer Contact",
-                            body = "TuneMind Labs · Support: support@tunemind.co · Legal: legal@tunemind.co · Web: https://tunemind.co"
+                            title = "Contact TuneMind",
+                            body = "Open Settings → Help & feedback to send the team a report. Include your app version when reporting a problem."
                         )
                         LegalParagraph(
                             title = "SDKs & Open-Source Attributions",
-                            body = "• Jetpack Compose, AndroidX Room, Credentials & Google ID, Security Crypto (Apache 2.0)\n• OkHttp, Retrofit, Gson & Coil Image Loading (Apache 2.0)\n• Lottie Android & Vosk Offline Engine (Apache 2.0)\n• Firebase Crashlytics & Analytics, Google Play Billing v8\n• Supabase Auth/Postgres/Storage & Google Gemini API"
+                            body = "• Jetpack Compose, AndroidX Room, Credentials & Google ID, Security Crypto (Apache 2.0)\n• OkHttp, Retrofit, Gson & Coil Image Loading (Apache 2.0)\n• Lottie Android & Vosk Offline Engine (Apache 2.0)\n• Firebase Crashlytics\n• Supabase Auth/Postgres/Storage & Google Gemini API"
                         )
                         if (onOpenSupport != null) {
                             Spacer(modifier = Modifier.height(4.dp))

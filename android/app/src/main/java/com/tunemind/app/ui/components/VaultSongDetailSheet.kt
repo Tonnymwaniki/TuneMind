@@ -61,7 +61,7 @@ fun VaultSongDetailSheet(
     onAskCompanion: () -> Unit
 ) {
     val theme = LocalAdaptiveTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     val canonicalUri = remember(spotifyUri) { TrackIdentityResolver.normalizeSpotifyUri(spotifyUri) }
     val resolvedMedia = rememberResolvedTrackMedia(
         title = title,
@@ -85,17 +85,11 @@ fun VaultSongDetailSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF0E1420),
-        contentColor = Color(0xFFFAFAFA),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    com.tunemind.app.ui.components.StudioFeaturePage(title = "Vault track", onBack = onDismiss, scroll = false) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
+                .fillMaxHeight()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)

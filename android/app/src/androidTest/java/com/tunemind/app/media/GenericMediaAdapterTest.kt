@@ -104,7 +104,7 @@ class GenericMediaAdapterTest {
         val missing = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, "Some title")
             .build()
-        val ordinaryNamedAd = MediaMetadata.Builder()
+        val adPlaceholder = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, "Advertisement")
             .build()
         val explicitlyNonAd = MediaMetadata.Builder()
@@ -115,18 +115,19 @@ class GenericMediaAdapterTest {
         assertTrue(gate.shouldSuppress(ad))
         assertTrue(gate.shouldSuppress(null))
         assertTrue(gate.shouldSuppress(missing))
-        assertTrue(gate.shouldSuppress(ordinaryNamedAd))
+        assertTrue(gate.shouldSuppress(adPlaceholder))
         assertFalse(gate.shouldSuppress(explicitlyNonAd))
-        assertFalse(gate.shouldSuppress(ordinaryNamedAd))
+        assertTrue(gate.shouldSuppress(adPlaceholder))
     }
 
     @Test
-    fun adMarkerIsExplicitAndTitleTextAloneIsNotAClassification() {
+    fun adMarkerAndAnIdenticallyNamedSongStayDistinct() {
         val marked = MediaMetadata.Builder()
             .putLong("android.media.metadata.ADVERTISEMENT", 1L)
             .build()
         val normal = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, "Advertisement")
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "A real artist")
             .build()
         assertEquals(true, MediaAdvertisementFilter.advertisementMarker(marked))
         assertNull(MediaAdvertisementFilter.advertisementMarker(normal))

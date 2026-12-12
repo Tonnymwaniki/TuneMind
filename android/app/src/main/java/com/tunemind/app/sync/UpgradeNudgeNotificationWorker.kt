@@ -122,7 +122,7 @@ class UpgradeNudgeNotificationWorker(
                     notificationId = NOTIF_ID_UPGRADE,
                     focusTopUps = false,
                     title = "Your listening profile is ready for TuneMind AI",
-                    body = "Unlock Live Voice DJ, AI Research & 15 Daily For You Drops — Pro from $4.99 / KSh 649."
+                    body = "Unlock Live Voice DJ, AI Research & 15 Daily For You Drops — Pro from KSh 399."
                 )
                 prefs.edit().putLong(KEY_LAST_FREE_NUDGE_MS, nowMs).apply()
             }

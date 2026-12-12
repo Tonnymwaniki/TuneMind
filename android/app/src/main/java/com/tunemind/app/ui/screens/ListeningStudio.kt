@@ -2,6 +2,7 @@ package com.tunemind.app.ui.screens
 
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -35,6 +37,7 @@ import com.tunemind.app.domain.memory.*
 import com.tunemind.app.ui.TuneMindViewModel
 import com.tunemind.app.ui.components.StudioFeatureHeader
 import com.tunemind.app.ui.components.StudioFeaturePage
+import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioFeatureWindow
 import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
@@ -56,6 +59,9 @@ enum class ListeningStudioTab(val label: String) {
     ACTIVITY("Activity"), RANKINGS("Rankings"), HISTORY("History"), WRAPS("Wraps"), MEMORIES("Rediscover")
 }
 
+private const val ARCHIVE_PAGE_SIZE = 20
+private data class ArchiveCursor(val timeMs: Long, val playId: String)
+
 @Composable
 fun ListeningStudio(
     initialTab: ListeningStudioTab,
@@ -63,7 +69,9 @@ fun ListeningStudio(
     vm: TuneMindViewModel? = null,
     recording: String = "",
     recordingLabel: String? = null,
-    onPlay: ((String, String, String?, String) -> Unit)? = null
+    onPlay: ((String, String, String?, String) -> Unit)? = null,
+    useDialog: Boolean = true,
+    initialDate: LocalDate? = null
 ) {
     val context = LocalContext.current
     val account by TuneMindAuthSessionManager.getInstance(context).activePartitionKeyFlow.collectAsState()
@@ -75,8 +83,20 @@ fun ListeningStudio(
     val database = remember(account) { TuneMindDatabase.getInstance(context) }
     val dao = remember(database) { database.listeningHistoryDao() }
 
-    StudioFeatureWindow(onClose) {
-        ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay)
+    if (useDialog) {
+        StudioFeatureWindow(onClose) {
+            ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay, initialDate)
+        }
+    } else {
+        val theme = LocalAdaptiveTheme.current
+        BackHandler(onBack = onClose)
+        StudioAmbientBackground(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(theme.primaryBackground)
+        ) {
+            ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay, initialDate)
+        }
     }
 }
 
@@ -88,7 +108,8 @@ private fun ListeningStudioContent(
     vm: TuneMindViewModel?,
     recording: String,
     recordingLabel: String?,
-    onPlay: ((String, String, String?, String) -> Unit)?
+    onPlay: ((String, String, String?, String) -> Unit)?,
+    initialDate: LocalDate?
 ) {
     val context = LocalContext.current
     val theme = LocalAdaptiveTheme.current
@@ -98,10 +119,14 @@ private fun ListeningStudioContent(
     val today = LocalDate.now(zone)
     val repo = remember(dao, zone) { ListeningReviewRepository(dao, zone) }
     var tab by rememberSaveable { mutableStateOf(initialTab) }
-    var period by rememberSaveable {
-        mutableStateOf(if (recording.isEmpty() && initialTab != ListeningStudioTab.HISTORY) ListeningPeriod.WEEK else ListeningPeriod.HISTORY)
+    var period by rememberSaveable(initialDate?.toString()) {
+        mutableStateOf(when {
+            initialDate != null -> ListeningPeriod.DAY
+            recording.isEmpty() && initialTab != ListeningStudioTab.HISTORY -> ListeningPeriod.WEEK
+            else -> ListeningPeriod.HISTORY
+        })
     }
-    var date by rememberSaveable { mutableStateOf(today.toString()) }
+    var date by rememberSaveable(initialDate?.toString()) { mutableStateOf((initialDate ?: today).toString()) }
     var from by rememberSaveable { mutableStateOf(today.minusDays(6).toString()) }
     var to by rememberSaveable { mutableStateOf(today.toString()) }
     var pickRange by remember { mutableStateOf(false) }
@@ -149,6 +174,15 @@ private fun ListeningStudioContent(
     val dataScope = remember(activeRange, source, query, recording, groupKind, groupKey, dimension, byTime, revision, tab) { Any() }
     val currentDataScope by rememberUpdatedState(dataScope)
     val launchBusy = remember(dataScope) { mutableStateOf(false) }
+    var archiveCursors by remember(dates, source, query, recording, groupKind, groupKey, tab) {
+        mutableStateOf(emptyList<ArchiveCursor>())
+    }
+    val listState = rememberLazyListState()
+
+    suspend fun readArchivePage(cursor: ArchiveCursor?): List<CrossAppPlayLogEntity> = withContext(Dispatchers.IO) {
+        dao.page(activeRange.startMs, activeRange.endMs, source, query.trim().lowercase(Locale.ROOT), recording,
+            cursor?.timeMs ?: activeRange.endMs, cursor?.playId.orEmpty(), ARCHIVE_PAGE_SIZE + 1, groupKind, groupKey)
+    }
 
     fun launchWork(block: suspend () -> Unit) {
         scope.launch {
@@ -178,16 +212,31 @@ private fun ListeningStudioContent(
                         ranks = ranks + added
                         rankLimitReached = added.size < 50 || ranks.size >= 10_000
                     }
-                } else if (tab == ListeningStudioTab.HISTORY) {
-                    val last = timeline.lastOrNull() ?: return@launchWork
-                    val added = withContext(Dispatchers.IO) {
-                        dao.page(activeRange.startMs, activeRange.endMs, source, query.trim().lowercase(Locale.ROOT),
-                            recording, last.playedAtMs, last.playLogId, 50, groupKind, groupKey)
+                }
+            } finally {
+                changingPage = false
+            }
+        }
+    }
+
+    fun moveArchivePage(forward: Boolean) {
+        if (changingPage || loading) return
+        val nextCursors = if (forward) {
+            val last = timeline.lastOrNull() ?: return
+            archiveCursors + ArchiveCursor(last.playedAtMs, last.playLogId)
+        } else archiveCursors.dropLast(1)
+        val captured = dataScope
+        changingPage = true
+        launchWork {
+            try {
+                val rows = readArchivePage(nextCursors.lastOrNull())
+                if (currentDataScope === captured) {
+                    if (!forward || rows.isNotEmpty()) {
+                        archiveCursors = nextCursors
+                        timeline = rows.take(ARCHIVE_PAGE_SIZE)
+                        listState.scrollToItem(0)
                     }
-                    if (currentDataScope === captured) {
-                        timeline = timeline + added
-                        timelineHasMore = added.size == 50
-                    }
+                    timelineHasMore = rows.size > ARCHIVE_PAGE_SIZE
                 }
             } finally {
                 changingPage = false
@@ -258,11 +307,9 @@ private fun ListeningStudioContent(
                     }
                 }
                 ListeningStudioTab.HISTORY -> {
-                    timeline = withContext(Dispatchers.IO) {
-                        dao.page(activeRange.startMs, activeRange.endMs, source, query.trim().lowercase(Locale.ROOT),
-                            recording, activeRange.endMs, "", 50, groupKind, groupKey)
-                    }
-                    timelineHasMore = timeline.size == 50
+                    val rows = readArchivePage(archiveCursors.lastOrNull())
+                    timeline = rows.take(ARCHIVE_PAGE_SIZE)
+                    timelineHasMore = rows.size > ARCHIVE_PAGE_SIZE
                 }
                 ListeningStudioTab.MEMORIES -> {
                     review = withContext(Dispatchers.IO) { repo.review(activeRange, source, recording) }
@@ -344,6 +391,7 @@ private fun ListeningStudioContent(
         HorizontalDivider(color = theme.border)
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
+            state = listState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -430,9 +478,6 @@ private fun ListeningStudioContent(
                     }
                     items(timeline, key = { it.playLogId }) { row ->
                         StudioHistoryRow(row, zone, onEdit = { editing = row }, onPlay = onPlay)
-                    }
-                    if (timelineHasMore) item("history-more") {
-                        TextButton(enabled = !changingPage, onClick = ::loadNextPage) { Text("Load earlier plays") }
                     }
                     if (timeline.isEmpty() && !loading) item("empty-history") { StudioEmpty("No saved plays match these filters.") }
                 }
@@ -567,6 +612,15 @@ private fun ListeningStudioContent(
                 }
             }
         }
+        if (tab == ListeningStudioTab.HISTORY && (timelineHasMore || archiveCursors.isNotEmpty())) {
+            HorizontalDivider(color = theme.border)
+            HistoryPageNavigation(
+                label = "Page ${archiveCursors.size + 1}",
+                canGoBack = archiveCursors.isNotEmpty() && !changingPage && !loading,
+                canGoForward = timelineHasMore && !changingPage && !loading,
+                onBack = { moveArchivePage(false) }, onForward = { moveArchivePage(true) }
+            )
+        }
     }
 
     if (pickRange) StudioDateDialog(from, to, today, onClose = { pickRange = false }) { start, end ->
@@ -655,7 +709,7 @@ private fun ListeningStudioContent(
         }
     }
     importUndo?.let { batch ->
-        AlertDialog(onDismissRequest = { importUndo = null }, title = { Text("Undo this import?") },
+        com.tunemind.app.ui.components.StudioActionPage(onDismissRequest = { importUndo = null }, title = { Text("Undo this import?") },
             text = { Text("Remove the ${batch.rows} plays added by this import.") },
             confirmButton = { TextButton(onClick = {
                 importUndo = null

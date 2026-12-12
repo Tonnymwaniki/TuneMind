@@ -210,8 +210,8 @@ DROP POLICY IF EXISTS "Users can manage own agent_interventions" ON public.agent
 CREATE POLICY "Users can manage own agent_interventions"
     ON public.agent_interventions FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 -- ─── 3. Synced Cross-App Listening Events & Permanent User Library ───────────
 CREATE TABLE IF NOT EXISTS public.listening_events (
@@ -259,8 +259,8 @@ DROP POLICY IF EXISTS "Users can manage own listening_events" ON public.listenin
 CREATE POLICY "Users can manage own listening_events"
     ON public.listening_events FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 -- ─── 4. Evolving User Taste Genome ────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.user_taste_genome (
@@ -294,8 +294,8 @@ DROP POLICY IF EXISTS "Users can manage own user_taste_genome" ON public.user_ta
 CREATE POLICY "Users can manage own user_taste_genome"
     ON public.user_taste_genome FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 -- ─── 5. User Support & Bug Feedback Reports ───────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.support_feedback (
@@ -329,16 +329,14 @@ CREATE INDEX IF NOT EXISTS idx_support_feedback_user_created
 ALTER TABLE public.support_feedback ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Users can submit support feedback" ON public.support_feedback;
-CREATE POLICY "Users can submit support feedback"
-    ON public.support_feedback FOR INSERT
-    TO authenticated, anon
-    WITH CHECK (char_length(message) BETWEEN 1 AND 5000);
+REVOKE INSERT ON public.support_feedback FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON public.support_feedback TO service_role;
 
 DROP POLICY IF EXISTS "Users can view own support feedback" ON public.support_feedback;
 CREATE POLICY "Users can view own support feedback"
     ON public.support_feedback FOR SELECT
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 -- ─── 6. Self-Learning Discovery: Per-User Contextual Taste Weights ────────────
 CREATE TABLE IF NOT EXISTS public.ml_user_taste_models (
@@ -371,8 +369,8 @@ DROP POLICY IF EXISTS "Users can manage own ml_user_taste_models" ON public.ml_u
 CREATE POLICY "Users can manage own ml_user_taste_models"
     ON public.ml_user_taste_models FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 -- ─── 7. Self-Learning Discovery: Daily Drop Slate & Outcomes ──────────────────
 CREATE TABLE IF NOT EXISTS public.discovery_recommendation_outcomes (
@@ -435,8 +433,8 @@ DROP POLICY IF EXISTS "Users can manage own discovery_recommendation_outcomes" O
 CREATE POLICY "Users can manage own discovery_recommendation_outcomes"
     ON public.discovery_recommendation_outcomes FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 -- ─── 8. Shared Acoustic Telemetry Cache ───────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.acoustic_telemetry (
@@ -519,8 +517,8 @@ DROP POLICY IF EXISTS "Users can manage own cross_app_track_library" ON public.c
 CREATE POLICY "Users can manage own cross_app_track_library"
     ON public.cross_app_track_library FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 -- ─── 10. Encrypted Spotify PKCE Cloud Persistence (Never Reconnect Again) ─────
 CREATE TABLE IF NOT EXISTS public.user_spotify_connections (
@@ -707,22 +705,22 @@ DROP POLICY IF EXISTS "Users can manage own track_cards" ON public.track_cards;
 CREATE POLICY "Users can manage own track_cards"
     ON public.track_cards FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 DROP POLICY IF EXISTS "Users can manage own track_play_events" ON public.track_play_events;
 CREATE POLICY "Users can manage own track_play_events"
     ON public.track_play_events FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 DROP POLICY IF EXISTS "Users can manage own user_playlists" ON public.user_playlists;
 CREATE POLICY "Users can manage own user_playlists"
     ON public.user_playlists FOR ALL
     TO authenticated
-    USING (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id))
-    WITH CHECK (auth.uid()::text = user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(user_id));
+    USING (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id))
+    WITH CHECK (auth.uid()::text = user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(user_id));
 
 DROP POLICY IF EXISTS "Users can manage own user_playlist_items" ON public.user_playlist_items;
 CREATE POLICY "Users can manage own user_playlist_items"
@@ -732,14 +730,14 @@ CREATE POLICY "Users can manage own user_playlist_items"
         EXISTS (
             SELECT 1 FROM public.user_playlists p
             WHERE p.id = playlist_id
-              AND (auth.uid()::text = p.user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(p.user_id))
+              AND (auth.uid()::text = p.user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(p.user_id))
         )
     )
     WITH CHECK (
         EXISTS (
             SELECT 1 FROM public.user_playlists p
             WHERE p.id = playlist_id
-              AND (auth.uid()::text = p.user_id OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = LOWER(p.user_id))
+              AND (auth.uid()::text = p.user_id OR LOWER(NULLIF(auth.jwt() ->> 'email', '')) = LOWER(p.user_id))
         )
     );
 

@@ -1,5 +1,6 @@
-import { EventStore } from './EventStore';
-import { validateEvent, ListeningEvent } from './EventValidator';
+import { EventStore, StoredEvent } from './EventStore';
+import { validateEvent } from './EventValidator';
+import { isPlaybackAdvertisement } from './playbackAdvertisement';
 
 /**
  * EventIngestionService — receives validated events and persists them.
@@ -27,8 +28,8 @@ export class EventIngestionService {
    * @returns Summary of accepted and rejected events.
    */
   async ingestBatch(events: unknown[], ownerId?: string): Promise<IngestResult> {
-    const accepted: string[] = [];
     const rejected: RejectedEvent[] = [];
+    const pending: Array<Omit<StoredEvent, 'ingested_at'>> = [];
 
     for (const input of events) {
       const event = input && typeof input === 'object' && !Array.isArray(input)
@@ -37,6 +38,7 @@ export class EventIngestionService {
       if (event) {
         if (ownerId) event.userId = ownerId;
         delete event.receivedAt;
+        if (isPlaybackAdvertisement(event.previousTrack, event.mediaSource)) delete event.previousTrack;
         // Older Android builds send an empty source for listener lifecycle events.
         if ((event.eventType === 'OBSERVATION_STARTED' || event.eventType === 'OBSERVATION_STOPPED') &&
           event.mediaSource === '') {
@@ -45,40 +47,31 @@ export class EventIngestionService {
       }
       const validation = validateEvent(event);
 
-      if (!validation.valid) {
+      if (!validation.event) {
         const eventId = typeof event?.eventId === 'string' ? event.eventId : '(unknown)';
         rejected.push({ eventId, errors: validation.errors, retryable: false });
         continue;
       }
 
-      const typed = event as unknown as ListeningEvent;
+      const typed = validation.event;
       const receivedAt = new Date().toISOString();
-
-      try {
-        this.store.insert(
-          typed.eventId,
-          typed.userId,
-          typed.sessionId,
-          typed.deviceId,
-          typed.schemaVersion,
-          typed.eventType,
-          typed.occurredAt,
-          receivedAt,
-          typed.mediaSource,
-          JSON.stringify({ ...typed, receivedAt }),
-        );
-
-        // Every valid event is acknowledged by eventId, whether newly inserted
-        // or already stored (idempotent duplicate). This lets the Android client
-        // mark the event synced once this store has saved it for the verified owner.
-        accepted.push(typed.eventId);
-      } catch (err) {
-        console.error(`[EventIngestionService] Persistence failure for event ${typed.eventId}:`, err);
-        rejected.push({ eventId: typed.eventId, errors: ['Internal persistence error'], retryable: true });
-      }
+      pending.push({
+        event_id: typed.eventId, user_id: typed.userId, session_id: typed.sessionId, device_id: typed.deviceId,
+        schema_version: typed.schemaVersion, event_type: typed.eventType, occurred_at: typed.occurredAt,
+        received_at: receivedAt, media_source: typed.mediaSource, payload_json: JSON.stringify({ ...typed, receivedAt })
+      });
     }
 
-    return { accepted, rejected };
+    try {
+      this.store.insertBatch(pending);
+      return { accepted: pending.map(event => event.event_id), rejected };
+    } catch {
+      console.error('[EventIngestionService] Could not commit the validated event batch');
+      for (const event of pending) {
+        rejected.push({ eventId: event.event_id, errors: ['Internal persistence error'], retryable: true });
+      }
+      return { accepted: [], rejected };
+    }
   }
 
   /** Expose the store for testing / debug inspection. */

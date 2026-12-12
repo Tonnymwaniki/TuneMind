@@ -15,8 +15,7 @@ import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore'
 import { TrackCardStore } from '../storage/TrackCardStore';
 import { DopamineVaultEngine } from '../vault/DopamineVaultEngine';
 import { DopamineVaultStore } from '../vault/DopamineVaultStore';
-import { callGeminiMessagesWithTools, isGeminiActive } from './GeminiAdapter';
-import { callOpenAIMessagesWithTools, isOpenAIActive } from './OpenAIAdapter';
+import { callGeminiHydrogenWithTools, HYDROGEN_MODEL } from './GeminiHydrogen';
 import {
   musicGraphDeclarations,
   musicGraphTools,
@@ -574,20 +573,6 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       };
     }
 
-    if (!isGeminiActive() && !isOpenAIActive()) {
-      return {
-        status: 'error',
-        model_used: 'unconfigured',
-        reply_text: 'No AI reasoning API key is configured on the backend yet (`GEMINI_API_KEY`).',
-        display_mode: 'none',
-        reasoning_steps: ['Checked AI provider configuration (missing API key)'],
-        candidate_tracks: [],
-        chart_entries: [],
-        playlist_tracks: [],
-        follow_up_suggestions: []
-      };
-    }
-
     const userId = SupabaseIntelligenceStore.normalizeUserId(req.user_id, req.user_email);
     const supabaseOverride =
       req.supabase_url && req.supabase_anon_key
@@ -640,7 +625,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     ].join('\n');
 
     let finalDecision: any = null;
-    let modelUsed = isGeminiActive() ? 'gemini-flash-lite-latest' : 'gpt-4o';
+    let modelUsed = HYDROGEN_MODEL;
     let lastPlainText = '';
     const turnStartedMs = Date.now();
 
@@ -651,12 +636,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         label: step === 0 ? 'Reasoning across your TuneMind context…' : 'Synthesizing verified findings…'
       });
 
-      let response: any;
-      if (isGeminiActive()) {
-        response = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 1600, signal ? { signal } : undefined);
-      } else {
-        response = await callOpenAIMessagesWithTools(systemPrompt, messages, tools, 1600, signal ? { signal } : undefined);
-      }
+      const response: any = await callGeminiHydrogenWithTools(systemPrompt, messages, tools, 4096, { signal });
       modelUsed = response?.model || modelUsed;
       signal?.throwIfAborted();
       const contentBlocks = Array.isArray(response?.content) ? response.content : [];
@@ -684,10 +664,10 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       const toolResults = await Promise.all(
         toolUseBlocks.map(async (toolCall: any) => {
           const toolName = String(toolCall.name || '');
-          if (readOnly && writeTools.has(toolName)) {
+          if (!tools.some(tool => tool.name === toolName)) {
             return {
               type: 'tool_result', tool_use_id: toolCall.id, name: toolName,
-              content: JSON.stringify({ error: 'This reply can use read-only tools.' }),
+              content: JSON.stringify({ error: 'This tool is unavailable for this reply.' }),
             };
           }
           const toolInput = toolCall.input || {};

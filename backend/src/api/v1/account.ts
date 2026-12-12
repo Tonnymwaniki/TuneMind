@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { getLiveSupabaseClient, getSupabaseAdminClient, isServiceRoleConfigured } from '../../config/supabase';
+import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
 import { requireAuth } from '../../middleware/authMiddleware';
 import { EventStore } from '../../domain/events/EventStore';
 import { AccountMetadataCache } from '../../domain/storage/AccountMetadataCache';
@@ -67,7 +67,11 @@ router.delete('/', requireAuth, async (req: Request, res: Response) => {
 
   try {
     const adminClient = getSupabaseAdminClient();
-    const dbClient = adminClient || getLiveSupabaseClient();
+    if (!adminClient) {
+      res.status(503).json({ error: 'Account deletion is temporarily unavailable.' });
+      return;
+    }
+    const dbClient = adminClient;
 
     if (dbClient) {
       // Delete user-owned rows keyed by text user_id (supports both UUID and legacy email identifiers)
@@ -173,28 +177,19 @@ router.delete('/', requireAuth, async (req: Request, res: Response) => {
       }
     }
 
-    // Delete auth.users record when service role key is present
-    let authUserDeleted = false;
-    let authDeleteMessage = isServiceRoleConfigured()
-      ? 'Auth user deleted.'
-      : 'Profile and user tables deleted; set SUPABASE_SERVICE_ROLE_KEY on backend to also purge auth.users record automatically.';
-
-    if (adminClient) {
-      const { error: deleteAuthError } = await adminClient.auth.admin.deleteUser(user.id);
-      if (deleteAuthError) {
-        authDeleteMessage = `Admin deleteUser warning: ${deleteAuthError.message}`;
-        console.warn('[Account API]', authDeleteMessage);
-      } else {
-        authUserDeleted = true;
-      }
+    const { error: deleteAuthError } = await adminClient.auth.admin.deleteUser(user.id);
+    if (deleteAuthError) {
+      console.warn('[Account API] Cloud identity deletion could not be confirmed');
+      res.status(503).json({ error: 'Account deletion is temporarily unavailable.' });
+      return;
     }
     AccountMetadataCache.invalidate(user.id);
 
     res.status(200).json({
       status: 'deleted',
       user_id: user.id,
-      auth_user_deleted: authUserDeleted,
-      auth_message: authDeleteMessage,
+      auth_user_deleted: true,
+      auth_message: 'Auth user deleted.',
       wiped_tables: wipedTables,
       purged_storage_files: purgedStorageFiles,
       removed_local_events: removedLocalEvents,

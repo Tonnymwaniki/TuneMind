@@ -1,5 +1,10 @@
 package com.tunemind.app.ui.screens
 
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.tunemind.app.ui.theme.rememberReducedMotion
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.media.MediaPlayer
@@ -66,7 +71,6 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -308,7 +312,7 @@ fun AgentChatTabContent(
         }
     }
     deletingMoment?.let { moment ->
-        AlertDialog(
+        com.tunemind.app.ui.components.StudioActionPage(
             onDismissRequest = { deletingMoment = null },
             title = { Text("Delete this music moment?") },
             text = { Text(moment.title) },
@@ -992,18 +996,19 @@ fun AgentChatTabContent(
 @Composable
 private fun LiveReasoningStream(steps: List<AgentReasoningStep>) {
     val colors = LocalAdaptiveTheme.current
-    val step = steps.lastOrNull { !it.isCompleted } ?: steps.lastOrNull()
+    val active = steps.lastOrNull { !it.isCompleted }
+    val label = active?.label ?: if (steps.isEmpty()) "Waiting for a reply…" else "Preparing the reply…"
     Row(
-        modifier = Modifier.padding(vertical = 5.dp),
+        modifier = Modifier.padding(vertical = 5.dp).semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        CircularProgressIndicator(
+        if (!rememberReducedMotion()) CircularProgressIndicator(
             modifier = Modifier.size(14.dp),
             color = colors.primaryAccent,
             strokeWidth = 2.dp
         )
-        Text(step?.label ?: "Working on your reply…", color = colors.secondaryText, fontSize = 13.sp)
+        Text(label, color = colors.secondaryText, fontSize = 13.sp)
     }
 }
 

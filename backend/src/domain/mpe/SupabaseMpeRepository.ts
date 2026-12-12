@@ -20,7 +20,7 @@ export interface SupabaseOverride {
 
 function getClient(override?: SupabaseOverride) {
   return (
-    getSupabaseAdminClient(override?.supabaseUrl) ||
+    getSupabaseAdminClient() ||
     getLiveSupabaseClient(override?.supabaseUrl, override?.supabaseKey)
   );
 }

@@ -1,6 +1,7 @@
 import { normalizeKenyanMobile, PayHero } from './PayHero';
 
 const provider = new PayHero('fixture', 3, 'https://example.com/callback');
+const order = { id: 'server-order', reference: 'pay-123', amountKes: 10 };
 const success = { success: true, reference: 'pay-123', provider: 'm-pesa', status: 'SUCCESS', provider_reference: 'RECEIPT123' };
 const entry = { transaction_reference: 'pay-123', provider_reference: 'RECEIPT123', amount: 10, currency: 'KES', channel_id: 3 };
 const reply = (data: object) => new Response(JSON.stringify(data));
@@ -23,22 +24,38 @@ it('queues an STK with the server order reference and server price', async () =>
 
 it.each(['QUEUED', 'FAILED'])('does not consult the ledger or activate when status is %s', async status => {
   const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(reply({ ...success, status }));
-  await expect(provider.verify('pay-123', 10)).resolves.toEqual({ state: status === 'FAILED' ? 'failed' : 'pending' });
+  await expect(provider.verify(order)).resolves.toEqual({ state: status === 'FAILED' ? 'failed' : 'pending' });
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it('requires the authenticated receipt and exact amount', async () => {
   jest.spyOn(global, 'fetch').mockResolvedValueOnce(reply(success)).mockResolvedValueOnce(reply({ transactions: [entry] }));
-  await expect(provider.verify('pay-123', 10)).resolves.toEqual({ state: 'paid', receipt: 'RECEIPT123' });
+  await expect(provider.verify(order)).resolves.toEqual({ state: 'paid', receipt: 'RECEIPT123' });
+});
+
+it('verifies the order from authenticated status when PayHero returns its amount and external reference', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(reply({
+    ...success, reference: 'RECEIPT123', amount: order.amountKes, external_reference: order.id,
+  }));
+  await expect(provider.verify(order)).resolves.toEqual({ state: 'paid', receipt: 'RECEIPT123' });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it.each([{ amount: 9 }, { external_reference: 'different-order' }, { channel_id: 4 }])('rejects mismatching status fields: %j', async mismatch => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(reply({
+    ...success, amount: order.amountKes, external_reference: order.id, ...mismatch,
+  }));
+  await expect(provider.verify(order)).resolves.toEqual({ state: 'review' });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it.each([{ amount: 9 }, { channel_id: 4 }, { currency: 'USD' }])('holds mismatched ledger metadata for review: %j', async mismatch => {
   jest.spyOn(global, 'fetch').mockResolvedValueOnce(reply(success))
     .mockResolvedValueOnce(reply({ transactions: [{ ...entry, ...mismatch }] }));
-  await expect(provider.verify('pay-123', 10)).resolves.toEqual({ state: 'review' });
+  await expect(provider.verify(order)).resolves.toEqual({ state: 'review' });
 });
 
 it('holds a wrong provider reference without trusting the successful status', async () => {
   jest.spyOn(global, 'fetch').mockResolvedValue(reply({ ...success, reference: 'different' }));
-  await expect(provider.verify('pay-123', 10)).resolves.toEqual({ state: 'review' });
+  await expect(provider.verify(order)).resolves.toEqual({ state: 'review' });
 });

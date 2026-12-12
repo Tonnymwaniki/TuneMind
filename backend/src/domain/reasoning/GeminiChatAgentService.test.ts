@@ -1,5 +1,5 @@
 import { GeminiChatAgentService } from './GeminiChatAgentService';
-import * as GeminiAdapter from './GeminiAdapter';
+import * as GeminiAdapter from './GeminiHydrogen';
 import * as OpenAIAdapter from './OpenAIAdapter';
 import * as musicProfiles from '../../api/v1/musicProfiles';
 
@@ -19,8 +19,22 @@ describe('GeminiChatAgentService', () => {
     }
   });
 
+  it.each(['AbortError', 'TimeoutError'])('stops the research turn after %s during model work', async (reason) => {
+    const controller = new AbortController();
+    const provider = jest.spyOn(GeminiAdapter, 'callGeminiHydrogenWithTools')
+      .mockImplementationOnce(async (_system, _messages, _tools, _limit, options) => {
+        expect(options?.signal).toBe(controller.signal);
+        controller.abort(new DOMException('Interrupted fixture', reason));
+        return { model: 'fixture', content: [{ type: 'text', text: 'Late response' }] };
+      });
+    await expect(new GeminiChatAgentService().runChatTurn(
+      { user_id: 'test-user', message: 'Explain my music' }, undefined, undefined, controller.signal
+    )).rejects.toHaveProperty('name', reason);
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
   it('calls local device library tool and sets display_mode=none when answering pure text question', async () => {
-    jest.spyOn(GeminiAdapter, 'callGeminiMessagesWithTools')
+    jest.spyOn(GeminiAdapter, 'callGeminiHydrogenWithTools')
       .mockResolvedValueOnce({
         model: 'gemini-2.5-flash',
         content: [
@@ -87,7 +101,7 @@ describe('GeminiChatAgentService', () => {
       ]
     });
 
-    jest.spyOn(GeminiAdapter, 'callGeminiMessagesWithTools')
+    jest.spyOn(GeminiAdapter, 'callGeminiHydrogenWithTools')
       .mockResolvedValueOnce({
         model: 'gemini-2.5-flash',
         content: [
@@ -155,7 +169,7 @@ describe('GeminiChatAgentService', () => {
       ]
     });
 
-    jest.spyOn(GeminiAdapter, 'callGeminiMessagesWithTools')
+    jest.spyOn(GeminiAdapter, 'callGeminiHydrogenWithTools')
       .mockResolvedValueOnce({
         model: 'gemini-flash-lite-latest',
         content: [
@@ -241,7 +255,7 @@ describe('GeminiChatAgentService', () => {
     process.env.AI_PROVIDER = 'openai';
     try {
       const openAiSpy = jest.spyOn(OpenAIAdapter, 'callOpenAIMessagesWithTools');
-      jest.spyOn(GeminiAdapter, 'callGeminiMessagesWithTools').mockRejectedValueOnce(
+      jest.spyOn(GeminiAdapter, 'callGeminiHydrogenWithTools').mockRejectedValueOnce(
         new Error('Gemini HTTP 429: rate limit')
       );
 

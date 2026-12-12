@@ -49,7 +49,7 @@ interface EventQueueDao {
     @Query("SELECT COUNT(*) FROM event_queue")
     fun observeCount(): Flow<Int>
 
-    @Query("DELETE FROM event_queue WHERE sequence_number IN (SELECT sequence_number FROM event_queue ORDER BY sequence_number DESC LIMIT -1 OFFSET :keepCount)")
+    @Query("DELETE FROM event_queue WHERE (synced = 1 OR sync_rejected = 1) AND sequence_number IN (SELECT sequence_number FROM event_queue ORDER BY sequence_number DESC LIMIT -1 OFFSET :keepCount)")
     suspend fun pruneToLimit(keepCount: Int)
 
     @Query("DELETE FROM event_queue")

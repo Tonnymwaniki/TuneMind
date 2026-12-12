@@ -1,6 +1,8 @@
 import { EventIngestionService } from './EventIngestionService';
 import { EventStore } from './EventStore';
 import { validateEvent } from './EventValidator';
+import { TrackCardStore } from '../storage/TrackCardStore';
+import * as supabase from '../../config/supabase';
 import path from 'path';
 import fs from 'fs';
 
@@ -52,11 +54,63 @@ describe('EventIngestionService', () => {
   });
 
   // --- Valid events are accepted and persisted ---
+  test('keeps agent playback memory and observed tracks scoped to the account', () => {
+    store.recordAgentTrackAction('أغنية 🎵', 'owner-a');
+    store.recordAgentTrackAction('Chanson', 'owner-b');
+    expect(store.getRecentAgentTracks('owner-a')).toEqual(['أغنية 🎵']);
+    expect(store.getRecentAgentTracks('owner-b')).toEqual(['chanson']);
+    store.syncClientTracks([{ title: 'Visible', artist: 'Artist' }], 'owner-a');
+    store.syncClientTracks([{ title: 'Private', artist: 'Artist' }], 'owner-b');
+    expect(store.getRecentObservedTracks(50, 'owner-a').map(t => t.title)).toEqual(['Visible']);
+  });
+
   test('accepts and persists a valid event', async () => {
     const result = await service.ingestBatch([validEvent()]);
     expect(result.accepted).toEqual(['550e8400-e29b-41d4-a716-446655440000']);
     expect(result.rejected).toEqual([]);
     expect(store.count()).toBe(1);
+  });
+
+  test('permanently rejects ads and preserves real tracks and their stop boundaries', async () => {
+    const commercial = { title: 'Whatever the sponsor names it', artist: 'Sponsor', isAd: true };
+    const result = await service.ingestBatch([
+      validEvent({ track: commercial }),
+      validEvent({ track: { title: 'Advertisement!', artist: '' } }),
+      validEvent({ track: { title: 'Another title', trackId: 'spotify:ad:fixture' } }),
+      validEvent({ track: { title: 'Advertisement', artist: 'A real artist' }, previousTrack: commercial }),
+      validEvent({ eventId: 'a0000000-e29b-41d4-a716-446655440001', track: null, playback: { isPlaying: false, playbackStateCode: 1 } })
+    ]);
+    expect(result.rejected.map(row => row.retryable)).toEqual([false, false, false]);
+    expect(result.accepted).toHaveLength(2);
+    expect(store.listAll().map(event => JSON.parse(event.payload_json))).toEqual([
+      expect.objectContaining({ track: { title: 'Advertisement', artist: 'A real artist' } }),
+      expect.objectContaining({ track: null })
+    ]);
+    expect(JSON.parse(store.listAll()[0].payload_json)).not.toHaveProperty('previousTrack');
+  });
+
+  test('drops ads from older track card, play, and playlist sync payloads', async () => {
+    const admin = jest.spyOn(supabase, 'getSupabaseAdminClient').mockReturnValue(null);
+    const ad = { canonical_track_key: 'advertisement|unknown', title: 'Advertisement', artist: 'Unknown Artist' };
+    const song = { canonical_track_key: 'advertisement|artist', title: 'Advertisement', artist: 'A real artist' };
+    try {
+      const result = await TrackCardStore.syncSnapshot('ad-filter-fixture', {
+        track_cards: [ad, song],
+        play_events: [
+          { play_event_id: 'ad-event', canonical_track_key: ad.canonical_track_key, played_at_ms: 1000 },
+          { play_event_id: 'song-event', canonical_track_key: song.canonical_track_key, played_at_ms: 1000 }
+        ],
+        playlists: [{ id: 'ad-filter-playlist', name: 'Saved tracks', items: [
+          { ...ad, entry_id: 'ad-entry' }, { ...song, entry_id: 'song-entry' }
+        ] }]
+      });
+      expect(result).toMatchObject({ upsertedTrackCards: 1, insertedPlayEvents: 1, upsertedPlaylistItems: 1 });
+      const snapshot = await TrackCardStore.getSnapshot('ad-filter-fixture');
+      expect(snapshot.track_cards.map(card => card.artist)).toEqual(['A real artist']);
+    } finally {
+      admin.mockRestore();
+      TrackCardStore.clearInMemoryStateForTests();
+    }
   });
 
   test('uses the verified account, scopes duplicate IDs, and preserves legacy listener boundaries', async () => {
@@ -89,6 +143,26 @@ describe('EventIngestionService', () => {
       expect(store.count()).toBe(1);
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  test('writes a mixed batch once, discards out-of-contract data and acknowledges only after commit', async () => {
+    const first = validEvent({ unexpected: 'private fixture field' });
+    const second = validEvent({ eventId: 'a0000000-e29b-41d4-a716-446655440001' });
+    const disk = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('fixture disk failure'); });
+    try {
+      const failed = await service.ingestBatch([first, second]);
+      expect(failed.accepted).toEqual([]);
+      expect(failed.rejected.map(event => event.retryable)).toEqual([true, true]);
+      expect(store.count()).toBe(0);
+      expect((await service.ingestBatch([first, second])).accepted).toHaveLength(2);
+      expect(disk).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(store.listAll('user-1')[0].payload_json)).not.toHaveProperty('unexpected');
+      expect(store.listAll('other-account')).toEqual([]);
+      await service.ingestBatch([first, second]);
+      expect(disk).toHaveBeenCalledTimes(2);
+    } finally {
+      disk.mockRestore();
     }
   });
 

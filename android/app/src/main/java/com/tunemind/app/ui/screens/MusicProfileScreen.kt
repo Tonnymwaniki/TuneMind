@@ -445,14 +445,8 @@ fun MusicProfileScreen(
 
     // Native Full-Width Edit Profile Bottom Sheet
     if (showEditProfileDialog) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showEditProfileDialog = false },
-            sheetState = sheetState,
-            containerColor = theme.cardSurface,
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Edit listening profile", onBack = { showEditProfileDialog = false }, scroll = true) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -525,18 +519,12 @@ fun MusicProfileScreen(
 
     // Native Full-Width Add Genre or Artist Bottom Sheet
     if (showAddAnchorDialog) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
         val quickSuggestions = listOf(
             "Afrobeats", "Lo-Fi", "R&B", "Synthwave", "Indie Pop", "Jazz", "Amapiano", "Hip-Hop"
         ).filter { suggestion -> tasteAnchors.none { it.equals(suggestion, ignoreCase = true) } }
 
-        ModalBottomSheet(
-            onDismissRequest = { showAddAnchorDialog = false },
-            sheetState = sheetState,
-            containerColor = theme.cardSurface,
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Add a taste anchor", onBack = { showAddAnchorDialog = false }, scroll = true) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

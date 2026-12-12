@@ -260,6 +260,9 @@ class TuneMindListenerService : NotificationListenerService() {
             if (com.tunemind.app.domain.voice.AgentSettingsStore.isPrivateSessionEnabled(appContext)) {
                 return
             }
+            if (com.tunemind.app.media.MediaAdvertisementFilter.matches(
+                    observation.trackTitle, observation.trackArtist, observation.sourcePackage, observation.trackId
+                )) return
             getRepository(appContext).record(observation)
             com.tunemind.app.data.local.CrossAppPlayRecorder.getInstance(appContext)
                 .onObservation(observation)
@@ -394,10 +397,14 @@ class TuneMindListenerService : NotificationListenerService() {
         }
 
         fun dispatchPlaybackSnapshot(snap: com.tunemind.app.media.ActivePlaybackSnapshot) {
-            latestSnapshot = snap
-            onPlaybackSnapshotUpdated?.invoke(snap)
+            val visible = if (snap.isAdvertisement || com.tunemind.app.media.MediaAdvertisementFilter.matches(
+                    snap.title, snap.artist, snap.packageName
+                )) snap.copy(title = "", artist = "", album = null, positionMs = 0, durationMs = 0,
+                    isPlaying = false, playbackStateCode = 1, isAdvertisement = true) else snap
+            latestSnapshot = visible
+            onPlaybackSnapshotUpdated?.invoke(visible)
             snapshotListeners.forEach { listener ->
-                runCatching { listener.invoke(snap) }
+                runCatching { listener.invoke(visible) }
             }
         }
     }

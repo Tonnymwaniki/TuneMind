@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { createApp } from '../../app';
+import * as supabase from '../../config/supabase';
 
 async function request(baseUrl: string, path: string, opts: RequestInit = {}) {
   const res = await fetch(`${baseUrl}${path}`, { redirect: 'manual', ...opts });
@@ -33,6 +34,12 @@ describe('Public Wrap Landing Pages & Growth Analytics', () => {
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
+
+  beforeEach(() => {
+    jest.spyOn(supabase, 'getSupabaseAdminClient').mockReturnValue(null);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
 
   const validPayload = {
     snapshotVersion: 1,
@@ -95,11 +102,13 @@ describe('Public Wrap Landing Pages & Growth Analytics', () => {
     expect(page.text).toContain('og:image');
     expect(page.text).toContain('Discover your own musical story.');
     expect(page.text).toContain('Suzanna');
+    expect(page.headers.get('cache-control')).toBe('no-store');
 
     const og = await request(baseUrl, `/w/${slug}/og.svg`);
     expect(og.status).toBe(200);
     expect(og.headers.get('content-type')).toContain('image/svg+xml');
     expect(og.text).toContain('<svg');
+    expect(og.headers.get('cache-control')).toBe('no-store');
 
     const install = await request(baseUrl, `/w/${slug}/install`);
     expect(install.status).toBe(302);
@@ -121,6 +130,39 @@ describe('Public Wrap Landing Pages & Growth Analytics', () => {
     expect(okRevoke.status).toBe(200);
     const afterRevoke = await request(baseUrl, `/w/${slug}`);
     expect(afterRevoke.status).toBe(404);
+  });
+
+  it('keeps hosted reads authoritative and reports a failed revoke without changing the published record', async () => {
+    let stored: any = null;
+    let fail = false;
+    const update = jest.fn(() => ({ eq: () => ({ is: async () => ({ error: null }) }) }));
+    const upsert = jest.fn(async row => {
+      if (fail) return { error: { message: 'fixture write failed' } };
+      stored = structuredClone(row);
+      return { error: null };
+    });
+    const spy = jest.spyOn(supabase, 'getSupabaseAdminClient').mockReturnValue({ from: (table: string) =>
+      table === 'public_wrap_shares' ? {
+        upsert, update, select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: stored, error: null }) }) })
+      } : { insert: async () => ({ error: null }) }
+    } as any);
+    try {
+      const pub = await request(baseUrl, '/api/v1/wraps/public', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(validPayload) });
+      expect(pub.status).toBe(201);
+      const { slug, revokeToken } = pub.json;
+      expect((await request(baseUrl, `/w/${slug}`)).status).toBe(200);
+      expect(update).toHaveBeenCalledWith({ view_count: 1 });
+      expect(upsert).toHaveBeenCalledTimes(1);
+      fail = true;
+      expect((await request(baseUrl, `/api/v1/wraps/public/${slug}`, { method: 'DELETE',
+        headers: { 'X-Wrap-Revoke-Token': revokeToken } })).status).toBe(503);
+      expect(stored.revoked_at).toBeNull();
+      stored = { ...stored, revoked_at: new Date().toISOString() };
+      expect((await request(baseUrl, `/w/${slug}/og.svg`)).status).toBe(404);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('serves Android App Links assetlinks.json and aggregates privacy-preserving growth analytics', async () => {

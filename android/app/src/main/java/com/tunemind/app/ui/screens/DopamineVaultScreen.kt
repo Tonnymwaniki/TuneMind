@@ -24,11 +24,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -977,6 +975,7 @@ fun DopamineVaultScreen(
                                 playCount = accurateCount,
                                 showUnplayedLabel = true,
                                 isCurrentlyPlaying = isCurrentlyPlaying,
+                                statusBadge = if (currentTab == 0 && (song.freshCategory == DopamineVaultEngine.FreshCategory.COMEBACK || song.id.startsWith("comeback_"))) "Graduated" else null,
                                 appLabel = CrossAppPlayRecorder.resolveFriendlyPlayerName(song.sourcePackage),
                                 freshnessPercent = song.freshnessPercent,
                                 isCoolingDown = song.isCoolingDown,
@@ -1160,7 +1159,7 @@ private fun ManualVaultFreshPickerSheet(
     onDismiss: () -> Unit
 ) {
     val theme = LocalAdaptiveTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     var query by remember { mutableStateOf("") }
     val accent = if (isRestingMode) Color(0xFFFFB000) else theme.primaryAccent
 
@@ -1249,60 +1248,16 @@ private fun ManualVaultFreshPickerSheet(
         }.take(60)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF0E1420),
-        contentColor = Color(0xFFFAFAFA)
+    com.tunemind.app.ui.components.StudioFeaturePage(
+        title = if (isRestingMode) "Add songs to Resting" else "Add songs to Fresh",
+        onBack = onDismiss,
+        scroll = false
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.76f)
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isRestingMode) "Add Songs to Resting Vault" else "Add Songs to Fresh",
-                        color = Color(0xFFFAFAFA),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (isRestingMode) "Rest overplayed tracks to restore their spark" else "Pin songs from your library or recent plays into Fresh",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 12.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search recent plays or cross-app library...", color = Color.White.copy(alpha = 0.42f), fontSize = 13.sp) },
+                placeholder = { Text("Search your library and recent plays") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
@@ -1313,21 +1268,11 @@ private fun ManualVaultFreshPickerSheet(
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Color.White.copy(alpha = 0.05f),
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
-                    focusedBorderColor = accent.copy(alpha = 0.65f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.1f),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
-                ),
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
-
             LazyColumn(
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
                 items(filtered, key = { "${it.title}|${it.artist}|${it.trackId}" }) { item ->
                     val status = resolveTrackVaultStatus(item.title, item.artist, item.spotifyUri, item.trackId)

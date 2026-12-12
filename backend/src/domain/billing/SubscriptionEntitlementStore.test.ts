@@ -40,11 +40,11 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
     expect(proMonthly).toBeDefined();
     expect(proMonthly.trialDays).toBe(0);
     expect(proMonthly.globalPriceUsd).toContain('4.99');
-    expect(proMonthly.eastAfricaPriceKes).toContain('649');
+    expect(proMonthly.eastAfricaPriceKes).toContain('399');
 
     expect(ultraMonthly).toBeDefined();
     expect(ultraMonthly.globalPriceUsd).toContain('14.99');
-    expect(ultraMonthly.eastAfricaPriceKes).toContain('1,951');
+    expect(ultraMonthly.eastAfricaPriceKes).toContain('1,299');
 
     expect(voiceBoost).toBeDefined();
     expect(voiceBoost.globalPriceUsd).toBe('$1.99');

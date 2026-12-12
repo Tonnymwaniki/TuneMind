@@ -189,14 +189,16 @@ object TuneMindInAppPlayer {
     fun findMatchingLocalAudio(
         context: Context,
         title: String,
-        artist: String = ""
+        artist: String = "",
+        exactOnly: Boolean = false
     ): LocalAudioMatch? {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return null
         if (!PermissionUtils.hasAudioStoragePermission(context)) return null
 
-        val normTargetTitle = UniversalTrackResolver.normalizeTitleForExactMatch(cleanTitle)
-        val normTargetArtist = UniversalTrackResolver.normalizeTitleForExactMatch(artist)
+        val normalize = if (exactOnly) ::normalizeLocalAudioName else UniversalTrackResolver::normalizeTitleForExactMatch
+        val normTargetTitle = normalize(cleanTitle)
+        val normTargetArtist = normalize(artist)
         if (normTargetTitle.isBlank()) return null
 
         return try {
@@ -239,22 +241,23 @@ object TuneMindInAppPlayer {
                     val lowerTitle = fileTitle.lowercase()
                     if (lowerTitle.startsWith("aud-") || lowerTitle.startsWith("ptt-") || lowerTitle.contains("call_rec")) continue
 
-                    val normFileTitle = UniversalTrackResolver.normalizeTitleForExactMatch(fileTitle)
-                    val normFileArtist = UniversalTrackResolver.normalizeTitleForExactMatch(fileArtist)
+                    val normFileTitle = normalize(fileTitle)
+                    val normFileArtist = normalize(fileArtist)
 
                     val artistOk = normTargetArtist.isBlank() ||
                         normTargetArtist == "unknown artist" ||
                         normFileArtist == normTargetArtist ||
-                        normFileArtist.contains(normTargetArtist) ||
-                        normTargetArtist.contains(normFileArtist)
+                        (!exactOnly && normFileArtist.isNotBlank() &&
+                            (normFileArtist.contains(normTargetArtist) || normTargetArtist.contains(normFileArtist)))
 
                     if (normFileTitle == normTargetTitle && artistOk) {
+                        if (exactOnly && exactMatch != null) return null
                         val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(idIdx))
                         exactMatch = LocalAudioMatch(uri, fileTitle, fileArtist, fileAlbum, durMs)
-                        break
+                        if (!exactOnly) break
                     }
 
-                    if (containsMatch == null &&
+                    if (!exactOnly && containsMatch == null &&
                         normTargetTitle.length >= 4 &&
                         (normFileTitle.contains(normTargetTitle) || normTargetTitle.contains(normFileTitle)) &&
                         artistOk
@@ -271,6 +274,12 @@ object TuneMindInAppPlayer {
             null
         }
     }
+
+    private fun normalizeLocalAudioName(name: String): String =
+        java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC)
+            .lowercase()
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ")
+            .trim()
 
     /**
      * Queries local device music files from MediaStore for universal search & playback.

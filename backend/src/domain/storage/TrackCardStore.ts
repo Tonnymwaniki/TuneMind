@@ -1,6 +1,7 @@
 import { getSupabaseAdminClient } from '../../config/supabase';
 import { SongIdentityService } from '../identity/SongIdentityService';
 import { resolveCanonicalTrackIdentity } from '../identity/trackIdentity';
+import { isPlaybackAdvertisement } from '../events/playbackAdvertisement';
 
 export interface IncomingTrackCard {
   recording_id?: string;
@@ -185,9 +186,16 @@ function derivePlaylistOrigin(playlist: IncomingPlaylist): string {
 export class TrackCardStore {
   static async syncSnapshot(userId: string, payload: TrackCardSyncPayload): Promise<TrackCardSyncResult> {
     const cleanUserId = String(userId || '').trim();
-    const rawCards = Array.isArray(payload.track_cards) ? payload.track_cards : [];
-    const rawEvents = Array.isArray(payload.play_events) ? payload.play_events : [];
-    const rawPlaylists = Array.isArray(payload.playlists) ? payload.playlists : [];
+    const incomingCards = Array.isArray(payload.track_cards) ? payload.track_cards.filter(Boolean) : [];
+    const adKeys = new Set(incomingCards.filter(card => isPlaybackAdvertisement(card)).map(card => sanitizeKey(card.canonical_track_key)));
+    const isAdRow = (row: IncomingTrackCard | IncomingPlayEvent | IncomingPlaylistItem): boolean =>
+      isPlaybackAdvertisement(row) || adKeys.has(sanitizeKey(row.canonical_track_key));
+    const rawCards = incomingCards.filter(card => !isAdRow(card));
+    const rawEvents = Array.isArray(payload.play_events) ? payload.play_events.filter(event => event && !isAdRow(event)) : [];
+    const rawPlaylists = Array.isArray(payload.playlists) ? payload.playlists.filter(Boolean).map(playlist => ({
+      ...playlist,
+      items: Array.isArray(playlist.items) ? playlist.items.filter(item => item && !isAdRow(item)) : playlist.items
+    })) : [];
 
     // Ensure every play_event and playlist_item also guarantees a Track Card row exists
     const cardMap = new Map<string, IncomingTrackCard>();
@@ -244,7 +252,7 @@ export class TrackCardStore {
       const existingByKey = new Map<string, any>();
       const { data: existingRows, error: fetchErr } = await adminClient
         .from('track_cards')
-        .select('id, canonical_track_key, track_id, album, genre, duration_ms, spotify_uri, ytm_video_id, album_art_url, preview_url, primary_source_package, source_packages, verified_play_count, total_listened_ms, first_played_at, last_played_at, is_liked, is_in_vault')
+        .select('id, canonical_track_key, track_id, title, artist, album, genre, duration_ms, spotify_uri, ytm_video_id, album_art_url, preview_url, primary_source_package, source_packages, verified_play_count, total_listened_ms, first_played_at, last_played_at, is_liked, is_in_vault')
         .eq('user_id', cleanUserId);
 
       if (fetchErr) {
@@ -253,6 +261,7 @@ export class TrackCardStore {
       }
 
       for (const row of existingRows || []) {
+        if (isPlaybackAdvertisement(row) && !cardMap.has(sanitizeKey(row.canonical_track_key))) continue;
         existingByKey.set(sanitizeKey(row.canonical_track_key), row);
       }
 
@@ -606,8 +615,11 @@ export class TrackCardStore {
 
           return {
             source: 'supabase',
-            track_cards: pageCards as StoredTrackCardRecord[],
-            playlists: playlists || [],
+            track_cards: pageCards.filter(card => !isPlaybackAdvertisement(card)) as StoredTrackCardRecord[],
+            playlists: (playlists || []).map(playlist => ({
+              ...playlist,
+              user_playlist_items: (playlist.user_playlist_items || []).filter(item => !isPlaybackAdvertisement(item.track_card))
+            })),
             has_more: hasMore,
             next_offset: offset + pageCards.length
           };
@@ -765,7 +777,7 @@ export class TrackCardStore {
       try {
         const { data: cardRows } = await adminClient
           .from('track_cards')
-          .select('id, canonical_track_key, recording_id')
+          .select('id, canonical_track_key, recording_id, title, artist, track_id, spotify_uri, primary_source_package')
           .eq('user_id', cleanUserId)
           .or(
             canonicalTrackKey
@@ -773,7 +785,7 @@ export class TrackCardStore {
               : `recording_id.eq.${recordingId}`
           )
           .limit(5);
-        const cardIds = (cardRows || []).map((r: any) => String(r.id));
+        const cardIds = (cardRows || []).filter(row => !isPlaybackAdvertisement(row)).map(row => String(row.id));
         if (cardIds.length > 0) {
           const { data: evRows } = await adminClient
             .from('track_play_events')

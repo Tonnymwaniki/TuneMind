@@ -2,38 +2,31 @@ package com.tunemind.app.ui.screens
 
 import android.content.Intent
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tunemind.app.BuildConfig
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.domain.network.BackendEndpointManager
-import com.tunemind.app.ui.TuneMindViewModel
-import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.StudioAmbientBackground
-import com.tunemind.app.ui.components.StudioHairlineDivider
-import com.tunemind.app.ui.components.StudioSectionHeader
+import com.tunemind.app.ui.components.StudioDestinationRow
+import com.tunemind.app.ui.components.StudioFeatureHeader
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.util.PermissionUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,405 +37,162 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+private val feedbackCategories = listOf("Bug Report", "Player Detection", "Voice & Agent", "Feature Idea", "Account & Privacy", "Other")
+private val feedbackClient = OkHttpClient.Builder().callTimeout(18, TimeUnit.SECONDS).build()
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SupportFeedbackScreen(
-    vm: TuneMindViewModel,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLegal: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val theme = LocalAdaptiveTheme.current
-    val authManager = remember { TuneMindAuthSessionManager.getInstance(context) }
-    val authSession by authManager.sessionFlow.collectAsState()
+    val scope = rememberCoroutineScope()
+    val auth = remember(context) { TuneMindAuthSessionManager.getInstance(context) }
+    val session by auth.sessionFlow.collectAsState()
+    var category by rememberSaveable(session.userId) { mutableStateOf(feedbackCategories.first()) }
+    var message by rememberSaveable(session.userId) { mutableStateOf("") }
+    var includeDiagnostics by rememberSaveable(session.userId) { mutableStateOf(false) }
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    var result by rememberSaveable(session.userId) { mutableStateOf<String?>(null) }
+    var failed by rememberSaveable(session.userId) { mutableStateOf(false) }
 
-    val neonCyan = theme.primaryAccent
-    val safeGreen = Color(0xFF10B981)
-    val warnAmber = Color(0xFFF59E0B)
-
-    val categories = listOf("Bug Report", "Player Detection", "Voice & Agent", "Feature Idea", "Other")
-    var selectedCategory by remember { mutableStateOf(categories.first()) }
-    var messageText by remember { mutableStateOf("") }
-    var includeDiagnostics by remember { mutableStateOf(true) }
-    var isSubmitting by remember { mutableStateOf(false) }
-    var submitStatus by remember { mutableStateOf<String?>(null) }
-    var showEmailFallback by remember { mutableStateOf(false) }
-
-    var expandedGuideIdx by remember { mutableStateOf(0) }
-
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = Color(0xFFFAFAFA),
-        unfocusedTextColor = Color(0xFFFAFAFA),
-        focusedContainerColor = theme.cardSurface.copy(alpha = 0.92f),
-        unfocusedContainerColor = theme.cardSurface.copy(alpha = 0.68f),
-        focusedBorderColor = neonCyan,
-        unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
-        focusedLabelColor = neonCyan,
-        unfocusedLabelColor = Color.White.copy(alpha = 0.56f),
-        cursorColor = neonCyan
-    )
-
-    fun launchEmailShareFallback() {
-        val body = buildString {
-            appendLine("Category: $selectedCategory")
-            appendLine()
-            appendLine(messageText.trim())
-            if (includeDiagnostics) {
-                appendLine()
-                appendLine("--- Diagnostics ---")
-                appendLine("App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})")
-                appendLine("Notification Access: ${PermissionUtils.hasNotificationListenerPermission(context)}")
-                appendLine("Battery Unrestricted: ${PermissionUtils.isIgnoringBatteryOptimizations(context)}")
-                appendLine("Mic Permission: ${PermissionUtils.hasMicrophonePermission(context)}")
-            }
+    fun send() {
+        val clean = message.trim()
+        if (sending || clean.length !in 3..4000) return
+        val owner = session.userId
+        val payload = JSONObject().put("category", category).put("message", clean)
+        if (includeDiagnostics) {
+            payload.put("diagnostics", JSONObject()
+                .put("app_version", BuildConfig.VERSION_NAME)
+                .put("version_code", BuildConfig.VERSION_CODE)
+                .put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                .put("android_release", Build.VERSION.RELEASE)
+                .put("has_notification_access", PermissionUtils.hasNotificationListenerPermission(context))
+                .put("has_mic_permission", PermissionUtils.hasMicrophonePermission(context))
+                .put("battery_unrestricted", PermissionUtils.isIgnoringBatteryOptimizations(context)))
         }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "TuneMind Support: $selectedCategory")
-            putExtra(Intent.EXTRA_TEXT, body)
-        }
-        runCatching {
-            context.startActivity(
-                Intent.createChooser(intent, "Send Feedback").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-        }
-    }
-
-    fun submitFeedback() {
-        val cleanMsg = messageText.trim()
-        if (cleanMsg.length < 6) {
-            submitStatus = "Please describe what happened (at least a few words)."
-            return
-        }
-        isSubmitting = true
-        submitStatus = null
-        showEmailFallback = false
-
+        sending = true
+        result = null
+        focusManager.clearFocus()
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(10, TimeUnit.SECONDS)
-                        .readTimeout(12, TimeUnit.SECONDS)
+            val persisted = try {
+                withContext(Dispatchers.IO) {
+                    val token = auth.ensureFreshAccessToken()
+                    if (auth.sessionFlow.value.userId != owner) return@withContext false
+                    val base = BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
+                    val req = Request.Builder().url("$base/api/v1/support/feedback")
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
                         .build()
-
-                    val payload = JSONObject().apply {
-                        put("category", selectedCategory)
-                        put("message", cleanMsg)
-                        put("user_email", authSession.email)
-                        put("user_id", authSession.userId)
-                        if (includeDiagnostics) {
-                            put("diagnostics", JSONObject().apply {
-                                put("app_version", BuildConfig.VERSION_NAME)
-                                put("version_code", BuildConfig.VERSION_CODE)
-                                put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-                                put("android_release", Build.VERSION.RELEASE)
-                                put("has_notification_access", PermissionUtils.hasNotificationListenerPermission(context))
-                                put("has_mic_permission", PermissionUtils.hasMicrophonePermission(context))
-                                put("battery_unrestricted", PermissionUtils.isIgnoringBatteryOptimizations(context))
-                            })
-                        }
+                    feedbackClient.newCall(req).execute().use {
+                        it.isSuccessful && JSONObject(it.body?.string().orEmpty()).optBoolean("persisted")
                     }
-
-                    val accessToken = authManager.getAccessToken()
-                    val reqBuilder = Request.Builder()
-                        .url("$baseUrl/api/v1/support/feedback")
-                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    if (accessToken.isNotBlank()) {
-                        reqBuilder.header("Authorization", "Bearer $accessToken")
-                    }
-                    client.newCall(reqBuilder.build()).execute().use { resp ->
-                        resp.isSuccessful
-                    }
-                }.getOrDefault(false)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            } finally {
+                sending = false
             }
-
-            isSubmitting = false
-            if (result) {
-                messageText = ""
-                submitStatus = "Thanks! Your feedback was sent to the TuneMind team."
-            } else {
-                submitStatus = "Couldn't reach the support server right now — you can send this report via your email or share app below."
-                showEmailFallback = true
-            }
+            if (auth.sessionFlow.value.userId != owner) return@launch
+            failed = !persisted
+            if (persisted) message = ""
+            result = if (persisted) "Feedback sent." else "Delivery could not be confirmed. You can retry or share a copy."
         }
     }
 
+    androidx.activity.compose.BackHandler(enabled = showHelp) { showHelp = false }
     StudioAmbientBackground {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            StudioFeatureHeader(
+                title = if (showHelp) "Troubleshooting" else "Help & feedback",
+                onBack = { if (showHelp) showHelp = false else onBack() },
+                actions = { if (!showHelp) TextButton(onClick = { showHelp = true }) { Text("Help") } },
+                modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth()
+            )
+            Column(
+                Modifier.widthIn(max = 680.dp).fillMaxWidth().weight(1f)
+                    .verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color(0xFFF8FAFC)
-                    )
-                }
-                Text(
-                    text = "Help & Feedback",
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 1. Troubleshooting Guides
-            SoftGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    StudioSectionHeader(title = "Quick Troubleshooting")
-                    Spacer(modifier = Modifier.height(6.dp))
-                    StudioHairlineDivider()
-
-                    TroubleshootingGuideItem(
-                        title = "Hybrid playback or app handoff needs setup",
-                        steps = "1. Toggle 'Never Leave TuneMind' in Settings if you want 100% in-app playback or 30s previews.\n2. Keep Built-In Audio Player on so local files and Audius streams play directly inside TuneMind.\n3. Confirm Notification Access is enabled so Boomplay, YouTube Music, Spotify, and Audiomack sessions stay synchronized.",
-                        expanded = expandedGuideIdx == 0,
-                        accent = safeGreen,
-                        actionLabel = "Open Settings",
-                        onToggle = { expandedGuideIdx = if (expandedGuideIdx == 0) -1 else 0 },
-                        onAction = onOpenSettings
-                    )
-                    StudioHairlineDivider()
-
-                    TroubleshootingGuideItem(
-                        title = "Music detection stopped tracking songs",
-                        steps = "1. Verify Notification Access is enabled for TuneMind.\n2. If already enabled after an app update, toggle it off and back on once to refresh Android's listener binding.",
-                        expanded = expandedGuideIdx == 1,
-                        accent = neonCyan,
-                        actionLabel = "Notification Access",
-                        onToggle = { expandedGuideIdx = if (expandedGuideIdx == 1) -1 else 1 },
-                        onAction = {
-                            PermissionUtils.openNotificationListenerSettings(context)
-                        }
-                    )
-                    StudioHairlineDivider()
-
-                    TroubleshootingGuideItem(
-                        title = "Background sync pauses on Samsung / Xiaomi / Tecno",
-                        steps = "1. Set Battery usage for TuneMind to Unrestricted.\n2. On Xiaomi/Tecno/Oppo devices, also allow Auto-start in your phone's Security/Battery manager.",
-                        expanded = expandedGuideIdx == 2,
-                        accent = warnAmber,
-                        actionLabel = "Battery Settings",
-                        onToggle = { expandedGuideIdx = if (expandedGuideIdx == 2) -1 else 2 },
-                        onAction = { vm.requestIgnoreBatteryOptimization(context) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // 2. Bug Report & Feedback Form
-            SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = theme.primaryAccent) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StudioSectionHeader(title = "Send Feedback or Report a Bug")
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        categories.forEach { cat ->
-                            val selected = selectedCategory == cat
-                            Surface(
-                                shape = RoundedCornerShape(28.dp),
-                                color = if (selected) neonCyan.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) neonCyan.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f)
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(28.dp))
-                                    .clickable { selectedCategory = cat }
-                            ) {
-                                Text(
-                                    text = cat,
-                                    color = if (selected) neonCyan else Color.White.copy(alpha = 0.72f),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
-                            }
+                if (showHelp) {
+                    SupportTopic("Missing plays", "Open Settings → Music Detection and verify notification access. Use Listening health to test a supported player.")
+                    SupportTopic("Tracking stops with the screen off", "Check Background Battery in Settings if Android is pausing TuneMind.")
+                    SupportTopic("A song opens in another app", "Tap Play in the music app after TuneMind opens the track or its search results. For downloads, enable Local Audio Library in Settings.")
+                    StudioDestinationRow("Open Settings", onClick = onOpenSettings)
+                    StudioDestinationRow("Privacy policy", onClick = onOpenLegal)
+                } else {
+                    Text("Send feedback", style = MaterialTheme.typography.headlineMedium, color = theme.primaryText)
+                    Text("Tell us what you were doing and what you expected to happen.", color = theme.secondaryText)
+                    Text("Category", style = MaterialTheme.typography.titleSmall, color = theme.primaryText)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        feedbackCategories.forEach { choice ->
+                            FilterChip(selected = category == choice, onClick = { category = choice },
+                                label = { Text(choice) }, enabled = !sending)
                         }
                     }
-
                     OutlinedTextField(
-                        value = messageText,
-                        onValueChange = {
-                            messageText = it
-                            submitStatus = null
-                        },
-                        label = { Text("What happened or what would you like improved?") },
-                        minLines = 4,
-                        maxLines = 7,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
+                        value = message, onValueChange = { message = it; result = null; failed = false },
+                        modifier = Modifier.fillMaxWidth(), enabled = !sending,
+                        label = { Text("Your feedback") }, minLines = 8, maxLines = 14,
+                        supportingText = { Text("${message.length} / 4000") }, isError = message.length > 4000
                     )
-
+                    HorizontalDivider(color = theme.border)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { includeDiagnostics = !includeDiagnostics },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                            .toggleable(includeDiagnostics, enabled = !sending, role = Role.Switch) { includeDiagnostics = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(
-                                text = "Include device diagnostics",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFFF8FAFC)
-                            )
-                            Text(
-                                text = "Adds app version, phone model & permission health (${Build.MODEL})",
-                                fontSize = 11.5.sp,
-                                color = Color.White.copy(alpha = 0.56f)
-                            )
+                        Column(Modifier.weight(1f)) {
+                            Text("Include device diagnostics", color = theme.primaryText)
+                            Text("App version, phone model and permission status.", color = theme.secondaryText, style = MaterialTheme.typography.bodySmall)
                         }
-                        Switch(
-                            checked = includeDiagnostics,
-                            onCheckedChange = { includeDiagnostics = it }
-                        )
-                    }
-
-                    if (!submitStatus.isNullOrBlank()) {
-                        Text(
-                            text = submitStatus!!,
-                            color = if (showEmailFallback) warnAmber else safeGreen,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    Button(
-                        onClick = { submitFeedback() },
-                        enabled = !isSubmitting,
-                        shape = RoundedCornerShape(28.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = neonCyan,
-                            contentColor = Color(0xFF0D0D0D)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isSubmitting) "Sending…" else "Send Feedback",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    if (showEmailFallback) {
-                        OutlinedButton(
-                            onClick = { launchEmailShareFallback() },
-                            shape = RoundedCornerShape(28.dp),
-                            border = BorderStroke(1.dp, warnAmber.copy(alpha = 0.52f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                        ) {
-                            Icon(Icons.Rounded.Email, contentDescription = null, tint = warnAmber, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Send via Email / Share Sheet", color = warnAmber, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        }
+                        Switch(checked = includeDiagnostics, onCheckedChange = null, enabled = !sending)
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            TextButton(
-                onClick = onOpenLegal,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Text(
-                    text = "View Privacy Policy & Terms",
-                    color = Color.White.copy(alpha = 0.65f),
-                    fontSize = 13.sp
-                )
+            if (!showHelp) {
+                HorizontalDivider(color = theme.border)
+                Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    result?.let {
+                        Text(it, modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            color = if (failed) theme.error else theme.primaryText)
+                    }
+                    Button(onClick = ::send, enabled = !sending && message.trim().length in 3..4000,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text(if (sending) "Sending…" else if (failed) "Retry" else "Send feedback")
+                    }
+                    if (failed && message.isNotBlank()) {
+                        TextButton(modifier = Modifier.align(Alignment.CenterHorizontally), onClick = {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "TuneMind feedback")
+                                putExtra(Intent.EXTRA_TEXT, message.trim())
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(share, "Share feedback")) }
+                        }) { Text("Share a copy") }
+                    }
+                }
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
 
 @Composable
-private fun TroubleshootingGuideItem(
-    title: String,
-    steps: String,
-    expanded: Boolean,
-    accent: Color,
-    actionLabel: String,
-    onToggle: () -> Unit,
-    onAction: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(vertical = 12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFF8FAFC),
-                modifier = Modifier.weight(1f).padding(end = 8.dp)
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.6f)
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier.padding(top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = steps,
-                    fontSize = 12.5.sp,
-                    color = Color.White.copy(alpha = 0.68f),
-                    lineHeight = 18.sp
-                )
-                OutlinedButton(
-                    onClick = onAction,
-                    shape = RoundedCornerShape(28.dp),
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(actionLabel, color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
+private fun SupportTopic(title: String, description: String) {
+    val theme = LocalAdaptiveTheme.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = theme.primaryText)
+        Text(description, color = theme.secondaryText, style = MaterialTheme.typography.bodyMedium)
     }
 }

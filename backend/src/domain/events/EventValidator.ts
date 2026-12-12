@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { isPlaybackAdvertisement } from './playbackAdvertisement';
 
 const eventTypes = [
   'PLAYBACK_STATE_CHANGED',
@@ -65,6 +66,7 @@ export interface ValidationResult {
   errors: string[];
   clockSkewDetected: boolean;
   skewMs?: number;
+  event?: ListeningEvent;
 }
 
 const measurement = z.number().int().nonnegative().nullable().optional();
@@ -119,6 +121,14 @@ export function validateEvent(event: unknown): ValidationResult {
   }
 
   const source = parsed.data.mediaSource.toLowerCase();
+  const raw = event as Record<string, unknown>;
+  if (isPlaybackAdvertisement(raw) || isPlaybackAdvertisement(raw.track, source) || isPlaybackAdvertisement(raw.playback, source)) {
+    return {
+      valid: false,
+      errors: ['Advertisements are excluded from TuneMind listening events'],
+      clockSkewDetected: false
+    };
+  }
   if (excludedSourceTerms.some(term => source.includes(term))) {
     return {
       valid: false,
@@ -127,5 +137,5 @@ export function validateEvent(event: unknown): ValidationResult {
     };
   }
 
-  return { valid: true, errors: [], clockSkewDetected: false };
+  return { valid: true, errors: [], clockSkewDetected: false, event: parsed.data };
 }

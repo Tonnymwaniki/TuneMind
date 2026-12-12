@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,10 +81,11 @@ fun StudioFeaturePage(
     title: String,
     onBack: () -> Unit,
     actions: (@Composable RowScope.() -> Unit)? = null,
+    scroll: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     StudioFeatureWindow(onBack) {
-        StudioPageContent(title, onBack, actions, content)
+        StudioPageContent(title, onBack, actions, scroll, content)
     }
 }
 
@@ -94,7 +96,7 @@ fun StudioScreenPage(
     content: @Composable ColumnScope.() -> Unit
 ) {
     StudioAmbientBackground {
-        StudioPageContent(title, onBack, null, content)
+        StudioPageContent(title, onBack, null, true, content)
     }
 }
 
@@ -103,6 +105,7 @@ private fun StudioPageContent(
     title: String,
     onBack: () -> Unit,
     actions: (@Composable RowScope.() -> Unit)?,
+    scroll: Boolean,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
@@ -112,10 +115,49 @@ private fun StudioPageContent(
         StudioFeatureHeader(title, onBack, actions, Modifier.widthIn(max = 680.dp).fillMaxWidth())
         Column(
             modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().weight(1f)
-                .verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+                .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             content = content
         )
+    }
+}
+
+@Composable
+fun StudioActionPage(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: @Composable () -> Unit = {}
+) {
+    val theme = LocalAdaptiveTheme.current
+    StudioFeatureWindow(onDismissRequest) {
+        Column(
+            Modifier.align(Alignment.TopCenter).widthIn(max = 680.dp).fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+        ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onDismissRequest) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = theme.primaryText)
+                }
+                CompositionLocalProvider(LocalContentColor provides theme.primaryText) {
+                    ProvideTextStyle(MaterialTheme.typography.titleLarge) { title() }
+                }
+            }
+            HorizontalDivider(color = theme.border)
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
+                CompositionLocalProvider(LocalContentColor provides theme.primaryText) { text() }
+            }
+            HorizontalDivider(color = theme.border)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                dismissButton()
+                confirmButton()
+            }
+        }
     }
 }
 

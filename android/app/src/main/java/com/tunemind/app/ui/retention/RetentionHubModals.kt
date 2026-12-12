@@ -199,7 +199,8 @@ private fun parseAccentHex(hex: String, fallback: Color): Color {
 fun DailyIntelligenceOverviewCard(
     today: LocalDate,
     onOpenTimeMachine: (() -> Unit)?,
-    onOpenWrapStory: () -> Unit
+    onOpenWrapStory: () -> Unit,
+    onOpenInsightAlerts: ((DailyInsight) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val auth = remember(context) { TuneMindAuthSessionManager.getInstance(context) }
@@ -402,7 +403,7 @@ fun DailyIntelligenceOverviewCard(
                         refreshTrigger++
                     }
                 })
-                else -> null
+                else -> onOpenInsightAlerts?.let { openAlerts -> { openAlerts(item) } }
             }
 
             Surface(

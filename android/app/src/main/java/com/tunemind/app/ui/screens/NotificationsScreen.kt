@@ -74,7 +74,11 @@ fun NotificationsScreen(
     onOpenVault: () -> Unit,
     onOpenHearing: () -> Unit,
     onOpenWeeklyReport: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    initialSectionTab: Int = 0,
+    focusedInsight: com.tunemind.app.domain.retention.DailyInsight? = null,
+    onClearFocusedInsight: () -> Unit = {},
+    onOpenStats: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val theme = LocalAdaptiveTheme.current
@@ -92,7 +96,14 @@ fun NotificationsScreen(
     val billingState by vm.billingState.collectAsState()
 
     // 0 = Share Drops, 1 = Alerts, 2 = Schedule
-    var selectedSectionTab by rememberSaveable { mutableStateOf(0) }
+    var selectedSectionTab by rememberSaveable { mutableStateOf(initialSectionTab) }
+    LaunchedEffect(initialSectionTab, focusedInsight) {
+        if (focusedInsight != null) {
+            selectedSectionTab = 1
+        } else if (initialSectionTab != selectedSectionTab) {
+            selectedSectionTab = initialSectionTab
+        }
+    }
     // 0 = 7 Days (Sunday Drop), 1 = Monthly (30 Days)
     var selectedPeriodIndex by rememberSaveable { mutableStateOf(0) }
     val selectedPeriod = if (selectedPeriodIndex == 1) ShareRecapPeriod.MONTHLY else ShareRecapPeriod.SEVEN_DAYS
@@ -123,6 +134,7 @@ fun NotificationsScreen(
     val shareCardModel = remember(
         selectedPeriod,
         effectiveListenerName,
+        userProfile.archetype,
         windowedStats,
         homeState.nowPlaying,
         vaultTracks,
@@ -136,7 +148,8 @@ fun NotificationsScreen(
             nowPlaying = homeState.nowPlaying,
             vaultTracks = vaultTracks,
             tasteShift = tasteShifts,
-            resolvePlayCount = { t, a, uri -> vm.resolvePlayCount(t, a, uri) }
+            resolvePlayCount = { t, a, uri -> vm.resolvePlayCount(t, a, uri) },
+            archetypeOverride = com.tunemind.app.data.local.ProfileCustomizationStore.load(context).archetype
         )
     }
 
@@ -331,7 +344,7 @@ fun NotificationsScreen(
                     TuneMindAlertItem(
                         id = "upgrade_plans_offer",
                         title = "Unlock TuneMind Pro & Ultra AI",
-                        body = "Get Live Voice DJ, AI Music Research & 15 Daily For You Drops — Pro from $4.99 / KSh 649 · Ultra from $14.99 / KSh 1,951.",
+                        body = "Get Live Voice DJ, AI Music Research & 15 Daily For You Drops — Pro from KSh 399 · Ultra from KSh 1,299.",
                         icon = Icons.Rounded.AutoAwesome,
                         accent = neonCyan,
                         actionLabel = "View Plans",
@@ -492,98 +505,316 @@ fun NotificationsScreen(
                 }
 
                 1 -> {
-                    // 2. Live Activity Feed
-                    SoftGlassCard(modifier = Modifier.fillMaxWidth(), accentTint = theme.primaryAccent) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            StudioSectionHeader(title = "Activity Center")
-                            if (liveAlerts.isEmpty()) {
+                    // 2. Upgraded Full-Screen Editorial Alerts & Daily Insight Center
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Daily Insight Spotlight when opened by tapping a Daily Insight card
+                        focusedInsight?.let { insight ->
+                            val insightAccent = remember(insight.accentHex, neonCyan) {
+                                runCatching { Color(android.graphics.Color.parseColor(insight.accentHex)) }
+                                    .getOrDefault(neonCyan)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = theme.elevatedSurface,
+                                border = BorderStroke(1.dp, insightAccent.copy(alpha = 0.40f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 22.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = safeGreen,
-                                        modifier = Modifier.size(34.dp)
-                                    )
-                                    Text(
-                                        text = "You're all caught up",
-                                        color = Color(0xFFF8FAFC),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "Vault comeback alerts, hearing safety notices, and sync updates will appear here.",
-                                        color = Color.White.copy(alpha = 0.56f),
-                                        fontSize = 12.5.sp
-                                    )
-                                }
-                            } else {
-                                liveAlerts.forEach { alert ->
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = alert.accent.copy(alpha = 0.08f),
-                                        border = BorderStroke(1.dp, alert.accent.copy(alpha = 0.30f)),
-                                        modifier = Modifier.fillMaxWidth()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(14.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            verticalAlignment = Alignment.Top
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape)
-                                                    .background(alert.accent.copy(alpha = 0.16f)),
-                                                contentAlignment = Alignment.Center
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = insightAccent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = insight.eyebrow.ifBlank { "Daily Insight" },
+                                                color = insightAccent,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.6.sp
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = onClearFocusedInsight,
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Dismiss insight",
+                                                tint = theme.secondaryText,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = insight.headline,
+                                        color = theme.primaryText,
+                                        fontSize = 19.sp,
+                                        lineHeight = 25.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+
+                                    if (!insight.metricValue.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = insightAccent.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = insight.metricValue,
+                                                color = insightAccent,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = insight.body,
+                                        color = theme.secondaryText,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 20.sp
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                onClearFocusedInsight()
+                                                onBack()
+                                                onOpenStats()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = insightAccent,
+                                                contentColor = theme.primaryBackground
+                                            ),
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("View Stats", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                onClearFocusedInsight()
+                                                onBack()
+                                                onOpenVault()
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, theme.border),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Open Fresh", color = theme.primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Status Summary Strip
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (liveAlerts.isEmpty()) "Listening Health & Activity" else "Active Alerts (${liveAlerts.size})",
+                                color = theme.primaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = theme.cardSurface,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { selectedSectionTab = 2 }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = null,
+                                        tint = neonCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Schedule",
+                                        color = theme.primaryText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (liveAlerts.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = theme.cardSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 340.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(safeGreen.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = safeGreen,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "You're all caught up",
+                                        color = theme.primaryText,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Graduated Vault comebacks, safe listening warnings, and Sunday, Monthly & Yearly wrap alerts appear here.",
+                                        color = theme.secondaryText,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Button(
+                                        onClick = { selectedSectionTab = 0 },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = neonCyan,
+                                            contentColor = theme.primaryBackground
+                                        ),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Text("Explore Wrap Drops", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        } else {
+                            liveAlerts.forEach { alert ->
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = theme.cardSurface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(IntrinsicSize.Min)
+                                    ) {
+                                        // Refined vertical accent bar instead of boxed full border
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.5.dp)
+                                                .fillMaxHeight()
+                                                .background(alert.accent)
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 16.dp, vertical = 15.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalAlignment = Alignment.Top
                                             ) {
-                                                Icon(
-                                                    imageVector = alert.icon,
-                                                    contentDescription = null,
-                                                    tint = alert.accent,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background(alert.accent.copy(alpha = 0.14f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = alert.icon,
+                                                        contentDescription = null,
+                                                        tint = alert.accent,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = alert.title,
+                                                        color = theme.primaryText,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = alert.body,
+                                                        color = theme.secondaryText,
+                                                        fontSize = 13.sp,
+                                                        lineHeight = 19.sp
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { dismissedIds = dismissedIds + alert.id },
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Dismiss alert",
+                                                        tint = theme.secondaryText.copy(alpha = 0.7f),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
                                             }
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = alert.title,
-                                                    color = Color(0xFFF8FAFC),
-                                                    fontSize = 14.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    text = alert.body,
-                                                    color = Color.White.copy(alpha = 0.68f),
-                                                    fontSize = 12.5.sp,
-                                                    lineHeight = 18.sp
-                                                )
-                                                if (!alert.actionLabel.isNullOrBlank() && alert.onAction != null) {
-                                                    Spacer(modifier = Modifier.height(2.dp))
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                        OutlinedButton(
-                                                            onClick = alert.onAction,
-                                                            shape = RoundedCornerShape(28.dp),
-                                                            border = BorderStroke(1.dp, alert.accent.copy(alpha = 0.55f)),
-                                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
-                                                        ) {
-                                                            Text(alert.actionLabel, color = alert.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                                        }
-                                                        TextButton(
-                                                            onClick = { dismissedIds = dismissedIds + alert.id }
-                                                        ) {
-                                                            Text("Dismiss", color = Color.White.copy(alpha = 0.52f), fontSize = 12.sp)
-                                                        }
-                                                    }
+                                            if (!alert.actionLabel.isNullOrBlank() && alert.onAction != null) {
+                                                Button(
+                                                    onClick = alert.onAction,
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = alert.accent.copy(alpha = 0.18f),
+                                                        contentColor = alert.accent
+                                                    ),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+                                                ) {
+                                                    Text(
+                                                        text = alert.actionLabel,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
                                                 }
                                             }
                                         }

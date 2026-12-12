@@ -1,9 +1,14 @@
 package com.tunemind.app.ui.theme
 
 import android.provider.Settings
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -72,16 +77,20 @@ object TuneMindMotion {
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
     val themeReduced = LocalAdaptiveTheme.current.animationDurationMs == 0
-    val systemScaleZero = remember(context) {
-        try {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        } catch (_: Throwable) {
-            false
+    val resolver = context.contentResolver
+    fun systemAnimationsDisabled() = runCatching {
+        Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }.getOrDefault(false)
+    val systemScaleZero = remember(resolver) { mutableStateOf(systemAnimationsDisabled()) }
+    DisposableEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { systemScaleZero.value = systemAnimationsDisabled() }
         }
+        val registered = runCatching {
+            resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        }.isSuccess
+        systemScaleZero.value = systemAnimationsDisabled()
+        onDispose { if (registered) resolver.unregisterContentObserver(observer) }
     }
-    return themeReduced || systemScaleZero
+    return themeReduced || systemScaleZero.value
 }

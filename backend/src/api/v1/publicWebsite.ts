@@ -71,6 +71,7 @@ nav a:hover,footer a:hover{color:var(--text-primary)}
 .hero p{font-size:1.12rem;line-height:1.62;margin:1.35rem 0 1.9rem;max-width:min(42ch,100%)}
 .button{display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-action);min-height:44px;padding:.72rem 1.4rem;background:var(--accent);color:var(--accent-ink);font-weight:700;text-decoration:none;transition:transform var(--motion-fast) var(--ease-out),background var(--motion-fast) var(--ease-out),border-color var(--motion-fast) var(--ease-out)}
 .button:hover{background:#ffc397;color:var(--accent-ink);transform:translateY(-1px)}
+.button:active:not(:disabled){transform:translateY(0) scale(.985)}
 .secondary{background:transparent;color:var(--text-primary);border:1px solid var(--border-interactive)}
 .secondary:hover{background:rgba(255,177,123,.08);color:var(--text-primary);border-color:var(--border-strong)}
 .visual{position:relative;aspect-ratio:1;max-width:460px;width:100%;justify-self:center;display:grid;place-items:center;isolation:isolate}
@@ -97,6 +98,8 @@ section.block{padding:var(--space-section) 0}
 .plans{margin-top:2.25rem;display:grid;grid-template-columns:repeat(3,1fr);gap:1.25rem;align-items:stretch}
 .plan-card{background:var(--bg-surface);border-radius:var(--radius-card);padding:1.65rem;display:flex;flex-direction:column;justify-content:space-between;gap:1.25rem}
 .plan-card.featured{background:var(--bg-accent-tint);border:1px solid var(--border-interactive)}
+.plan-card:focus-within{box-shadow:0 0 0 1px var(--border-strong)}
+a.state:hover{text-decoration:underline;text-underline-offset:.22em}
 .plan-list{margin-top:1rem;padding:0;list-style:none;display:grid;gap:.5rem;color:var(--text-secondary);font-size:.93rem}
 .plan-list li{padding-left:1rem;position:relative}
 .plan-list li::before{content:"";position:absolute;left:0;top:.62em;width:.36rem;height:.36rem;border-radius:50%;background:var(--accent)}
@@ -121,19 +124,21 @@ footer .wrap{justify-content:space-between}
 .checkout button:disabled{opacity:.68;cursor:wait}
 .checkout [role=status]{margin:0;color:var(--text-secondary)}
 .checkout [data-state=verified]{border:1px solid #547153;border-radius:var(--radius-inner);background:#1c261c;color:#d7eacc;padding:.9rem 1rem}
+@media(prefers-reduced-motion:no-preference){.checkout [data-state=verified]{animation:verified-settlement var(--motion-fast) var(--ease-out) both}}
+@keyframes verified-settlement{from{opacity:.8;transform:translateY(2px)}to{opacity:1;transform:none}}
 .checkout .checkout-actions{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.15rem}
 .checkout .support-link{margin-top:1.5rem;font-size:.95rem}
 @media(max-width:900px){.hero .wrap{grid-template-columns:1fr;padding:3rem 0;gap:1.5rem;min-height:0}.visual{max-width:340px}.steps{grid-template-columns:repeat(2,1fr)}.grid,.ai-grid,.plans{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:540px){.wrap{width:calc(100% - 2rem)}.grid,.ai-grid,.plans,.steps{grid-template-columns:1fr}section.block{padding:3rem 0}header .wrap,nav{gap:.85rem}nav a{font-size:.9rem}.checkout-panel{padding:1.25rem}}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.meters i{animation:none}a,.button,.feature-card{transition:none}.button:hover{transform:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.meters i{animation:none}a,.button,.feature-card{transition:none}.button:hover,.button:active:not(:disabled){transform:none}}
 `;
 
 export function renderPublicWebsite(): string {
   const playUrl = process.env.TUNEMIND_PLAY_PRODUCTION_CONFIRMED === 'true'
     ? 'https://play.google.com/store/apps/details?id=com.tunemind.app' : null;
   const checkoutOpen = process.env.TUNEMIND_PAYHERO_MODE === 'live' && publicCheckoutConfig().enabled;
-  const planAction = checkoutOpen
-    ? '<a class="state" href="/subscribe">See KES prices and subscribe</a>'
+  const planAction = (tier: 'PRO' | 'ULTRA') => checkoutOpen
+    ? `<a class="state" href="/subscribe?tier=${tier}">See ${tier === 'PRO' ? 'Pro' : 'Ultra'} pricing</a>`
     : '<span class="state">Subscriptions are not yet available</span>';
   const pipeline = [
     ['01', 'Your music players', 'Keep listening in your preferred Android apps.'],
@@ -154,7 +159,7 @@ export function renderPublicWebsite(): string {
 <section class="block strip" id="how"><div class="wrap"><div class="section-head"><h2>From listening to insight</h2><p>Keep using your preferred player. TuneMind observes playback from supported Android apps with your permission and builds a single personal music memory. Music stays in your chosen player or supported local audio.</p></div><ol class="steps">${pipeline.map(([num, title, desc]) => `<li><span class="step-k">${num}</span><strong>${title}</strong><span>${desc}</span></li>`).join('')}</ol></div></section>
 <section class="block" id="features"><div class="wrap"><div class="section-head"><h2>Your listening life</h2><p>Your full listening history, statistics, stories and music memory are included in TuneMind Free.</p></div><div class="grid">${features.map(([name, desc]) => `<article class="feature-card"><h3>${name}</h3><p>${desc}</p></article>`).join('')}</div></div></section>
 <section class="block strip" id="ai"><div class="wrap"><div class="section-head"><h2>TuneMind AI</h2><p>Three focused intelligence features built on your listening memory, included in both paid tiers when subscriptions open.</p></div><div class="ai-grid"><article class="ai-card"><h3>Autonomous AI Voice</h3><p>Talk through a saved listening journey hands-free and play matching audio files on your phone.</p></article><article class="ai-card"><h3>Music Research Chat</h3><p>Track down a half-remembered song, follow artist and sample connections, or save your findings as a listening journey.</p></article><article class="ai-card"><h3>For You</h3><p>Get daily song picks calibrated to Familiar, Balanced or Explore, plus a chart pairing in Wildcard.</p></article></div></div></section>
-<section class="block" id="pricing"><div class="wrap"><div class="section-head"><h2>Plans</h2><p>Core listening intelligence stays free. Both paid tiers include all three AI capabilities, distinguished by usage capacity.</p></div><div class="plans"><article class="plan-card"><div><h3>Free</h3><p>Complete personal listening intelligence with no paywall on your history.</p><ul class="plan-list"><li>Lifetime stats and cross-app history</li><li>Song Cards, Fresh &amp; Resting and Dopamine Vault</li><li>Weekly, monthly and yearly stories &amp; Musical DNA</li><li>Listening Health, Artist Journeys and Music Circles</li></ul></div><span class="state">Included on Android</span></article><article class="plan-card featured"><div><h3>Pro</h3><p>All three TuneMind AI features sized for everyday listening.</p><ul class="plan-list"><li>Autonomous AI Voice</li><li>Music Research Chat</li><li>For You recommendations and Wildcard</li></ul></div>${planAction}</article><article class="plan-card"><div><h3>Ultra</h3><p>The same three TuneMind AI features with higher usage capacity.</p><ul class="plan-list"><li>Autonomous AI Voice with higher capacity</li><li>Music Research Chat with higher capacity</li><li>For You recommendations with higher capacity</li></ul></div>${planAction}</article></div></div></section>
+<section class="block" id="pricing"><div class="wrap"><div class="section-head"><h2>Plans</h2><p>Core listening intelligence stays free. Both paid tiers include all three AI capabilities, distinguished by usage capacity.</p></div><div class="plans"><article class="plan-card"><div><h3>Free</h3><p>Complete personal listening intelligence with no paywall on your history.</p><ul class="plan-list"><li>Lifetime stats and cross-app history</li><li>Song Cards, Fresh &amp; Resting and Dopamine Vault</li><li>Weekly, monthly and yearly stories &amp; Musical DNA</li><li>Listening Health, Artist Journeys and Music Circles</li></ul></div><span class="state">Included on Android</span></article><article class="plan-card featured"><div><h3>Pro</h3><p>All three TuneMind AI features sized for everyday listening.</p><ul class="plan-list"><li>Autonomous AI Voice</li><li>Music Research Chat</li><li>For You recommendations and Wildcard</li></ul></div>${planAction('PRO')}</article><article class="plan-card"><div><h3>Ultra</h3><p>The same three TuneMind AI features with higher usage capacity.</p><ul class="plan-list"><li>Autonomous AI Voice with higher capacity</li><li>Music Research Chat with higher capacity</li><li>For You recommendations with higher capacity</li></ul></div>${planAction('ULTRA')}</article></div></div></section>
 <section class="block strip" id="download"><div class="wrap"><div class="section-head"><h2>TuneMind for Android</h2>${playUrl ? `<p>Ready to install from Google Play.</p><div class="actions" style="margin-top:1.4rem"><a class="button" href="${playUrl}">Get it on Google Play</a></div>` : '<p>Closed testing is complete. The public Google Play listing is pending confirmation.</p>'}</div></div></section>
 <section class="block" id="support"><div class="wrap"><div class="section-head"><h2>Support</h2><p>Email <a href="mailto:support@tunemind.co">support@tunemind.co</a> for help.</p></div><div class="faq"><details><summary>Will TuneMind replace my music player?</summary><p>Keep listening in your preferred player. Playback control and detection depend on the player and your Android permissions.</p></details><details><summary>How do subscriptions and payments work?</summary><p>${checkoutOpen ? 'Kenyan subscriptions use M-Pesa and renew when you authorise a new payment.' : 'Subscriptions are currently closed.'} For billing help, contact support with your order reference.</p></details><details><summary>How do I manage my account and listening data?</summary><p>Use your TuneMind account on Android. See our <a href="/privacy">Privacy Policy</a> or visit <a href="/delete-account">Delete your account</a>.</p></details></div></div></section></main>
 <footer><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/delete-account">Delete account</a><a href="#support">Support</a></nav></div></footer>
@@ -194,6 +199,9 @@ const signIn = document.querySelector('#sign-in');
 const orderForm = document.querySelector('#order');
 const check = document.querySelector('#check');
 const renew = document.querySelector('#renew');
+const linkedTier = new URLSearchParams(location.search).get('tier');
+if (linkedTier === 'PRO' || linkedTier === 'ULTRA') sessionStorage.setItem('tunemind_checkout_plan', linkedTier);
+const requestedTier = sessionStorage.getItem('tunemind_checkout_plan');
 const fragment = new URLSearchParams(location.hash.slice(1));
 const token = fragment.get('access_token');
 if (location.hash) history.replaceState(null, '', '/subscribe');
@@ -326,6 +334,10 @@ async function initialize() {
       option.value = plan.tier;
       option.textContent = 'TuneMind ' + (plan.tier === 'PRO' ? 'Pro' : 'Ultra') + ' — KSh ' + plan.amountKes;
       planField.append(option);
+    }
+    if (result.plans.some(plan => plan.tier === requestedTier)) {
+      planField.value = requestedTier;
+      sessionStorage.removeItem('tunemind_checkout_plan');
     }
     if (orderId) await refreshOrder();
     else {

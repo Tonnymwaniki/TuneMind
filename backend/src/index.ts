@@ -12,7 +12,8 @@ import http from 'http';
 import os from 'os';
 import { WebSocketServer, WebSocket, RawData } from 'ws';
 import app from './app';
-import { EventStore } from './domain/events/EventStore';
+import { createVoiceSocketUpgrade } from './middleware/voiceSocketAdmission';
+import type { AuthenticatedUser } from './middleware/authMiddleware';
 import { ClaudeMusicReasoningProvider, type TuneMindTelemetryContext } from './domain/reasoning/ClaudeMusicReasoningProvider';
 import {
   computePcm16Rms,
@@ -35,19 +36,18 @@ const wss = new WebSocketServer({
 });
 
 // ─── 3. Intercept the network upgrade request ────────────────────────────────
+const upgradeVoiceSocket = createVoiceSocketUpgrade(wss, handleVoiceConnection);
 server.on('upgrade', (request, socket, head) => {
   const pathname = request.url?.split('?')[0];
   if (pathname === '/ws/stt') {
-    wss.handleUpgrade(request, socket, head, (ws: WebSocket) => {
-      wss.emit('connection', ws, request);
-    });
+    void upgradeVoiceSocket(request, socket, head);
   } else {
     socket.destroy();
   }
 });
 
 // ─── 4. Handle the active WebSocket connection with OpenAI gpt-4o-transcribe ─
-wss.on('connection', async (ws: WebSocket) => {
+function handleVoiceConnection(ws: WebSocket, user: AuthenticatedUser): void {
   console.log('[VoiceStream] 🟢 Android client connected via WebSocket (OpenAI STT + gpt-4o).');
 
   const openAiKey = getOpenAIApiKey();
@@ -55,6 +55,7 @@ wss.on('connection', async (ws: WebSocket) => {
     console.warn('[VoiceStream] OPENAI_API_KEY is missing or empty.');
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ error: 'OPENAI_KEY_NOT_CONFIGURED', message: 'OPENAI_API_KEY not set' }));
+      ws.close(1011, 'Voice unavailable');
     }
     return;
   }
@@ -70,6 +71,7 @@ wss.on('connection', async (ws: WebSocket) => {
   let totalBytes = 0;
   let hasSpoken = false;
   let isTranscribing = false;
+  let hasAttemptedTranscription = false;
   let hasTriggeredReasoning = false;
   let silenceTimer: NodeJS.Timeout | null = null;
 
@@ -197,8 +199,6 @@ wss.on('connection', async (ws: WebSocket) => {
       silenceTimer = null;
     }
 
-    console.log(`\n[STT] ⚡ Finalized OpenAI Transcript: "${finalText}" (raw: "${rawFinalText}")`);
-
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({
         type: 'transcript',
@@ -215,12 +215,9 @@ wss.on('connection', async (ws: WebSocket) => {
       if (clientContext?.pending_proposed_track && clientContext.pending_proposed_track.title) {
         ClaudeMusicReasoningProvider.setPendingProposedTrack(
           clientContext.pending_proposed_track,
-          clientContext.user_id || clientContext.user_email || 'tunemind-default-user'
+          user.id
         );
       }
-
-      const eventStore = new EventStore();
-      const storedTracks = eventStore.getRecentObservedTracks(50);
 
       const liveCurrent = clientContext?.current_track;
       const liveRecents = clientContext?.recent_tracks || [];
@@ -234,11 +231,11 @@ wss.on('connection', async (ws: WebSocket) => {
             source_player: liveCurrent.source_player || 'unknown_player',
             is_playing: liveCurrent.is_playing
           }
-        : (storedTracks[0] || {
+        : {
             title: 'Active Session',
             artist: 'TuneMind Observer',
             source_player: 'unknown_player'
-          });
+          };
 
       const effectiveHistory = liveRecents.length > 0
         ? liveRecents.slice(0, 60).map(t => ({
@@ -249,14 +246,7 @@ wss.on('connection', async (ws: WebSocket) => {
             playCount: t.playCount,
             source_player: t.source || 'unknown_player'
           }))
-        : storedTracks.slice(0, 50).map(t => ({
-            title: t.title,
-            artist: t.artist,
-            trackId: t.trackId,
-            spotifyUri: t.spotifyUri,
-            playCount: t.playCount,
-            source_player: t.source
-          }));
+        : [];
 
       const timeCtx = resolveClientTimeContext(clientContext);
 
@@ -284,10 +274,8 @@ wss.on('connection', async (ws: WebSocket) => {
         dopamine_capsule: clientContext?.dopamine_capsule,
         pending_proposed_track: clientContext?.pending_proposed_track,
         dialogue_history: clientContext?.dialogue_history,
-        user_id: clientContext?.user_id,
-        user_email: clientContext?.user_email,
-        supabase_url: clientContext?.supabase_url,
-        supabase_anon_key: clientContext?.supabase_anon_key,
+        user_id: user.id,
+        user_email: user.email,
         for_you_picks: clientContext?.for_you_picks,
         cross_app_library: clientContext?.cross_app_library,
         detected_player_tabs: clientContext?.detected_player_tabs,
@@ -348,6 +336,8 @@ wss.on('connection', async (ws: WebSocket) => {
       return;
     }
 
+    if (hasAttemptedTranscription) return;
+    hasAttemptedTranscription = true;
     isTranscribing = true;
     const audioBuffer = Buffer.concat(pcmChunks);
     pcmChunks = [];
@@ -360,6 +350,9 @@ wss.on('connection', async (ws: WebSocket) => {
       if (bestText.length >= 2) {
         await triggerReasoningForTranscript(bestText);
       }
+    } catch {
+      console.warn('[VoiceStream] Transcription failed');
+      if (ws.readyState === WebSocket.OPEN) ws.close(1011, 'Transcription unavailable');
     } finally {
       isTranscribing = false;
     }
@@ -373,35 +366,21 @@ wss.on('connection', async (ws: WebSocket) => {
         const textData = message.toString();
         const json = JSON.parse(textData);
         if (json.type === 'finalize_utterance') {
-          const fallbackHint = typeof json.transcript === 'string' ? json.transcript.trim() : '';
+          const fallbackHint = typeof json.transcript === 'string' ? json.transcript.slice(0, 1000).trim() : '';
           void flushAudioAndTranscribe(fallbackHint);
           return;
         }
         if (json.type === 'client_context') {
-          clientContext = json;
-          const recentsList = Array.isArray(json.recent_tracks) ? json.recent_tracks : [];
-          console.log(`[VoiceStream] 📱 Received live client playback context: Now Playing: "${json.current_track?.title}" by "${json.current_track?.artist}", Recent tracks: ${recentsList.length}`);
-          if (recentsList.length > 0) {
-            console.log(`[VoiceStream] 🎵 Phone History Sample: ${recentsList.slice(0, 8).map((r: any) => `"${r.title}" by ${r.artist}`).join(' | ')}`);
-            try {
-              const store = new EventStore();
-              store.syncClientTracks(recentsList);
-              const uid = SupabaseIntelligenceStore.normalizeUserId(json.user_id, json.user_email);
-              SupabaseIntelligenceStore.syncTracksAndTelemetryToSupabase(uid, recentsList, {
-                hearingTelemetry: json.hearing_telemetry,
-                vaultTracks: json.vault_tracks,
-                override: {
-                  supabaseUrl: json.supabase_url,
-                  supabaseKey: json.supabase_anon_key
-                }
-              }).catch(() => {});
-            } catch (_err) {}
-          }
+          const recentTracks = Array.isArray(json.recent_tracks) ? json.recent_tracks.slice(0, 60).filter(
+            (track: any) => track && typeof track.title === 'string'
+          ) : [];
+          clientContext = { ...json, recent_tracks: recentTracks };
           return;
         }
       } catch (_e) {
-        // If a client sent binary data without setting the binary opcode, fall through below
+        return;
       }
+      return;
     }
 
     const rawBuf = Buffer.isBuffer(message)
@@ -410,7 +389,7 @@ wss.on('connection', async (ws: WebSocket) => {
         ? Buffer.concat(message)
         : Buffer.from(message as ArrayBuffer);
 
-    if (rawBuf.length > 0 && !hasTriggeredReasoning) {
+    if (rawBuf.length > 0 && !hasTriggeredReasoning && !hasAttemptedTranscription) {
       chunkCount++;
       if (chunkCount % 20 === 0) {
         console.log(`[VoiceStream] 🔵 Buffering audio chunk... (x${chunkCount})`);
@@ -443,7 +422,7 @@ wss.on('connection', async (ws: WebSocket) => {
     hasTriggeredReasoning = true;
     if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null; }
   });
-});
+}
 
 // ─── 5. Start the server ─────────────────────────────────────────────────────
 server.listen(PORT, HOST, () => {

@@ -67,7 +67,7 @@ import com.tunemind.app.domain.study.StudyEntity
         com.tunemind.app.domain.health.UniversalLinkCacheEntity::class
     ],
     views = [ListeningHistoryRow::class],
-    version = 25,
+    version = 26,
     exportSchema = false,
 )
 abstract class TuneMindDatabase : RoomDatabase() {
@@ -140,6 +140,7 @@ abstract class TuneMindDatabase : RoomDatabase() {
                         MIGRATION_22_23,
                         MIGRATION_23_24,
                         MIGRATION_24_25,
+                        MIGRATION_25_26,
                     )
                         .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                         .build()
@@ -885,7 +886,7 @@ abstract class TuneMindDatabase : RoomDatabase() {
                         title TEXT, artist TEXT, album TEXT, hidden INTEGER NOT NULL
                     )
                 """.trimIndent())
-                db.execSQL("CREATE VIEW `listening_history` AS ${LISTENING_HISTORY_QUERY.trim()}")
+                db.execSQL("CREATE VIEW `listening_history` AS ${LISTENING_HISTORY_BASE_QUERY.trim()}")
             }
         }
 
@@ -1026,6 +1027,13 @@ abstract class TuneMindDatabase : RoomDatabase() {
                     """.trimIndent()
                 )
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_universal_link_cache_slug` ON `universal_link_cache` (`slug`)")
+            }
+        }
+
+        val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP VIEW IF EXISTS `listening_history`")
+                db.execSQL("CREATE VIEW `listening_history` AS ${LISTENING_HISTORY_QUERY.trim()}")
             }
         }
     }

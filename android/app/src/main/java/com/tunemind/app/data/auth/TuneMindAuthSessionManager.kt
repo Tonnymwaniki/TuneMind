@@ -465,9 +465,22 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
     }
 
     suspend fun switchToAccount(account: SavedAccountProfile): Result<TuneMindUserSession> = withContext(Dispatchers.IO) {
-        val resolvedAccount = if (account.supabaseAccessToken.isBlank()) {
-            readSavedAccounts(prefs).firstOrNull { it.accountKey.equals(account.accountKey, ignoreCase = true) } ?: account
-        } else account
+        val resolvedAccount = readSavedAccounts(prefs).firstOrNull { it.accountKey == account.accountKey }
+        val signInRequired = IllegalStateException("Sign in again with this account to open its history.")
+        if (resolvedAccount == null || !isSupabaseConfigured() || resolvedAccount.supabaseAccessToken.isBlank()) {
+            return@withContext Result.failure(signInRequired)
+        }
+        val request = Request.Builder().url("${getSupabaseUrl()}/auth/v1/user")
+            .header("apikey", getSupabaseAnonKey())
+            .header("Authorization", "Bearer ${resolvedAccount.supabaseAccessToken}").build()
+        val verifiedId = try {
+            httpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) JSONObject(response.body?.string().orEmpty()).optString("id") else null
+            }
+        } catch (_: Exception) {
+            return@withContext Result.failure(IllegalStateException("Could not verify this account. Check your connection and retry."))
+        }
+        if (verifiedId.isNullOrBlank() || verifiedId != resolvedAccount.userId) return@withContext Result.failure(signInRequired)
         val isGoogle = resolvedAccount.provider.equals("GOOGLE", ignoreCase = true)
         val partition = TuneMindAccountStorage.activateAccount(appContext, resolvedAccount.userId, resolvedAccount.email)
         prefs.edit()
@@ -751,36 +764,6 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         }
     }
 
-    fun completeOnDeviceGoogleSignIn(email: String, displayName: String) {
-        val cleanEmail = email.trim()
-        val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore("@") }
-        val uid = "google_${java.security.MessageDigest.getInstance("SHA-256").digest(cleanEmail.lowercase().toByteArray()).take(6).joinToString("") { "%02x".format(it) }}"
-        TuneMindAccountStorage.activateAccount(appContext, uid, cleanEmail)
-        prefs.edit()
-            .putBoolean(KEY_IS_LOGGED_IN, true)
-            .putBoolean(KEY_GOOGLE_CONNECTED, true)
-            .putBoolean(KEY_HAS_SEEN_ACCOUNT_ONBOARDING, true)
-            .putBoolean(KEY_FORCE_REOPEN_AUTH, false)
-            .putString(KEY_USER_EMAIL, cleanEmail)
-            .putString(KEY_DISPLAY_NAME, cleanName)
-            .putString(KEY_PRIMARY_PROVIDER, "GOOGLE")
-            .putString(KEY_USER_ID, uid)
-            .remove(KEY_SUPABASE_ACCESS_TOKEN)
-            .remove(KEY_SUPABASE_REFRESH_TOKEN)
-            .apply()
-        upsertSavedAccount(
-            userId = uid,
-            email = cleanEmail,
-            displayName = cleanName,
-            provider = "GOOGLE"
-        )
-        mirrorIdentityToUserPrefs(cleanName, cleanEmail)
-        resetVolatileRecorderCachesForAccountSwitch()
-        lastAuthSuccessWallMs = System.currentTimeMillis()
-        _lastAuthErrorFlow.value = null
-        refreshSessionState(forceReloadEncrypted = true)
-    }
-
     // ========================================================================
     // 3. EMAIL & PASSWORD SIGN IN / SIGN UP (SUPABASE AUTH + LOCAL VAULT)
     // ========================================================================
@@ -901,7 +884,7 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
                 )
             }
             val salt = java.util.UUID.randomUUID().toString()
-            val pwdHash = sha256Hex("$salt:$password")
+            val pwdHash = localPasswordVerifier(salt, password)
             prefs.edit()
                 .putString(saltKey, salt)
                 .putString(hashKey, pwdHash)
@@ -910,25 +893,20 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         } else {
             if (!existingHash.isNullOrBlank()) {
                 val salt = prefs.getString(saltKey, "") ?: ""
-                val candidateHash = sha256Hex("$salt:$password")
-                if (candidateHash != existingHash) {
+                val legacy = existingHash.matches(Regex("[0-9a-fA-F]{64}"))
+                val candidateHash = if (legacy) sha256Hex("$salt:$password") else localPasswordVerifier(salt, password)
+                if (!java.security.MessageDigest.isEqual(candidateHash.toByteArray(), existingHash.toByteArray())) {
                     return@withContext Result.failure(
                         IllegalStateException("Incorrect email or password.")
                     )
                 }
+                if (legacy) prefs.edit().putString(hashKey, localPasswordVerifier(salt, password)).apply()
             } else if (existingSaved == null) {
                 return@withContext Result.failure(
                     IllegalStateException("No account found for $cleanEmail. Tap \"Create one\" below to register.")
                 )
             } else {
-                // Legacy saved account without stored local hash: store hash cleanly now
-                val salt = java.util.UUID.randomUUID().toString()
-                val pwdHash = sha256Hex("$salt:$password")
-                prefs.edit()
-                    .putString(saltKey, salt)
-                    .putString(hashKey, pwdHash)
-                    .putString(nameKey, existingSaved.displayName)
-                    .apply()
+                return@withContext Result.failure(IllegalStateException("Sign in through your original account provider to restore this profile."))
             }
         }
 
@@ -1174,9 +1152,11 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
                 if (!resp.isSuccessful) return@runCatching false
                 val arr = JSONArray(resp.body?.string() ?: "[]")
                 val row = arr.optJSONObject(0) ?: return@runCatching false
-                val remoteName = row.optString("display_name").trim()
+                if (prefs.getString(KEY_USER_ID, null) != uid) return@runCatching false
+                val local = com.tunemind.app.data.local.ProfileCustomizationStore.load(appContext)
+                val remoteName = local.displayName.ifBlank { row.optString("display_name").trim() }
                 val remoteEmail = row.optString("email").trim()
-                val remoteArchetype = row.optString("taste_archetype").trim()
+                val remoteArchetype = local.archetype.ifBlank { row.optString("taste_archetype").trim() }
                 val remoteAvatar = row.optString("avatar_url").trim()
 
                 prefs.edit().apply {
@@ -1430,11 +1410,11 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         val currentUserId = prefs.getString(KEY_USER_ID, "") ?: ""
         val currentProvider = prefs.getString(KEY_PRIMARY_PROVIDER, "") ?: ""
         val oldPartition = TuneMindAccountStorage.computePartitionKey(currentUserId, currentEmail)
-        if (removeFromSavedRoster && currentEmail.isNotBlank()) {
-            val activeKey = "${currentProvider}:${currentEmail.lowercase()}"
-            writeSavedAccounts(readSavedAccounts(prefs).filterNot {
-                it.accountKey.equals(activeKey, ignoreCase = true) ||
-                    (it.email.equals(currentEmail, ignoreCase = true) && it.provider == currentProvider)
+        if (currentEmail.isNotBlank()) {
+            writeSavedAccounts(readSavedAccounts(prefs).mapNotNull { account ->
+                if (!account.email.equals(currentEmail, ignoreCase = true) || account.provider != currentProvider) account
+                else if (removeFromSavedRoster) null
+                else account.copy(supabaseAccessToken = "", supabaseRefreshToken = "")
             })
         }
 
@@ -1463,38 +1443,24 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
     }
 
     suspend fun deleteProfileAndSignOut(onWipeLocalAppData: suspend () -> Unit) = withContext(Dispatchers.IO) {
-        val accessToken = ensureFreshAccessToken().ifBlank { null }
+        val hasCloudSession = getAccessToken().isNotBlank() ||
+            !prefs.getString(KEY_SUPABASE_REFRESH_TOKEN, "").isNullOrBlank()
         val uid = prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() }
         val email = prefs.getString(KEY_USER_EMAIL, null)?.takeIf { it.isNotBlank() }
         val partitionToWipe = TuneMindAccountStorage.computePartitionKey(uid, email)
 
-        // 1. Delete cloud account, intelligence records & auth user via hardened backend endpoint
-        if (accessToken != null) {
-            val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(appContext).trimEnd('/')
-            if (baseUrl.isNotBlank()) {
-                runCatching {
-                    val backendReq = Request.Builder()
-                        .url("$baseUrl/api/v1/account")
-                        .addHeader("Authorization", "Bearer $accessToken")
-                        .delete()
-                        .build()
-                    httpClient.newCall(backendReq).execute().close()
-                }.onFailure {
-                    Log.w(TAG, "Backend DELETE /api/v1/account fallback triggered", it)
-                }
-            }
-        }
-
-        // 2. Direct Supabase REST profile cleanup fallback
-        if (accessToken != null && uid != null && isSupabaseConfigured()) {
-            runCatching {
-                val req = Request.Builder()
-                    .url("${getSupabaseUrl()}/rest/v1/profiles?id=eq.$uid")
-                    .addHeader("apikey", getSupabaseAnonKey())
-                    .addHeader("Authorization", "Bearer $accessToken")
-                    .delete()
-                    .build()
-                httpClient.newCall(req).execute().close()
+        if (hasCloudSession) {
+            val accessToken = ensureFreshAccessToken()
+            check(accessToken.isNotBlank()) { "Sign in again to delete your cloud account." }
+            val request = Request.Builder()
+                .url("${BackendEndpointManager.PRIMARY_PRODUCTION_URL}/api/v1/account")
+                .addHeader("Authorization", "Bearer $accessToken")
+                .delete()
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val deleted = response.isSuccessful &&
+                    JSONObject(response.body?.string().orEmpty()).optBoolean("auth_user_deleted")
+                check(deleted) { "TuneMind could not confirm cloud account deletion." }
             }
         }
 
@@ -1511,6 +1477,16 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         uid?.let { com.tunemind.app.data.local.ListeningJourneyStore.forget(appContext, it) }
         TuneMindAccountStorage.wipeAccountStorage(appContext, partitionToWipe)
         signOutRemoteAndLocal(removeFromSavedRoster = true)
+    }
+
+    private fun localPasswordVerifier(salt: String, password: String): String {
+        val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt.toByteArray(), 600_000, 256)
+        return try {
+            val hash = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            "pbkdf2-v1:" + Base64.encodeToString(hash, Base64.NO_WRAP)
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     private fun generatePkceCodeVerifier(): String {

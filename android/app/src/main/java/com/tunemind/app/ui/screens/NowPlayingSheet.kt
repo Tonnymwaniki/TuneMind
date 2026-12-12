@@ -72,14 +72,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -222,13 +220,12 @@ fun NowPlayingSheet(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    val nowPlaying = homeState.nowPlaying
-    val isYtCurrent = remember(ytHasVideo, ytPlaying, nowPlaying?.sourcePackage, context.packageName) {
-        ytPlaying || (ytHasVideo && (nowPlaying?.sourcePackage == null || nowPlaying.sourcePackage == context.packageName))
-    }
-    val isInAppCurrent = remember(inAppHasTrack, inAppPlaying, isYtCurrent, nowPlaying?.sourcePackage, context.packageName) {
-        !isYtCurrent && (inAppPlaying || (inAppHasTrack && (nowPlaying?.sourcePackage == null || nowPlaying.sourcePackage == context.packageName)))
-    }
+    val adFilter = com.tunemind.app.media.MediaAdvertisementFilter
+    val nowPlaying = homeState.nowPlaying?.takeUnless { adFilter.matches(it.title, it.artist, it.sourcePackage, it.trackId, it.spotifyUri) }
+    val canShowLocalTrack = nowPlaying?.sourcePackage == null || nowPlaying.sourcePackage == context.packageName
+    val isYtCurrent = !adFilter.matches(ytTitle, ytArtist, context.packageName) && (ytPlaying || (ytHasVideo && canShowLocalTrack))
+    val isInAppCurrent = !isYtCurrent && !adFilter.matches(inAppTitle, inAppArtist, context.packageName) &&
+        (inAppPlaying || (inAppHasTrack && canShowLocalTrack))
 
     val effectiveTitle = (when {
         isYtCurrent -> ytTitle
@@ -907,13 +904,8 @@ fun NowPlayingSheet(
 
     // ── OPTIONS BOTTOM SHEET (Sleep Timer, Sound Volume, Song Card, Vault/Fresh, Open Player) ──
     if (showOptionsSheet) {
-        val optionsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showOptionsSheet = false },
-            sheetState = optionsSheetState,
-            containerColor = theme.recessedBackground,
-            contentColor = theme.primaryText
-        ) {
+
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Playback options", onBack = { showOptionsSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1123,14 +1115,9 @@ fun NowPlayingSheet(
 
     // Add-To-Playlist Bottom Sheet
     if (showPlaylistPickerSheet && hasTrack) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
         var newPlaylistName by remember { mutableStateOf("") }
-        ModalBottomSheet(
-            onDismissRequest = { showPlaylistPickerSheet = false },
-            sheetState = sheetState,
-            containerColor = theme.recessedBackground,
-            contentColor = theme.primaryText
-        ) {
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Add to playlist", onBack = { showPlaylistPickerSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

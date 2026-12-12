@@ -4,7 +4,6 @@ import { AssemblyAI } from 'assemblyai';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
 import rawEventsRouter from './backend/src/api/v1/events';
 import rawAnalyticsRouter from './backend/src/api/v1/analytics';
 import rawReasoningRouter from './backend/src/api/v1/reasoning';
@@ -12,10 +11,10 @@ import rawDiscoveryRouter from './backend/src/api/v1/discovery';
 import rawSpotifyAuthRouter from './backend/src/api/v1/spotifyAuth';
 import rawSupportRouter from './backend/src/api/v1/support';
 import rawAccountRouter from './backend/src/api/v1/account';
-import { optionalAuth, resolveEffectiveUserIdentity } from './backend/src/middleware/authMiddleware';
+import { optionalAuth, requireAuth, resolveEffectiveUserIdentity } from './backend/src/middleware/authMiddleware';
 import { SupabaseIntelligenceStore } from './backend/src/domain/storage/SupabaseIntelligenceStore';
 import { TelemetryReasoningPoller } from './backend/src/domain/reasoning/TelemetryReasoningPoller';
-import { EventStore } from './backend/src/domain/events/EventStore';
+import { createVoiceSocketUpgrade } from './backend/src/middleware/voiceSocketAdmission';
 
 import fs from 'fs';
 
@@ -79,7 +78,7 @@ async function startServer() {
   app.use('/api/v1/support', supportRouter);
   app.use('/api/v1/account', accountRouter);
 
-  app.post('/api/v1/intelligence/sync', async (req, res) => {
+  app.post('/api/v1/intelligence/sync', requireAuth, async (req, res) => {
     try {
       const body = req.body || {};
       const identity = resolveEffectiveUserIdentity(req, body.user_id, body.user_email);
@@ -125,17 +124,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/v1/intelligence/growth', async (req, res) => {
+  app.get('/api/v1/intelligence/growth', requireAuth, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     try {
-      const identity = resolveEffectiveUserIdentity(
-        req,
-        String(req.query.user_id || ''),
-        String(req.query.user_email || '')
-      );
-      const summary = await SupabaseIntelligenceStore.fetchUserLongTermMemory(identity.userId);
+      const summary = await SupabaseIntelligenceStore.fetchUserLongTermMemory(req.authUser!.id);
       res.json(summary);
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to load intelligence growth summary' });
+    } catch {
+      res.status(500).json({ error: 'Failed to load intelligence growth summary' });
     }
   });
 
@@ -148,15 +143,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/download-android', (_req, res) => {
-    try {
-      execSync('python3 -c "import zipfile, os; zf = zipfile.ZipFile(\'android_update.zip\', \'w\', zipfile.ZIP_DEFLATED); [zf.write(os.path.join(r, f), os.path.relpath(os.path.join(r, f), \'android\')) for r, d, files in os.walk(\'android\') for f in files]; zf.close()"');
-    } catch (e) {
-      console.error('Error generating android zip:', e);
-    }
-    const zipPath = path.resolve(process.cwd(), 'android_update.zip');
-    res.download(zipPath, 'android_update.zip');
-  });
+  app.get('/api/download-android', (_req, res) => res.sendStatus(404));
 
 
   // Vite integration
@@ -185,20 +172,18 @@ async function startServer() {
   const server = http.createServer(app);
 
   // 2. Create the WebSocket server (detached from auto-handling)
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 
   // 3. Intercept the network upgrade request
   server.on('upgrade', (request, socket, head) => {
     const pathname = request.url?.split('?')[0];
     if (pathname === '/ws/stt') {
-      wss.handleUpgrade(request, socket, head, (ws: WebSocket) => {
-        wss.emit('connection', ws, request);
-      });
+      void upgradeVoiceSocket(request, socket, head);
     }
   });
 
   // 4. Handle the active WebSocket connection with AssemblyAI Universal v3
-  wss.on('connection', async (ws: WebSocket) => {
+  const upgradeVoiceSocket = createVoiceSocketUpgrade(wss, (ws, user) => {
     console.log('[VoiceStream] 🟢 Android client connected via WebSocket.');
 
     let isAssemblyReady = false;
@@ -210,6 +195,7 @@ async function startServer() {
       console.warn('[VoiceStream] ASSEMBLYAI_API_KEY is missing or empty. Please check your .env/.env.local.');
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ error: 'ASSEMBLYAI_KEY_NOT_CONFIGURED', message: 'ASSEMBLYAI_API_KEY not set' }));
+        ws.close(1011, 'Voice unavailable');
       }
       return;
     }
@@ -250,8 +236,6 @@ async function startServer() {
         formatWaitTimer = null;
       }
 
-      console.log(`\n[STT] ⚡ Finalized Transcript: "${finalText}" (raw: "${rawFinalText}")`);
-
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({
           type: 'transcript',
@@ -266,9 +250,6 @@ async function startServer() {
         const { ClaudeMusicReasoningProvider } = await import('./backend/src/domain/reasoning/ClaudeMusicReasoningProvider');
         const provider = new ClaudeMusicReasoningProvider();
 
-        const eventStore = new EventStore();
-        const storedTracks = eventStore.getRecentObservedTracks(50);
-
         const liveCurrent = clientContext?.current_track;
         const liveRecents = clientContext?.recent_tracks || [];
 
@@ -278,11 +259,11 @@ async function startServer() {
               artist: liveCurrent.artist || '',
               source_player: liveCurrent.source_player || 'com.spotify.music'
             }
-          : (storedTracks[0] || {
+          : {
               title: 'Active Session',
               artist: 'TuneMind Observer',
               source_player: 'com.spotify.music'
-            });
+            };
 
         const effectiveHistory = liveRecents.length > 0
           ? liveRecents.slice(0, 50).map(t => ({
@@ -292,13 +273,7 @@ async function startServer() {
               playCount: t.playCount,
               source_player: t.source || 'com.spotify.music'
             }))
-          : storedTracks.slice(0, 50).map(t => ({
-              title: t.title,
-              artist: t.artist,
-              trackId: t.trackId,
-              playCount: t.playCount,
-              source_player: t.source
-            }));
+          : [];
 
         const hour = new Date().getHours();
         const circadianDaypart = hour >= 6 && hour < 12 ? 'Morning'
@@ -315,12 +290,12 @@ async function startServer() {
             source_player: (effectiveCurrentTrack as any).source_player || (effectiveCurrentTrack as any).source || 'com.spotify.music'
           },
           user_command: finalText,
+          user_id: user.id,
           rolling_history: effectiveHistory,
           recently_played_by_agent: clientContext?.recently_played_by_agent || [],
           current_satiety_percentage: 50
         });
 
-        console.log('[VoiceStream] Claude reasoning completed:', response.voice_agent_tts);
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({
             type: 'command',
@@ -396,7 +371,6 @@ async function startServer() {
               }
             }, 220);
           } else {
-            process.stdout.write(`\r[STT] Partial: "${text}"`);
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({
                 type: 'transcript',
@@ -425,28 +399,22 @@ async function startServer() {
     });
 
     // Safety valve: Only send if AssemblyAI session is actually ready
-    ws.on('message', (message: RawData) => {
+    ws.on('message', (message: RawData, isBinary: boolean) => {
       // Check for incoming JSON client telemetry
-      if (typeof message === 'string' || (Buffer.isBuffer(message) && message.length > 0 && message[0] === 123)) {
+      if (!isBinary) {
         try {
           const textData = message.toString();
           const json = JSON.parse(textData);
           if (json.type === 'client_context') {
-            clientContext = json;
-            const recentsList = Array.isArray(json.recent_tracks) ? json.recent_tracks : [];
-            console.log(`[VoiceStream] 📱 Received live client playback context: Now Playing: "${json.current_track?.title}" by "${json.current_track?.artist}", Recent tracks: ${recentsList.length}`);
-            if (recentsList.length > 0) {
-              console.log(`[VoiceStream] 🎵 Phone History Sample: ${recentsList.slice(0, 8).map((r: any) => `"${r.title}" by ${r.artist}`).join(' | ')}`);
-              try {
-                const store = new EventStore();
-                store.syncClientTracks(recentsList);
-              } catch (_err) {}
-            }
-            return;
+            const recentTracks = Array.isArray(json.recent_tracks) ? json.recent_tracks.slice(0, 50).filter(
+              (track: any) => track && typeof track.title === 'string'
+            ) : [];
+            clientContext = { ...json, recent_tracks: recentTracks };
           }
         } catch (_e) {
-          // Not JSON text, fall through to audio buffer
+          return;
         }
+        return;
       }
 
       if (Buffer.isBuffer(message)) {
@@ -472,11 +440,16 @@ async function startServer() {
     ws.on('close', () => {
       console.log('[VoiceStream] 🔴 Android client disconnected.');
       isAssemblyReady = false;
+      hasTriggeredReasoning = true;
+      if (silenceTimer) clearTimeout(silenceTimer);
+      if (formatWaitTimer) clearTimeout(formatWaitTimer);
       if (aaiSocket.readyState === WebSocket.OPEN) {
         try {
           aaiSocket.send(JSON.stringify({ type: 'Terminate' }));
           aaiSocket.close();
         } catch (_: unknown) {}
+      } else if (aaiSocket.readyState === WebSocket.CONNECTING) {
+        aaiSocket.terminate();
       }
     });
   });

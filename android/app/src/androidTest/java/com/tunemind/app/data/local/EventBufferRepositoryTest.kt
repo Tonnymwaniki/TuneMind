@@ -60,11 +60,33 @@ class EventBufferRepositoryTest {
     }
 
     @Test
-    fun retentionRemainsAtFiveHundredRecords() = runBlocking {
-        repeat(EventBufferRepository.MAX_OBSERVATIONS + 1) { index ->
-            repository.record(observation("event-$index", eventTimeMs = index.toLong()))
+    fun offlineBacklogSurvivesReopenAndOnlyCompletedRowsArePruned() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "test-observations-${java.util.UUID.randomUUID()}.db"
+        fun open() = Room.databaseBuilder(context, TuneMindDatabase::class.java, name).build()
+        val count = EventBufferRepository.MAX_OBSERVATIONS + 2
+        try {
+            val writer = open()
+            try {
+                val dao = writer.eventQueueDao()
+                dao.insertAll((0 until count).map {
+                    EventQueueEntity(eventId = "event-$it", payloadJson = "{}", eventTimeMs = it.toLong(), savedAtMs = 1)
+                })
+                dao.pruneToLimit(EventBufferRepository.MAX_OBSERVATIONS)
+            } finally { writer.close() }
+            val reader = open()
+            try {
+                val dao = reader.eventQueueDao()
+                assertEquals(count, dao.unsyncedCount())
+                dao.markSynced(listOf("event-0"))
+                dao.markRejected(listOf("event-1"))
+                dao.pruneToLimit(EventBufferRepository.MAX_OBSERVATIONS)
+                assertEquals(count - 2, dao.observeCount().first())
+                assertEquals("event-2", dao.getUnsynced(1).single().eventId)
+            } finally { reader.close() }
+        } finally {
+            context.deleteDatabase(name)
         }
-        assertEquals(EventBufferRepository.MAX_OBSERVATIONS, repository.observeCount().first())
     }
 
     @Test

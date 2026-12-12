@@ -33,7 +33,8 @@ data class ActivePlaybackSnapshot(
     val updatedAtElapsedMs: Long,
     val album: String? = null,
     val playbackStateCode: Int = if (isPlaying) 3 else 2,
-    val speed: Float = 1.0f
+    val speed: Float = 1.0f,
+    val isAdvertisement: Boolean = false
 )
 
 /** Manages active MediaController callbacks whenever Notification Access is granted. */
@@ -180,7 +181,8 @@ class MediaSessionObserver(
         refreshIfStale()
         return orderedEntries().any { entry ->
             matchesTargetPackage(sourcePackage(entry.controller), targetPackage) &&
-                entry.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+                entry.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING &&
+                !isAdvertisement(entry)
         }
     }
 
@@ -189,7 +191,7 @@ class MediaSessionObserver(
         return orderedEntries().any { entry ->
             val pkgOk = matchesTargetPackage(sourcePackage(entry.controller), targetPackage)
             val state = entry.controller.playbackState?.state
-            pkgOk && (
+            pkgOk && !isAdvertisement(entry) && (
                 state == android.media.session.PlaybackState.STATE_PLAYING ||
                     state == android.media.session.PlaybackState.STATE_BUFFERING ||
                     state == android.media.session.PlaybackState.STATE_CONNECTING
@@ -205,22 +207,14 @@ class MediaSessionObserver(
     }
 
     fun getActiveTitle(targetPackage: String? = null): String? {
+        if (targetPackage.isNullOrBlank() || targetPackage == "*") {
+            return getActivePlaybackSnapshot()?.title?.takeIf { it.isNotBlank() }
+        }
         refreshIfStale()
-        val entries = orderedEntries()
-        val cleanPkg = targetPackage?.trim()?.takeIf { it.isNotBlank() && it != "*" }
-        val entry = if (cleanPkg != null) {
-            entries.firstOrNull { e ->
-                matchesTargetPackage(sourcePackage(e.controller), cleanPkg) &&
-                    e.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
-            } ?: entries.firstOrNull { e ->
-                matchesTargetPackage(sourcePackage(e.controller), cleanPkg)
-            }
-        } else {
-            entries.firstOrNull { e ->
-                e.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
-            } ?: entries.firstOrNull()
-        } ?: return null
-        return entry.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        val entries = orderedEntries().filter { matchesTargetPackage(sourcePackage(it.controller), targetPackage) }
+        val entry = entries.firstOrNull { it.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
+            ?: entries.firstOrNull() ?: return null
+        return buildSnapshotFromController(entry).title.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -250,22 +244,40 @@ class MediaSessionObserver(
         fun hasTitle(entry: Entry): Boolean =
             !entry.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
 
-        val entry = entries.firstOrNull { pkgMatches(it) && isPlaying(it) && hasTitle(it) }
-            ?: entries.firstOrNull { isPlaying(it) && hasTitle(it) }
+        val (ads, music) = entries.partition(::isAdvertisement)
+        val activeAd = ads.firstOrNull { pkgMatches(it) && isPlaying(it) }
+        val entry = music.firstOrNull { pkgMatches(it) && isPlaying(it) && hasTitle(it) }
+            ?: activeAd
+            ?: music.firstOrNull { isPlaying(it) && hasTitle(it) }
             ?: entries.firstOrNull { pkgMatches(it) && isPlaying(it) }
-            ?: entries.firstOrNull { pkgMatches(it) && isBufferingOrConnecting(it) && hasTitle(it) }
-            ?: entries.firstOrNull { pkgMatches(it) && hasTitle(it) }
-            ?: entries.firstOrNull { hasTitle(it) }
+            ?: ads.firstOrNull { pkgMatches(it) && isBufferingOrConnecting(it) }
+            ?: music.firstOrNull { pkgMatches(it) && isBufferingOrConnecting(it) && hasTitle(it) }
+            ?: music.firstOrNull { pkgMatches(it) && hasTitle(it) }
+            ?: music.firstOrNull { hasTitle(it) }
             ?: entries.firstOrNull { pkgMatches(it) }
             ?: entries.firstOrNull()
             ?: return null
 
-        return buildSnapshotFromController(entry.controller)
+        return buildSnapshotFromController(entry)
     }
 
-    private fun buildSnapshotFromController(controller: MediaController): ActivePlaybackSnapshot {
+    private fun isAdvertisement(entry: Entry): Boolean = entry.advertisementFilterState.shouldSuppress(
+        entry.controller.metadata, entry.controller.playbackState, sourcePackage(entry.controller)
+    )
+
+    private fun adSnapshot(source: String?) = ActivePlaybackSnapshot(
+        packageName = source.orEmpty(), title = "", artist = "", isPlaying = false,
+        positionMs = 0, durationMs = 0, updatedAtElapsedMs = SystemClock.elapsedRealtime(),
+        playbackStateCode = android.media.session.PlaybackState.STATE_STOPPED, isAdvertisement = true
+    )
+
+    private fun buildSnapshotFromController(entry: Entry): ActivePlaybackSnapshot {
+        val controller = entry.controller
         val metadata = controller.metadata
         val state = controller.playbackState
+        if (entry.advertisementFilterState.shouldSuppress(metadata, state, sourcePackage(controller))) {
+            return adSnapshot(sourcePackage(controller))
+        }
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim() ?: ""
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim() ?: ""
         val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotBlank() }
@@ -611,7 +623,9 @@ class MediaSessionObserver(
                     val liveTitle = liveMeta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
                     val liveArtist = liveMeta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
                     val liveCode = liveState?.state ?: android.media.session.PlaybackState.STATE_NONE
-                    val stateKey = "$liveTitle|$liveArtist|$liveCode"
+                    val stateKey = if (existing.advertisementFilterState.shouldSuppress(liveMeta, liveState, sourcePackage(controller))) {
+                        "advertisement"
+                    } else "$liveTitle|$liveArtist|$liveCode|false"
                     if (lastObservedStateByToken[token] != stateKey) {
                         driftedEntries.add(existing to controller)
                     }
@@ -639,7 +653,7 @@ class MediaSessionObserver(
         val entries = orderedEntries()
         val bestEntry = entries.firstOrNull {
             it.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING &&
-                !it.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
+                !it.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() && !isAdvertisement(it)
         } ?: entries.firstOrNull {
             it.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
         } ?: entries.firstOrNull {
@@ -670,11 +684,9 @@ class MediaSessionObserver(
         } else if (bestEntry != null) {
             val topSrc = sourcePackage(bestEntry.controller)
             val topMeta = bestEntry.controller.metadata
-            if (!isExcludedSource(topSrc) && !isWebOrNonMusic(topMeta, topSrc) &&
-                !bestEntry.advertisementFilterState.shouldSuppress(topMeta)
-            ) {
-                val snap = buildSnapshotFromController(bestEntry.controller)
-                val snapKey = "${snap.packageName}|${snap.title}|${snap.artist}|${snap.isPlaying}|${snap.playbackStateCode}"
+            if (!isExcludedSource(topSrc) && !isWebOrNonMusic(topMeta, topSrc)) {
+                val snap = buildSnapshotFromController(bestEntry)
+                val snapKey = "${snap.packageName}|${snap.title}|${snap.artist}|${snap.isPlaying}|${snap.playbackStateCode}|${snap.isAdvertisement}"
                 if (snapKey != lastDispatchedSnapshotKey || snap.isPlaying || bestEntry.controller.sessionToken != previousTopToken || removedAny) {
                     lastDispatchedSnapshotKey = snapKey
                     TuneMindListenerService.dispatchPlaybackSnapshot(snap)
@@ -701,14 +713,36 @@ class MediaSessionObserver(
             diagnosticStatus = "Ignoring excluded browser/non-music media session"
             return
         }
-        if (entry.advertisementFilterState.shouldSuppress(metadata)) {
-            diagnosticStatus = "Skipping explicitly marked advertisement from ${source ?: "unknown source"}"
+        if (entry.advertisementFilterState.shouldSuppress(metadata, state, source)) {
+            diagnosticStatus = "Ignoring provider advertisement"
+            val interrupted = lastObservedStateByToken.put(entry.controller.sessionToken, "advertisement") != "advertisement"
+            if (interrupted) {
+                val time = System.currentTimeMillis()
+                com.tunemind.app.data.local.CrossAppPlayRecorder.getInstance(appContext).interruptPlayback(source, time)
+                TuneMindListenerService.dispatchPlaybackSnapshot(adSnapshot(source))
+                // A trackless stop closes the previous music segment without saving ad metadata.
+                scope.launch {
+                    val boundary = PlaybackObservation(
+                        eventId = ObservationIdentity.newEventId(), observerSessionId = observerSessionId,
+                        eventType = ObservationEventType.PLAYBACK_STATE_CHANGED, eventTimeMs = time,
+                        sourcePackage = source, playbackStateCode = android.media.session.PlaybackState.STATE_STOPPED
+                    )
+                    try {
+                        onObservation(boundary)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Could not persist playback interruption", error)
+                    }
+                }
+            }
             return
         }
         val remainingEntries = orderedEntries()
         val anyOtherActivelyPlaying = remainingEntries.any { other ->
             other.controller.sessionToken != entry.controller.sessionToken &&
                 other.controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING &&
+                !isAdvertisement(other) &&
                 !other.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
         }
         val stateCode = if (eventType == ObservationEventType.SESSION_DESTROYED) {
@@ -724,10 +758,10 @@ class MediaSessionObserver(
                 if (eventType == ObservationEventType.SESSION_DESTROYED) {
                     val fallbackEntry = remainingEntries.firstOrNull {
                         it.controller.sessionToken != entry.controller.sessionToken &&
-                            !it.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
+                            !it.controller.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() && !isAdvertisement(it)
                     }
                     if (fallbackEntry != null) {
-                        TuneMindListenerService.dispatchPlaybackSnapshot(buildSnapshotFromController(fallbackEntry.controller))
+                        TuneMindListenerService.dispatchPlaybackSnapshot(buildSnapshotFromController(fallbackEntry))
                     } else {
                         TuneMindListenerService.dispatchPlaybackSnapshot(
                             ActivePlaybackSnapshot(
@@ -762,8 +796,8 @@ class MediaSessionObserver(
                     // Never clobber an active song title with a transient empty-metadata frame unless genuinely stopped
                     if (snapTitle.isNotBlank() || !isPlayingNow) {
                         val pkgName = source ?: "com.spotify.music"
-                        lastObservedStateByToken[entry.controller.sessionToken] = "$snapTitle|$snapArtist|$stateCode"
-                        lastDispatchedSnapshotKey = "$pkgName|$snapTitle|$snapArtist|$isPlayingNow|$stateCode"
+                        lastObservedStateByToken[entry.controller.sessionToken] = "$snapTitle|$snapArtist|$stateCode|false"
+                        lastDispatchedSnapshotKey = "$pkgName|$snapTitle|$snapArtist|$isPlayingNow|$stateCode|false"
                         TuneMindListenerService.dispatchPlaybackSnapshot(
                             ActivePlaybackSnapshot(
                                 packageName = pkgName,

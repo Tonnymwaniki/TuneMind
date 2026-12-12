@@ -1,6 +1,12 @@
+interface PaymentOrderReference {
+  id: string;
+  reference: string;
+  amountKes: number;
+}
+
 export interface PaymentProvider {
   initiate(order: { id: string; amountKes: number; phone: string }): Promise<string>;
-  verify(reference: string, amountKes: number): Promise<
+  verify(order: PaymentOrderReference): Promise<
     { state: 'paid'; receipt: string } | { state: 'pending' | 'failed' | 'review' }
   >;
 }
@@ -36,14 +42,20 @@ export class PayHero implements PaymentProvider {
     return result.reference;
   }
 
-  async verify(reference: string, amountKes: number) {
+  async verify({ id, reference, amountKes }: PaymentOrderReference) {
     const status = await this.request('/transaction-status?reference=' + encodeURIComponent(reference));
-    if (status.reference !== reference || status.provider !== 'm-pesa') return { state: 'review' as const };
+    const receipt = status.provider_reference;
+    const externalRef = status.external_reference;
+    const alternateReference = externalRef === id && status.reference === receipt && typeof receipt === 'string';
+    if ((status.reference !== reference && !alternateReference) || status.provider !== 'm-pesa' ||
+        (externalRef != null && externalRef !== '' && externalRef !== id)) return { state: 'review' as const };
     if (status.status === 'FAILED') return { state: 'failed' as const };
     if (status.status !== 'SUCCESS' || status.success !== true) return { state: 'pending' as const };
-    const receipt = status.provider_reference;
     if (typeof receipt !== 'string' || !validReference.test(receipt)) return { state: 'review' as const };
-    // The status endpoint reports the reference and outcome. Verify the amount against the account ledger.
+    if ((status.amount != null && status.amount !== amountKes) || (status.currency != null && status.currency !== 'KES') ||
+        (status.channel_id != null && status.channel_id !== this.channel)) return { state: 'review' as const };
+    if (externalRef === id && status.amount === amountKes) return { state: 'paid' as const, receipt };
+    // Older status payloads may omit the amount or external reference. Require the matching account ledger entry.
     for (let page = 1; page <= 3; page++) {
       const ledger = await this.request('/transactions?page=' + page + '&per=50');
       if (!Array.isArray(ledger.transactions)) return { state: 'review' as const };

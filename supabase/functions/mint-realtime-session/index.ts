@@ -4,12 +4,6 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS'
-};
-
 const OPENAI_CLIENT_SECRETS_URL = 'https://api.openai.com/v1/realtime/client_secrets';
 const OPENAI_SESSIONS_URL = 'https://api.openai.com/v1/realtime/sessions';
 const GEMINI_AUTH_TOKENS_URL = 'https://generativelanguage.googleapis.com/v1alpha/auth_tokens';
@@ -18,13 +12,21 @@ function sanitizeApiKey(raw: string): string {
   return raw.split(/[\r\n]/)[0].replace(/^Bearer\s+/i, '').trim();
 }
 
-function redactErrorDetails(raw: string): string {
-  return raw.replace(/sk-[A-Za-z0-9_-]{12,}/g, '[redacted-key]').replace(/AIza[A-Za-z0-9_-]{12,}/g, '[redacted-key]').slice(0, 300);
-}
-
 Deno.serve(async (req: Request) => {
+  const origin = req.headers.get('Origin');
+  const allowedOrigins = ['https://tunemind.co', ...(Deno.env.get('CORS_ALLOWED_ORIGIN') ?? '').split(',').map(value => value.trim())];
+  const allowedOrigin = origin && allowedOrigins.includes(origin);
+  const corsHeaders = {
+    'Cache-Control': 'private, no-store',
+    Vary: 'Origin',
+    ...(allowedOrigin ? {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS'
+    } : {})
+  };
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response(null, { status: origin && !allowedOrigin ? 403 : 204, headers: corsHeaders });
   }
 
   if (req.method !== 'POST') {
@@ -59,8 +61,8 @@ Deno.serve(async (req: Request) => {
     }
 
     const authHeader = req.headers.get('Authorization') ?? '';
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (!token) {
+    const token = /^Bearer\s+(\S+)$/i.exec(authHeader.trim())?.[1];
+    if (!token || token.length > 8192) {
       return new Response(JSON.stringify({ error: 'Missing Authorization Bearer JWT' }), {
         status: 401,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
@@ -148,9 +150,8 @@ Deno.serve(async (req: Request) => {
       }
     };
 
-    const reqBody = await req.json().catch(() => ({}));
     const configuredProvider = String(
-      Deno.env.get('REALTIME_PROVIDER') || reqBody?.provider || 'auto'
+      Deno.env.get('REALTIME_PROVIDER') || 'auto'
     ).trim().toLowerCase();
 
     const useGemini =
@@ -166,7 +167,7 @@ Deno.serve(async (req: Request) => {
 
     if (activeProvider === 'gemini') {
       const geminiModelRaw = String(
-        Deno.env.get('GEMINI_LIVE_MODEL') || 'models/gemini-2.5-flash-native-audio-preview-12-2025'
+        Deno.env.get('GEMINI_LIVE_MODEL') || 'models/gemini-4-live'
       ).trim();
       const geminiModel = geminiModelRaw.startsWith('models/') ? geminiModelRaw : `models/${geminiModelRaw}`;
       resolvedVoice = String(Deno.env.get('GEMINI_LIVE_VOICE') || 'Aoede').trim();
@@ -183,15 +184,15 @@ Deno.serve(async (req: Request) => {
           uses: 1,
           expireTime: expireIso,
           newSessionExpireTime: newSessionExpireIso
-        })
+        }),
+        signal: AbortSignal.timeout(10_000)
       });
 
       if (!authTokResp.ok) {
-        const errText = await authTokResp.text().catch(() => '');
+        await authTokResp.body?.cancel().catch(() => {});
         return new Response(
           JSON.stringify({
-            error: `Failed to mint Gemini Live ephemeral token (${authTokResp.status})`,
-            details: redactErrorDetails(errText)
+            error: `Failed to mint Gemini Live ephemeral token (${authTokResp.status})`
           }),
           { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
@@ -203,8 +204,8 @@ Deno.serve(async (req: Request) => {
       resolvedModel = geminiModel;
       wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(clientSecret)}`;
     } else {
-      const model = String(reqBody?.model || Deno.env.get('OPENAI_REALTIME_MODEL') || 'gpt-realtime').trim();
-      const voice = String(reqBody?.voice || Deno.env.get('OPENAI_TTS_VOICE') || 'coral').trim();
+      const model = String(Deno.env.get('OPENAI_REALTIME_MODEL') || 'gpt-realtime').trim();
+      const voice = String(Deno.env.get('OPENAI_TTS_VOICE') || 'coral').trim();
       resolvedVoice = voice;
 
       let minted: any = null;
@@ -229,6 +230,7 @@ Deno.serve(async (req: Request) => {
       if (gaResp.ok) {
         minted = await gaResp.json();
       } else {
+        await gaResp.body?.cancel().catch(() => {});
         const legacyResp = await fetch(OPENAI_SESSIONS_URL, {
           method: 'POST',
           headers: {
@@ -241,11 +243,10 @@ Deno.serve(async (req: Request) => {
           })
         });
         if (!legacyResp.ok) {
-          const errText = await legacyResp.text().catch(() => '');
+          await legacyResp.body?.cancel().catch(() => {});
           return new Response(
             JSON.stringify({
-              error: `Failed to mint OpenAI Realtime secret (${gaResp.status}/${legacyResp.status})`,
-              details: redactErrorDetails(errText)
+              error: `Failed to mint OpenAI Realtime secret (${gaResp.status}/${legacyResp.status})`
             }),
             { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
@@ -298,9 +299,9 @@ Deno.serve(async (req: Request) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       }
     );
-  } catch (err: any) {
+  } catch {
     return new Response(
-      JSON.stringify({ error: err?.message || 'Unexpected Edge Function failure' }),
+      JSON.stringify({ error: 'Could not create a realtime voice session' }),
       {
         status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }

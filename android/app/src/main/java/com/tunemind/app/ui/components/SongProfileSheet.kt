@@ -1,5 +1,11 @@
 package com.tunemind.app.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import com.tunemind.app.ui.theme.TuneMindMotion
+import com.tunemind.app.ui.theme.rememberReducedMotion
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -86,7 +92,13 @@ fun UniversalSongMemoryProfileSheet(
 ) {
     val context = LocalContext.current
     val theme = LocalAdaptiveTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val reducedMotion = rememberReducedMotion()
+    val entryAccent = remember(target.recordingId, target.title, target.artist) { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(entryAccent, reducedMotion) {
+        if (reducedMotion) entryAccent.snapTo(1f)
+        else entryAccent.animateTo(1f, tween(TuneMindMotion.durationMediumMs))
+    }
+
     var showListeningDetails by remember(target.recordingId, target.title) { mutableStateOf(false) }
     var showUniversalShare by remember(target.recordingId, target.title) { mutableStateOf(false) }
     if (showUniversalShare) {
@@ -155,13 +167,7 @@ fun UniversalSongMemoryProfileSheet(
         fallbackAlbumArtUrl = target.albumArtUrl
     )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = theme.elevatedSurface,
-        contentColor = Color(0xFFF8FAFC),
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.28f)) }
-    ) {
+    com.tunemind.app.ui.components.StudioFeaturePage(title = "Song profile", onBack = onDismiss, scroll = false) {
         val loaded = profile
         val versionLabel = remember(target.title, loaded?.recordingVersion) {
             (loaded?.recordingVersion ?: TrackIdentityResolver.extractRecordingVersionInfo(target.title, target.album).version).badgeLabel
@@ -189,14 +195,21 @@ fun UniversalSongMemoryProfileSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                LayeredSongArtistBadge(
-                    albumArtUrl = target.albumArtUrl ?: loaded?.albumArtUrl ?: resolvedMedia.albumArtUrl,
-                    artistImageUrl = resolvedMedia.artistImageUrl,
-                    title = target.title,
-                    artist = target.artist,
-                    accentColor = statusColor,
-                    size = 60.dp
-                )
+                Box(Modifier.graphicsLayer {
+                    val reveal = entryAccent.value
+                    alpha = 0.78f + 0.22f * reveal
+                    scaleX = 0.96f + 0.04f * reveal
+                    scaleY = scaleX
+                }) {
+                    LayeredSongArtistBadge(
+                        albumArtUrl = target.albumArtUrl ?: loaded?.albumArtUrl ?: resolvedMedia.albumArtUrl,
+                        artistImageUrl = resolvedMedia.artistImageUrl,
+                        title = target.title,
+                        artist = target.artist,
+                        accentColor = statusColor,
+                        size = 60.dp
+                    )
+                }
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(

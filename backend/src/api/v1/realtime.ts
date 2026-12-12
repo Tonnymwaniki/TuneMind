@@ -11,7 +11,7 @@ const router = Router();
 // Used by the verified Supabase realtime function before a provider token is minted.
 router.post('/admission', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
-    if (!(await enforceAiQuota(req, res))) return;
+    if (!(await enforceAiQuota(req, res, 'voice'))) return;
     res.json({ allowed: true });
   } catch {
     res.status(503).json({ error: 'Voice admission is unavailable.' });
@@ -26,10 +26,6 @@ function sanitizeApiKey(raw: string): string {
   return raw.split(/[\r\n]/)[0].replace(/^Bearer\s+/i, '').trim();
 }
 
-function redactErrorDetails(raw: string): string {
-  return raw.replace(/sk-[A-Za-z0-9_-]{12,}/g, '[redacted-key]').replace(/AIza[A-Za-z0-9_-]{12,}/g, '[redacted-key]').slice(0, 300);
-}
-
 /**
  * POST /api/v1/realtime/session
  * Validates the user's JWT, loads strictly user-scoped Supabase memory/cards,
@@ -37,6 +33,7 @@ function redactErrorDetails(raw: string): string {
  * or OpenAI Realtime when configured/selected) so API keys stay server-side.
  */
 router.post('/session', requireAuth, requirePremium, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const apiKey = sanitizeApiKey(getOpenAIApiKey());
     const geminiApiKey = sanitizeApiKey(
@@ -45,23 +42,22 @@ router.post('/session', requireAuth, requirePremium, async (req: Request, res: R
       process.env.GOOGLE_API_KEY ||
       ''
     );
-
-    if (!apiKey && !geminiApiKey) {
-      return res.status(503).json({ error: 'Neither GEMINI_API_KEY nor OPENAI_API_KEY is configured on backend' });
-    }
-    if (!(await enforceAiQuota(req, res))) return;
-
     const body = req.body || {};
+    const requestsGemini4 = body.model === 'gemini-4-live';
+
+    if ((!apiKey || requestsGemini4) && !geminiApiKey) {
+      return res.status(503).json({ code: 'AI_PROVIDER_UNAVAILABLE', error: 'Voice is temporarily unavailable.' });
+    }
+    if (!(await enforceAiQuota(req, res, 'voice'))) return;
+
     const identity = resolveEffectiveUserIdentity(req, body.user_id, body.user_email);
     const userId = identity.userId;
 
     const configuredProvider = String(
-      process.env.REALTIME_PROVIDER || body.provider || 'auto'
+      process.env.REALTIME_PROVIDER || 'auto'
     ).trim().toLowerCase();
 
-    const useGemini =
-      (configuredProvider === 'gemini' && Boolean(geminiApiKey)) ||
-      (configuredProvider !== 'openai' && Boolean(geminiApiKey));
+    const useGemini = requestsGemini4 || (configuredProvider !== 'openai' && Boolean(geminiApiKey));
 
     const [memory, cardSnap] = await Promise.all([
       SupabaseIntelligenceStore.fetchUserLongTermMemory(userId).catch(() => null),
@@ -77,7 +73,7 @@ router.post('/session', requireAuth, requirePremium, async (req: Request, res: R
 
     if (activeProvider === 'gemini') {
       const geminiModelRaw = String(
-        process.env.GEMINI_LIVE_MODEL || 'models/gemini-2.5-flash-native-audio-preview-12-2025'
+        (requestsGemini4 ? 'models/gemini-4-live' : process.env.GEMINI_LIVE_MODEL) || 'models/gemini-4-live'
       ).trim();
       const geminiModel = geminiModelRaw.startsWith('models/') ? geminiModelRaw : `models/${geminiModelRaw}`;
       resolvedVoice = String(process.env.GEMINI_LIVE_VOICE || 'Aoede').trim();
@@ -94,14 +90,16 @@ router.post('/session', requireAuth, requirePremium, async (req: Request, res: R
           uses: 1,
           expireTime: expireIso,
           newSessionExpireTime: newSessionExpireIso
-        })
+        }),
+        signal: AbortSignal.timeout(10_000)
       });
 
       if (!authTokResp.ok) {
-        const errText = await authTokResp.text().catch(() => '');
+        await authTokResp.body?.cancel().catch(() => {});
+        const busy = authTokResp.status === 429;
         return res.status(502).json({
-          error: `Gemini Live token mint failed (${authTokResp.status})`,
-          details: redactErrorDetails(errText)
+          code: busy ? 'AI_PROVIDER_BUSY' : 'AI_PROVIDER_UNAVAILABLE',
+          error: busy ? 'Voice is at capacity. Try again in a moment.' : 'Voice is temporarily unavailable.'
         });
       }
 
@@ -111,8 +109,8 @@ router.post('/session', requireAuth, requirePremium, async (req: Request, res: R
       resolvedModel = geminiModel;
       wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(clientSecret)}`;
     } else {
-      const model = String(body.model || process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime').trim();
-      const voice = String(body.voice || process.env.OPENAI_TTS_VOICE || 'coral').trim();
+      const model = String(process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime').trim();
+      const voice = String(process.env.OPENAI_TTS_VOICE || 'coral').trim();
       resolvedVoice = voice;
 
       let minted: any = null;
@@ -137,6 +135,7 @@ router.post('/session', requireAuth, requirePremium, async (req: Request, res: R
       if (gaResp.ok) {
         minted = await gaResp.json();
       } else {
+        await gaResp.body?.cancel().catch(() => {});
         const legacyResp = await fetch(OPENAI_SESSIONS_URL, {
           method: 'POST',
           headers: {
@@ -149,10 +148,9 @@ router.post('/session', requireAuth, requirePremium, async (req: Request, res: R
           })
         });
         if (!legacyResp.ok) {
-          const errText = await legacyResp.text().catch(() => '');
+          await legacyResp.body?.cancel().catch(() => {});
           return res.status(502).json({
-            error: `OpenAI Realtime mint failed (${gaResp.status}/${legacyResp.status})`,
-            details: redactErrorDetails(errText)
+            error: `OpenAI Realtime mint failed (${gaResp.status}/${legacyResp.status})`
           });
         }
         minted = await legacyResp.json();
@@ -197,9 +195,9 @@ router.post('/session', requireAuth, requirePremium, async (req: Request, res: R
         recent_interventions: memory?.recentInterventions?.slice(0, 4) || []
       }
     });
-  } catch (err: any) {
-    console.error('[Realtime] Session mint error:', err?.message || err);
-    return res.status(500).json({ error: err?.message || 'Failed to mint OpenAI Realtime session' });
+  } catch {
+    console.error('[Realtime] Session mint failed');
+    return res.status(500).json({ error: 'Failed to create a realtime voice session' });
   }
 });
 

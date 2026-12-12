@@ -277,7 +277,8 @@ object ListeningPlayDeduplicator {
         var activeDwellMs: Long,
         var lastPlaybackStateCode: Int? = null,
         var hadPauseGap: Boolean = false,
-        var hadTransitionOut: Boolean = false
+        var hadTransitionOut: Boolean = false,
+        var interrupted: Boolean = false
     )
 
     fun buildSnapshot(
@@ -301,7 +302,7 @@ object ListeningPlayDeduplicator {
         val filteredObs = rawObservations
             .filter {
                 it.observerSessionId != "spotify_web_api_ingestion" &&
-                    !it.trackTitle.isNullOrBlank() &&
+                    (!it.trackTitle.isNullOrBlank() || it.playbackStateCode == 1) &&
                     !isExcludedBrowserOrWeb(it.sourcePackage, it.trackTitle, it.trackArtist)
             }
             .sortedBy { it.eventTimeMs }
@@ -312,9 +313,20 @@ object ListeningPlayDeduplicator {
         val skippedTimestampsMs = mutableListOf<Long>()
 
         for (obs in filteredObs) {
-            val title = obs.trackTitle?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val artist = obs.trackArtist?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown Artist"
             val pkg = obs.sourcePackage?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown_player"
+            val rawTitle = obs.trackTitle?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawTitle == null || com.tunemind.app.media.MediaAdvertisementFilter.matches(rawTitle, obs.trackArtist, pkg, obs.trackId)) {
+                currentBySource.remove(pkg)?.let { previous ->
+                    if (previous.lastPlaybackStateCode == 3) {
+                        previous.activeDwellMs += (obs.eventTimeMs - previous.endMs).coerceIn(0L, MAX_SESSION_ESTIMATE_MS)
+                    }
+                    previous.endMs = obs.eventTimeMs
+                    previous.interrupted = true
+                }
+                continue
+            }
+            val title = rawTitle
+            val artist = obs.trackArtist?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown Artist"
             val key = canonicalTrackKey(title, artist)
             val prev = currentBySource[pkg]
 
@@ -411,7 +423,7 @@ object ListeningPlayDeduplicator {
             val isCurrentlyActiveSeg = !nowPlayingTitle.isNullOrBlank() &&
                 isSameTrack(seg.title, seg.artist, seg.spotifyUri, nowPlayingTitle, nowPlayingArtist, null) &&
                 (nowMs - seg.endMs) <= 15 * 60_000L &&
-                !seg.hadTransitionOut
+                !seg.hadTransitionOut && !seg.interrupted
 
             val segDuration = maxOf(
                 seg.durationMs,
@@ -453,7 +465,7 @@ object ListeningPlayDeduplicator {
             }
 
             if (!qualifiesAsPlay) {
-                if (isQuickSkip || estimatedListenedMs > 0L) {
+                if (!seg.interrupted && (isQuickSkip || estimatedListenedMs > 0L)) {
                     skippedCount++
                     skippedTimestampsMs.add(seg.startMs)
                 }
@@ -553,7 +565,9 @@ object ListeningPlayDeduplicator {
             }
         }
 
-        for (row in crossAppLogs.filter { it.title.isNotBlank() }.sortedByDescending { it.playedAtMs }) {
+        for (row in crossAppLogs.filter { it.title.isNotBlank() &&
+            !com.tunemind.app.media.MediaAdvertisementFilter.matches(it.title, it.artist, it.sourcePackage, it.trackId)
+        }.sortedByDescending { it.playedAtMs }) {
             val key = canonicalTrackKey(row.title, row.artist)
             val normTitle = key.substringBefore('|', "")
             val normArtist = key.substringAfter('|', "")

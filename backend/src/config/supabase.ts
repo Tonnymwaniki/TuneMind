@@ -15,7 +15,7 @@ let cachedDynamicClient: SupabaseClient | null = null;
 let cachedDynamicSignature = '';
 
 if (!envSupabaseUrl || !envSupabaseKey) {
-  console.warn('[Supabase] SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not in .env yet — will also accept live credentials from client telemetry.');
+  console.warn('[Supabase] Server-side Supabase configuration is incomplete.');
 }
 
 export const supabase: SupabaseClient = createClient(
@@ -58,9 +58,9 @@ export function isServiceRoleConfigured(): boolean {
   );
 }
 
-export function getSupabaseAdminClient(overrideUrl?: string): SupabaseClient | null {
+export function getSupabaseAdminClient(): SupabaseClient | null {
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const activeUrl = (overrideUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || runtimeSupabaseUrl || '')
+  const activeUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || runtimeSupabaseUrl || '')
     .trim()
     .replace(/\/+$/, '');
 

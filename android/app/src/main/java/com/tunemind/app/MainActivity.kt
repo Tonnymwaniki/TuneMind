@@ -357,6 +357,11 @@ open class MainActivity : ComponentActivity() {
         var legalInitialTab by remember { mutableStateOf(0) }
         var showSupportScreen by remember { mutableStateOf(false) }
         var showNotificationsScreen by remember { mutableStateOf(false) }
+        var notificationsInitialTab by remember { mutableStateOf(0) }
+        var focusedDailyInsight by remember { mutableStateOf<com.tunemind.app.domain.retention.DailyInsight?>(null) }
+        var activeListeningStudioTab by remember { mutableStateOf<com.tunemind.app.ui.screens.ListeningStudioTab?>(null) }
+        var activeListeningStudioDate by remember { mutableStateOf<java.time.LocalDate?>(null) }
+        var activeWrapStoryPeriod by remember { mutableStateOf<com.tunemind.app.domain.wrap.WrapPeriodType?>(null) }
         var showAgentGuideSheet by remember { mutableStateOf(false) }
         var activeGuideSection by remember { mutableStateOf<com.tunemind.app.ui.components.TuneMindGuideSection?>(null) }
         var showWelcomeTour by remember(activePartitionKey) {
@@ -394,7 +399,6 @@ open class MainActivity : ComponentActivity() {
         }
         val showPaywallSheet by vm.showPaywallSheet.collectAsState()
         val paywallTriggerReason by vm.paywallTriggerReason.collectAsState()
-        val paywallFocusTopUps by vm.paywallFocusTopUps.collectAsState()
 
         LaunchedEffect(Unit) {
             kotlinx.coroutines.delay(150L)
@@ -666,11 +670,6 @@ open class MainActivity : ComponentActivity() {
                     }
                     vm.setCustomThemeAccentHex(hex, behavior)
                 }
-                "TOGGLE_AUTONOMOUS_DJ" -> {
-                    val target = tool.autonomous_dj_enabled
-                        ?: !AgentSettingsStore.isAutonomousDjEnabled(context)
-                    AgentSettingsStore.setAutonomousDjEnabled(context, target)
-                }
                 "TOGGLE_STAY_IN_TUNEMIND" -> {
                     val target = tool.stay_in_tunemind_enabled
                         ?: !AgentSettingsStore.isStayInTuneMindEnabled(context)
@@ -840,11 +839,6 @@ open class MainActivity : ComponentActivity() {
                     } else {
                         vm.cancelSleepTimer()
                     }
-                }
-                "TOGGLE_KIDS_MODE" -> {
-                    val target = tool.kids_mode_enabled
-                        ?: !AgentSettingsStore.isKidsModeEnabled(context)
-                    AgentSettingsStore.setKidsModeEnabled(context, target)
                 }
                 "OPEN_SETTINGS" -> {
                     showProfileScreen = true
@@ -1281,6 +1275,9 @@ open class MainActivity : ComponentActivity() {
         androidx.compose.runtime.LaunchedEffect(agentVoiceManager, chatOwner) {
             agentVoiceManager.bindChatAccount(chatOwner)
         }
+        LaunchedEffect(chatOwner, activeChatThreadId) {
+            if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
+        }
         LaunchedEffect(hasAiFeatureAccess) {
             if (!hasAiFeatureAccess) {
                 showAgentCompanionScreen = false
@@ -1289,7 +1286,7 @@ open class MainActivity : ComponentActivity() {
                 ) realtimeVoiceAgent.stopSession()
             }
         }
-        val liveTranscript by agentVoiceManager.transcriptionFlow.collectAsState(initial = "Say \"Hi TuneMind\" or tap the orb")
+        val liveTranscript by agentVoiceManager.transcriptionFlow.collectAsState(initial = "Tap the orb to talk")
 
         var selectedAgentModeTab by remember {
             val saved = playerPrefs.getString("agent_mode_tab", "CHAT")
@@ -1298,7 +1295,18 @@ open class MainActivity : ComponentActivity() {
                 else com.tunemind.app.ui.screens.AgentModeTab.CHAT
             )
         }
+        var awaitingOrbPermission by remember { mutableStateOf(false) }
+        LaunchedEffect(showAgentCompanionScreen) {
+            if (!showAgentCompanionScreen) {
+                awaitingOrbPermission = false
+                if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
+            }
+        }
         val updateAgentModeTab: (com.tunemind.app.ui.screens.AgentModeTab) -> Unit = { newTab ->
+            if (newTab != com.tunemind.app.ui.screens.AgentModeTab.VOICE) {
+                awaitingOrbPermission = false
+                if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
+            }
             selectedAgentModeTab = newTab
             playerPrefs.edit().putString("agent_mode_tab", newTab.name).apply()
         }
@@ -1306,10 +1314,12 @@ open class MainActivity : ComponentActivity() {
         val micPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
             contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
         ) { granted ->
+            if (!awaitingOrbPermission || !showAgentCompanionScreen || selectedAgentModeTab != com.tunemind.app.ui.screens.AgentModeTab.VOICE) return@rememberLauncherForActivityResult
+            awaitingOrbPermission = false
             if (granted) {
                 if (!requireAiFeatureAccess()) return@rememberLauncherForActivityResult
                 agentVoiceManager.setForegroundActive(false)
-                realtimeVoiceAgent.startSession()
+                realtimeVoiceAgent.startSession(thread = agentVoiceManager.voiceThreadContext())
             } else {
                 com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showMappedError(
                     rawError = "RECORD_AUDIO permission denied",
@@ -1353,16 +1363,8 @@ open class MainActivity : ComponentActivity() {
             if (pendingOpenVoiceOrb) {
                 pendingOpenVoiceOrbFlow.value = false
                 if (!requireAiFeatureAccess()) return@LaunchedEffect
-                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                    context,
-                    android.Manifest.permission.RECORD_AUDIO
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (hasMic && !realtimeVoiceAgent.uiState.value.isSessionActive) {
-                    agentVoiceManager.setForegroundActive(false)
-                    realtimeVoiceAgent.startSession()
-                } else if (!hasMic) {
-                    micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                }
+                updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.VOICE)
+                showAgentCompanionScreen = true
             }
         }
 
@@ -1615,8 +1617,9 @@ open class MainActivity : ComponentActivity() {
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
                     agentVoiceManager.setForegroundActive(false)
-                    realtimeVoiceAgent.toggleSession()
+                    realtimeVoiceAgent.toggleSession(agentVoiceManager.voiceThreadContext())
                 } else {
+                    awaitingOrbPermission = true
                     micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
                 }
             }
@@ -1661,12 +1664,7 @@ open class MainActivity : ComponentActivity() {
                     showAgentGuideSheet -> showAgentGuideSheet = false
                     showAgentCompanionScreen -> {
                         if (selectedAgentModeTab == com.tunemind.app.ui.screens.AgentModeTab.VOICE) {
-                            if (realtimeState.isSessionActive ||
-                                agentState == com.tunemind.app.domain.voice.AgentState.LISTENING ||
-                                agentState == com.tunemind.app.domain.voice.AgentState.SPEAKING
-                            ) {
-                                toggleRealtimeVoiceOrb()
-                            }
+                            realtimeVoiceAgent.stopSession()
                             updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
                         } else {
                             showAgentCompanionScreen = false
@@ -1848,6 +1846,8 @@ open class MainActivity : ComponentActivity() {
                                     showStatsScreen = true
                                 },
                                 onOpenNotifications = {
+                                    focusedDailyInsight = null
+                                    notificationsInitialTab = 0
                                     showNotificationsScreen = true
                                 },
                                 hasUnreadNotifications = com.tunemind.app.sync.WeeklyShareDropWorker.isSundayToday() ||
@@ -1880,6 +1880,7 @@ open class MainActivity : ComponentActivity() {
                                     showPlaylistsScreen = true
                                 },
                                 realtimePhase = if (useRealtimeUi) realtimeState.phase else null,
+                                isRealtimeMicCapturing = realtimeState.isMicCapturing,
                                 activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
                                 chatMessages = chatMessages,
                                 onOpenChatCompanion = {
@@ -1962,6 +1963,18 @@ open class MainActivity : ComponentActivity() {
                                 },
                                 onOpenGuide = {
                                     openGuideSection(com.tunemind.app.ui.components.TuneMindGuideSection.LIBRARY_CARDS)
+                                },
+                                onOpenDailyInsightAlert = { insight ->
+                                    focusedDailyInsight = insight
+                                    notificationsInitialTab = 1
+                                    showNotificationsScreen = true
+                                },
+                                onOpenListeningHistory = { date ->
+                                    activeListeningStudioDate = date
+                                    activeListeningStudioTab = com.tunemind.app.ui.screens.ListeningStudioTab.HISTORY
+                                },
+                                onOpenSundayWrap = {
+                                    activeWrapStoryPeriod = com.tunemind.app.domain.wrap.WrapPeriodType.SUNDAY
                                 }
                             )
                         }
@@ -2002,17 +2015,7 @@ open class MainActivity : ComponentActivity() {
                         com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showMappedError(
                             rawError = realtimeState.errorMessage,
                             contextHint = "voice",
-                            onRetry = {
-                                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                                    context,
-                                    android.Manifest.permission.RECORD_AUDIO
-                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                if (hasMic) {
-                                    realtimeVoiceAgent.startSession()
-                                } else {
-                                    micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                                }
-                            }
+                            onRetry = { updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.VOICE); showAgentCompanionScreen = true }
                         )
                     }
                 }
@@ -2203,7 +2206,12 @@ open class MainActivity : ComponentActivity() {
                         onPlayTrack = ::playAnyTrack,
                         onOpenWeeklyReport = { showWeeklyReportScreen = true },
                         onOpenHearingHealth = { showHearingScreen = true },
-                        onOpenMusicProfile = { showMusicProfileScreen = true }
+                        onOpenMusicProfile = { showMusicProfileScreen = true },
+                        onOpenListeningStudio = { tab ->
+                            activeListeningStudioDate = null
+                            activeListeningStudioTab = tab
+                        },
+                        onOpenSundayWrap = { activeWrapStoryPeriod = com.tunemind.app.domain.wrap.WrapPeriodType.SUNDAY }
                     )
                 }
 
@@ -2263,15 +2271,52 @@ open class MainActivity : ComponentActivity() {
                 if (showNotificationsScreen) {
                     com.tunemind.app.ui.screens.NotificationsScreen(
                         vm = vm,
-                        onBack = { showNotificationsScreen = false },
+                        onBack = {
+                            focusedDailyInsight = null
+                            showNotificationsScreen = false
+                        },
                         onOpenVault = {
                             showProfileScreen = false
                             requestedScreenPage = 0
                         },
                         onOpenHearing = { showHearingScreen = true },
                         onOpenWeeklyReport = { showWeeklyReportScreen = true },
-                        onOpenSettings = { showSettingsScreen = true }
+                        onOpenSettings = { showSettingsScreen = true },
+                        initialSectionTab = notificationsInitialTab,
+                        focusedInsight = focusedDailyInsight,
+                        onClearFocusedInsight = { focusedDailyInsight = null },
+                        onOpenStats = { showStatsScreen = true }
                     )
+                }
+
+                // Independent Full-Screen Listening Studio (no Dialog — zero underlying screen peek)
+                activeListeningStudioTab?.let { studioTab ->
+                    com.tunemind.app.ui.screens.ListeningStudio(
+                        initialTab = studioTab,
+                        onClose = {
+                            activeListeningStudioTab = null
+                            activeListeningStudioDate = null
+                        },
+                        vm = vm,
+                        onPlay = ::playAnyTrack,
+                        useDialog = false,
+                        initialDate = activeListeningStudioDate
+                    )
+                }
+
+                // Independent Full-Screen Sunday / Monthly / Yearly Wrap Story (no Dialog — zero underlying screen peek)
+                activeWrapStoryPeriod?.let { wrapPeriod ->
+                    androidx.activity.compose.BackHandler { activeWrapStoryPeriod = null }
+                    com.tunemind.app.ui.components.StudioAmbientBackground(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(com.tunemind.app.ui.theme.LocalAdaptiveTheme.current.primaryBackground)
+                    ) {
+                        com.tunemind.app.ui.wrap.WrapStoryScreen(
+                            initialPeriodType = wrapPeriod,
+                            onClose = { activeWrapStoryPeriod = null }
+                        )
+                    }
                 }
 
                 if (showSettingsScreen) {
@@ -2316,7 +2361,6 @@ open class MainActivity : ComponentActivity() {
 
                 if (showSupportScreen) {
                     com.tunemind.app.ui.screens.SupportFeedbackScreen(
-                        vm = vm,
                         onBack = { showSupportScreen = false },
                         onOpenSettings = {
                             showSupportScreen = false
@@ -2390,12 +2434,14 @@ open class MainActivity : ComponentActivity() {
                             agentVoiceManager.approvePendingProposedTrack()
                         },
                         onOrbTapped = toggleRealtimeVoiceOrb,
+                        onStopVoice = realtimeVoiceAgent::stopSession,
                         isOrbActive = showAgentCompanionScreen,
                         onOpenPlaylists = {
                             selectedPlaylistNavName = null
                             showPlaylistsScreen = true
                         },
                         realtimePhase = if (useRealtimeUi) realtimeState.phase else null,
+                        isRealtimeMicCapturing = realtimeState.isMicCapturing,
                         activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
                         selectedModeTab = selectedAgentModeTab,
                         onSelectModeTab = updateAgentModeTab,
@@ -2439,7 +2485,7 @@ open class MainActivity : ComponentActivity() {
                             if (saved != null) {
                                 if (continueInVoice) {
                                     updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.VOICE)
-                                    if (!realtimeVoiceAgent.uiState.value.isSessionActive) toggleRealtimeVoiceOrb()
+                                    showAgentCompanionScreen = true
                                 } else {
                                     com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showSuccess("Journey saved", saved.title)
                                 }
@@ -2484,6 +2530,8 @@ open class MainActivity : ComponentActivity() {
                             }
                         },
                         onDismiss = {
+                            awaitingOrbPermission = false
+                            if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
                             inspectedChatUniversalCard = null
                             showAgentCompanionScreen = false
                         },
@@ -2565,20 +2613,25 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (showPaywallSheet && billingState.playPurchasesEnabled) {
-                    com.tunemind.app.ui.components.TuneMindProPaywallSheet(
-                        billingState = billingState,
-                        triggerReason = paywallTriggerReason,
-                        initialFocusTopUps = paywallFocusTopUps,
-                        onDismiss = { vm.dismissPaywall() },
-                        onSelectPlanAndPurchase = { productId ->
-                            vm.startProPurchase(activity, productId)
+                if (showPaywallSheet) {
+                    com.tunemind.app.ui.components.StudioActionPage(
+                        onDismissRequest = vm::dismissPaywall,
+                        title = { Text("TuneMind AI plans") },
+                        text = {
+                            Text(
+                                listOfNotNull(
+                                    paywallTriggerReason,
+                                    "Pro and Ultra include For You, Research Chat and Voice. Where available, payments on the TuneMind website use PayHero and apply to the same TuneMind account."
+                                ).joinToString("\n\n")
+                            )
                         },
-                        onSelectTopUpAndPurchase = { packId ->
-                            vm.startTopUpPurchase(activity, packId)
+                        confirmButton = {
+                            TextButton(onClick = {
+                                vm.refreshBillingEntitlement(context)
+                                vm.dismissPaywall()
+                            }) { Text("Refresh access") }
                         },
-                        onRestorePurchases = { vm.restoreProPurchases(context) },
-                        onManageSubscription = { vm.manageProSubscription(context) }
+                        dismissButton = { TextButton(onClick = vm::dismissPaywall) { Text("Close") } }
                     )
                 }
 
@@ -2599,17 +2652,7 @@ open class MainActivity : ComponentActivity() {
                             openSpotifySetupInSettings = true
                             showSettingsScreen = true
                         },
-                        onAllowMicPermission = {
-                            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                                context,
-                                android.Manifest.permission.RECORD_AUDIO
-                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                            if (!hasMic) {
-                                micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                            } else {
-                                com.tunemind.app.util.PermissionUtils.openAppDetailsSettings(context)
-                            }
-                        },
+                        onAllowMicPermission = { com.tunemind.app.util.PermissionUtils.openAppDetailsSettings(context) },
                         onAllowNotificationAccess = {
                             com.tunemind.app.util.PermissionUtils.openNotificationListenerSettings(context)
                         },

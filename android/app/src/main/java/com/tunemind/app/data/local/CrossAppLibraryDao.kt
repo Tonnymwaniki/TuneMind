@@ -7,25 +7,31 @@ import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
+private const val MUSIC_LIBRARY_WHERE = """NOT (
+    $AD_ID_SQL
+    OR (LOWER(TRIM(primary_source_package)) = 'com.spotify.music' AND LOWER(TRIM(artist)) IN $SPOTIFY_AD_ARTISTS_SQL)
+    OR (LOWER(RTRIM(TRIM(title), '.:!…')) IN $AD_LABELS_SQL AND LOWER(TRIM(artist)) IN $AD_PLACEHOLDER_ARTISTS_SQL)
+)"""
+
 @Dao
 interface CrossAppLibraryDao {
 
-    @Query("SELECT * FROM cross_app_track_library ORDER BY last_played_at_ms DESC")
+    @Query("SELECT * FROM cross_app_track_library WHERE $MUSIC_LIBRARY_WHERE ORDER BY last_played_at_ms DESC")
     fun observeAllLibraryTracks(): Flow<List<CrossAppTrackEntity>>
 
-    @Query("SELECT * FROM cross_app_track_library WHERE is_liked = 1 ORDER BY last_played_at_ms DESC")
+    @Query("SELECT * FROM cross_app_track_library WHERE is_liked = 1 AND $MUSIC_LIBRARY_WHERE ORDER BY last_played_at_ms DESC")
     fun observeLikedLibraryTracks(): Flow<List<CrossAppTrackEntity>>
 
     @Query("SELECT * FROM listening_history ORDER BY played_at_ms DESC LIMIT :limit")
     fun observePlayLogs(limit: Int = 500): Flow<List<CrossAppPlayLogEntity>>
 
-    @Query("SELECT * FROM cross_app_track_library ORDER BY last_played_at_ms DESC")
+    @Query("SELECT * FROM cross_app_track_library WHERE $MUSIC_LIBRARY_WHERE ORDER BY last_played_at_ms DESC")
     suspend fun getAllLibraryTracksOnce(): List<CrossAppTrackEntity>
 
-    @Query("SELECT * FROM cross_app_track_library WHERE canonical_track_key = :canonicalTrackKey LIMIT 1")
+    @Query("SELECT * FROM cross_app_track_library WHERE canonical_track_key = :canonicalTrackKey AND $MUSIC_LIBRARY_WHERE LIMIT 1")
     suspend fun getTrackByKey(canonicalTrackKey: String): CrossAppTrackEntity?
 
-    @Query("SELECT * FROM cross_app_track_library WHERE recording_id = :recordingId LIMIT 1")
+    @Query("SELECT * FROM cross_app_track_library WHERE recording_id = :recordingId AND $MUSIC_LIBRARY_WHERE LIMIT 1")
     suspend fun getTrackByRecordingId(recordingId: String): CrossAppTrackEntity?
 
     @Query("SELECT * FROM listening_history WHERE canonical_track_key = :canonicalTrackKey OR (recording_id != '' AND recording_id = :recordingId) ORDER BY played_at_ms DESC LIMIT :limit")
@@ -47,13 +53,13 @@ interface CrossAppLibraryDao {
     suspend fun getPlayLogsOnce(limit: Int = 500): List<CrossAppPlayLogEntity>
 
     @Query("""
-        SELECT * FROM cross_app_play_log p WHERE p.import_batch_id IS NULL
+        SELECT * FROM listening_history p WHERE p.import_batch_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM listening_corrections c WHERE c.play_log_id = p.play_log_id)
         ORDER BY played_at_ms DESC LIMIT :limit
     """)
     suspend fun getSyncablePlayLogs(limit: Int): List<CrossAppPlayLogEntity>
 
-    @Query("SELECT COUNT(*) FROM cross_app_track_library")
+    @Query("SELECT COUNT(*) FROM cross_app_track_library WHERE $MUSIC_LIBRARY_WHERE")
     suspend fun getTotalLibraryTrackCount(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

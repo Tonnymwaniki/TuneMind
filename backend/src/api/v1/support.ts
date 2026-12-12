@@ -27,6 +27,8 @@ const ALLOWED_CATEGORIES = new Set([
 
 const MAX_IN_MEMORY_FEEDBACK = 200;
 const recentFeedbackBuffer: SupportFeedbackRecord[] = [];
+const TEXT_DIAGNOSTICS = ['app_version', 'device', 'android_release'];
+const BOOLEAN_DIAGNOSTICS = ['has_notification_access', 'has_mic_permission', 'battery_unrestricted'];
 
 function sanitizeShortString(value: unknown, maxLen: number, fallback = ''): string {
   if (typeof value !== 'string') return fallback;
@@ -63,43 +65,44 @@ router.post('/feedback', async (req: Request, res: Response) => {
     }
 
     const rawCategory = sanitizeShortString(body.category, 60, 'Other');
-    const category = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : rawCategory;
+    const category = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : 'Other';
 
     const diagnosticsObj: Record<string, unknown> =
       body.diagnostics && typeof body.diagnostics === 'object' && !Array.isArray(body.diagnostics)
         ? body.diagnostics as Record<string, unknown>
         : {};
 
+    const diagnostics: Record<string, unknown> = {};
+    for (const key of TEXT_DIAGNOSTICS) {
+      const value = sanitizeShortString(diagnosticsObj[key], 100);
+      if (value) diagnostics[key] = value;
+    }
+    for (const key of BOOLEAN_DIAGNOSTICS) {
+      if (typeof diagnosticsObj[key] === 'boolean') diagnostics[key] = diagnosticsObj[key];
+    }
+    if (typeof diagnosticsObj.version_code === 'number' && Number.isSafeInteger(diagnosticsObj.version_code)) {
+      diagnostics.version_code = diagnosticsObj.version_code;
+    }
     const appVersion = sanitizeShortString(
       diagnosticsObj.app_version ?? body.app_version,
       40,
       ''
     );
 
-    const effectiveUserId = req.authUser?.id
-      || sanitizeShortString(body.user_id, 120, 'anonymous');
-    const effectiveUserEmail = req.authUser?.email
-      || sanitizeShortString(body.user_email, 180, '').toLowerCase();
-
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
 
     const record: SupportFeedbackRecord = {
       id,
-      user_id: effectiveUserId,
-      user_email: effectiveUserEmail,
+      user_id: req.authUser?.id || 'anonymous',
+      user_email: req.authUser?.email || '',
       category,
       message: rawMessage,
-      diagnostics_json: diagnosticsObj,
+      diagnostics_json: diagnostics,
       app_version: appVersion,
       status: 'OPEN',
       created_at: createdAt
     };
-
-    recentFeedbackBuffer.unshift(record);
-    if (recentFeedbackBuffer.length > MAX_IN_MEMORY_FEEDBACK) {
-      recentFeedbackBuffer.length = MAX_IN_MEMORY_FEEDBACK;
-    }
 
     let persisted = false;
     const client = getSupabaseAdminClient() || getLiveSupabaseClient();
@@ -109,16 +112,22 @@ router.post('/feedback', async (req: Request, res: Response) => {
           .from('support_feedback')
           .insert(record);
         if (error) {
-          console.warn('[Support API] Supabase insert warning:', error.message);
+          console.warn('[Support API] Supabase insert failed');
         } else {
           persisted = true;
         }
-      } catch (dbErr) {
-        console.warn('[Support API] Supabase insert failed:', dbErr);
+      } catch {
+        console.warn('[Support API] Supabase insert failed');
       }
     }
 
-    console.log(`[Support API] Received ${category} feedback (${id}) from ${effectiveUserEmail || effectiveUserId} | persisted=${persisted}`);
+    if (!persisted && (client || process.env.NODE_ENV !== 'development')) {
+      res.status(503).json({ status: 'unavailable', message: 'Feedback could not be confirmed. Please retry.' });
+      return;
+    }
+    recentFeedbackBuffer.unshift(record);
+    if (recentFeedbackBuffer.length > MAX_IN_MEMORY_FEEDBACK) recentFeedbackBuffer.length = MAX_IN_MEMORY_FEEDBACK;
+    console.log(`[Support API] Feedback received (${id}) | persisted=${persisted}`);
 
     res.status(201).json({
       status: 'received',
@@ -127,11 +136,11 @@ router.post('/feedback', async (req: Request, res: Response) => {
       persisted,
       created_at: createdAt
     });
-  } catch (err: any) {
-    console.error('[Support API] POST /feedback error:', err);
+  } catch {
+    console.error('[Support API] Could not record feedback');
     res.status(500).json({
       status: 'error',
-      error: err?.message || 'Failed to record support feedback'
+      error: 'Failed to record support feedback'
     });
   }
 });
@@ -141,6 +150,7 @@ router.post('/feedback', async (req: Request, res: Response) => {
  * Returns either the caller's own submitted tickets (when authenticated) or dev buffer.
  */
 router.get('/feedback', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   const isDev = process.env.NODE_ENV === 'development';
   if (!isDev && !req.authUser) {
     res.status(401).json({ error: 'Authentication required to view support tickets.' });
@@ -162,8 +172,8 @@ router.get('/feedback', async (req: Request, res: Response) => {
         res.json({ status: 'ok', tickets: data });
         return;
       }
-    } catch (err) {
-      console.warn('[Support API] Failed querying Supabase tickets:', err);
+    } catch {
+      console.warn('[Support API] Failed querying Supabase tickets');
     }
   }
 

@@ -326,7 +326,7 @@ internal fun StudioCorrectionDialog(
         Button(enabled = title.isNotBlank(), onClick = { onSave(title.trim(), artist.trim(), album.trim(), false) }) { Text("Save changes") }
         HorizontalDivider(color = theme.border)
         TextButton(onClick = { removing = true }) { Text("Remove play", color = theme.error) }
-        if (removing) AlertDialog(
+        if (removing) com.tunemind.app.ui.components.StudioActionPage(
             onDismissRequest = { removing = false },
             title = { Text("Remove this play?") },
             text = { Text("This play will be hidden on this device. You can restore it from Data.") },

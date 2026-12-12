@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
@@ -27,8 +26,7 @@ import com.tunemind.app.provider.MusicProvider
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 /**
- * Interactive bottom sheet allowing the user to select which music player
- * to route playback to, with an option to save as default.
+ * Chooses the player to route this track to and optionally saves it as the default.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,69 +45,27 @@ fun MusicPlayerChooserSheet(
     }
     var rememberAsDefault by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = theme.cardSurface,
-        dragHandle = {
-            Surface(
-                modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .width(36.dp)
-                    .height(4.dp),
-                shape = RoundedCornerShape(2.dp),
-                color = Color.White.copy(alpha = 0.20f)
-            ) {}
-        },
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
+    com.tunemind.app.ui.components.StudioFeaturePage(title = "Choose a music player", onBack = onDismiss, scroll = false) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
+            Text(
+                text = "$trackTitle · $trackArtist",
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Play With",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFF8FAFC)
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "$trackTitle · $trackArtist",
-                        fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.60f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close",
-                        tint = Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
+                style = MaterialTheme.typography.titleMedium,
+                color = theme.primaryText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
 
             StudioHairlineDivider()
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp)
+                    .weight(1f)
             ) {
                 items(curatedProviders, key = { it.providerId }) { provider ->
                     val isBackgroundActive = activeSessionPackage != null &&
@@ -173,19 +129,19 @@ fun MusicPlayerChooserSheet(
                                     text = if (isBackgroundActive) "${provider.displayName} · Active" else provider.displayName,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (isBackgroundActive) Color(0xFF10B981) else Color(0xFFF8FAFC)
+                                    color = if (isBackgroundActive) Color(0xFF10B981) else theme.primaryText
                                 )
                                 Text(
                                     text = if (isBackgroundActive) "Ready to play in background" else playerSubtitle,
                                     fontSize = 12.sp,
-                                    color = if (isBackgroundActive) Color(0xFF10B981).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.56f)
+                                    color = theme.secondaryText
                                 )
                             }
 
                             Icon(
                                 imageVector = Icons.Rounded.ChevronRight,
                                 contentDescription = "Select",
-                                tint = Color.White.copy(alpha = 0.42f),
+                                tint = theme.secondaryText,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -207,12 +163,12 @@ fun MusicPlayerChooserSheet(
                         text = "Always use this player",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFF8FAFC)
+                        color = theme.primaryText
                     )
                     Text(
                         text = "You can change this anytime in Settings",
                         fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.56f)
+                        color = theme.secondaryText
                     )
                 }
 

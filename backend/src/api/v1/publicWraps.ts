@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request, type Response, type RequestHandler, type NextFunction } from 'express';
 import { z } from 'zod';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import { getSupabaseAdminClient } from '../../config/supabase';
@@ -140,33 +140,40 @@ function getBaseUrl(req: Request): string {
 }
 
 async function saveWrapRecord(row: StoredPublicWrap): Promise<void> {
-  memoryWraps.set(row.slug, row);
   const db = getSupabaseAdminClient();
-  if (!db) return;
-  try {
-    await db.from('public_wrap_shares').upsert(row, { onConflict: 'slug' });
-  } catch {
-    // Keep memory store available even if table migration hasn't been applied yet
+  if (db) {
+    const { error } = await db.from('public_wrap_shares').upsert(row, { onConflict: 'slug' });
+    if (error) throw new Error('Wrap write failed');
+  } else if (process.env.NODE_ENV === 'production') {
+    throw new Error('Wrap database unavailable');
+  } else {
+    memoryWraps.set(row.slug, row);
   }
 }
 
 async function loadWrapRecord(slug: string): Promise<StoredPublicWrap | null> {
-  const cached = memoryWraps.get(slug);
-  if (cached) return cached;
+  if (!/^[\w-]{1,80}$/.test(slug)) return null;
   const db = getSupabaseAdminClient();
-  if (!db) return null;
+  if (!db) {
+    if (process.env.NODE_ENV === 'production') throw new Error('Wrap database unavailable');
+    return memoryWraps.get(slug) ?? null;
+  }
+  const { data, error } = await db.from('public_wrap_shares').select('*').eq('slug', slug).maybeSingle();
+  if (error) throw new Error('Wrap read failed');
+  return data as StoredPublicWrap | null;
+}
+
+async function countWrapVisit(wrap: StoredPublicWrap, field: 'view_count' | 'cta_click_count'): Promise<void> {
+  const db = getSupabaseAdminClient();
+  if (!db) {
+    const current = memoryWraps.get(wrap.slug);
+    if (current && !current.revoked_at) current[field] += 1;
+    return;
+  }
   try {
-    const { data, error } = await db
-      .from('public_wrap_shares')
-      .select('*')
-      .eq('slug', slug)
-      .maybeSingle();
-    if (error || !data) return null;
-    const row = data as StoredPublicWrap;
-    memoryWraps.set(slug, row);
-    return row;
+    await db.from('public_wrap_shares').update({ [field]: wrap[field] + 1 }).eq('slug', wrap.slug).is('revoked_at', null);
   } catch {
-    return null;
+    // The independent growth event also records this visit.
   }
 }
 
@@ -332,6 +339,10 @@ export function renderPublicWrapOgSvg(wrap: StoredPublicWrap): string {
 </svg>`;
 }
 
+function wrapRequest(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
+  return (req, res, next) => { void handler(req, res).catch(next); };
+}
+
 export function createPublicWrapsRouter(): Router {
   const router = Router();
   const publishLimiter = createRateLimiter({
@@ -347,7 +358,7 @@ export function createPublicWrapsRouter(): Router {
     message: 'Too many analytics events.',
   });
 
-  router.post('/api/v1/wraps/public', publishLimiter, async (req: Request, res: Response) => {
+  router.post('/api/v1/wraps/public', publishLimiter, wrapRequest(async (req, res) => {
     const parsed = publishWrapSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -400,9 +411,9 @@ export function createPublicWrapsRouter(): Router {
       revokeToken,
       expiresAt,
     });
-  });
+  }));
 
-  router.delete('/api/v1/wraps/public/:slug', async (req: Request, res: Response) => {
+  router.delete('/api/v1/wraps/public/:slug', wrapRequest(async (req, res) => {
     const slug = String(req.params.slug || '').trim();
     const token = String(req.header('X-Wrap-Revoke-Token') || req.body?.revokeToken || '').trim();
     if (!slug || !token) {
@@ -429,9 +440,10 @@ export function createPublicWrapsRouter(): Router {
     };
     await saveWrapRecord(revoked);
     res.json({ revoked: true, slug });
-  });
+  }));
 
-  router.get('/w/:slug', async (req: Request, res: Response) => {
+  router.get('/w/:slug', wrapRequest(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const slug = String(req.params.slug || '').trim();
     const wrap = await loadWrapRecord(slug);
     if (!wrap || wrap.revoked_at) {
@@ -443,8 +455,7 @@ export function createPublicWrapsRouter(): Router {
       return;
     }
 
-    wrap.view_count += 1;
-    void saveWrapRecord(wrap);
+    void countWrapVisit(wrap, 'view_count');
     void recordGrowthEvent({
       event_type: 'public_wrap_viewed',
       period_type: wrap.period_type,
@@ -454,27 +465,25 @@ export function createPublicWrapsRouter(): Router {
       created_at: new Date().toISOString(),
     });
 
-    res.setHeader('Cache-Control', 'public, max-age=180');
     res.type('html').send(renderPublicWrapHtml(wrap, getBaseUrl(req)));
-  });
+  }));
 
-  router.get('/w/:slug/og.svg', async (req: Request, res: Response) => {
+  router.get('/w/:slug/og.svg', wrapRequest(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const slug = String(req.params.slug || '').trim();
     const wrap = await loadWrapRecord(slug);
     if (!wrap || wrap.revoked_at || (wrap.expires_at && new Date(wrap.expires_at).getTime() < Date.now())) {
       res.status(404).end();
       return;
     }
-    res.setHeader('Cache-Control', 'public, max-age=300');
     res.type('image/svg+xml').send(renderPublicWrapOgSvg(wrap));
-  });
+  }));
 
-  router.get('/w/:slug/install', async (req: Request, res: Response) => {
+  router.get('/w/:slug/install', wrapRequest(async (req, res) => {
     const slug = String(req.params.slug || '').trim();
     const wrap = await loadWrapRecord(slug);
     if (wrap && !wrap.revoked_at) {
-      wrap.cta_click_count += 1;
-      void saveWrapRecord(wrap);
+      void countWrapVisit(wrap, 'cta_click_count');
     }
     await recordGrowthEvent({
       event_type: 'play_store_cta_clicked',
@@ -489,7 +498,7 @@ export function createPublicWrapsRouter(): Router {
     );
     const playUrl = `https://play.google.com/store/apps/details?id=com.tunemind.app&referrer=${refParams}`;
     res.redirect(302, playUrl);
-  });
+  }));
 
   router.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
     const fingerprint = (process.env.ANDROID_APP_SHA256_CERT_FINGERPRINT || '').trim();
@@ -579,6 +588,13 @@ export function createPublicWrapsRouter(): Router {
       measurementNote:
         'All figures reflect directly measured, anonymized events. Social media impressions and unattributed installs are never fabricated.',
     });
+  });
+
+  router.use((_error: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) { next(_error); return; }
+    console.warn('[Public Wraps] Could not complete a request');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(503).json({ error: 'Public Wraps are temporarily unavailable.' });
   });
 
   return router;

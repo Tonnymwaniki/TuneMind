@@ -1,4 +1,4 @@
-import { callGeminiHydrogen } from './GeminiHydrogen';
+import { callGeminiHydrogen, callGeminiHydrogenWithTools } from './GeminiHydrogen';
 
 const originalKey = process.env.GEMINI_API_KEY;
 const schema = { type: 'array', items: { type: 'string' } };
@@ -32,4 +32,33 @@ it('reports an upstream 503 without retrying against a different Gemini model', 
   const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
   await expect(callGeminiHydrogen('fixture', 512, schema)).rejects.toThrow('HTTP 503');
   expect(fetchSpy).toHaveBeenCalledTimes(1);
+});
+
+it('runs a stateless Hydrogen tool loop and preserves provider signatures on replay', async () => {
+  const providerSteps = [
+    { type: 'thought', signature: 'provider-fixture-signature' },
+    { type: 'function_call', id: 'call-1', name: 'search', arguments: { song: 'Malaika' } }
+  ];
+  const fetchSpy = jest.spyOn(global, 'fetch')
+    .mockResolvedValueOnce(Response.json({ model: 'gemini-4-hydrogen', status: 'requires_action', steps: providerSteps }))
+    .mockResolvedValueOnce(Response.json({
+      model: 'gemini-4-hydrogen', status: 'completed',
+      steps: [{ type: 'model_output', content: [{ type: 'text', text: 'I found one match.' }] }]
+    }));
+  const input = [{ role: 'user', content: 'Find Malaika' }];
+  const tools = [{ name: 'search', description: 'Search recordings', input_schema: { type: 'object' } }];
+  const first = await callGeminiHydrogenWithTools('Use evidence', input, tools, 1000);
+  expect(first.content[0]).toEqual({ type: 'tool_use', id: 'call-1', name: 'search', input: { song: 'Malaika' } });
+  await expect(callGeminiHydrogenWithTools('Use evidence', [
+    ...input, { role: 'assistant', content: first.content as any },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', name: 'search', content: '{"count":1}' }] }
+  ], tools, 1000)).resolves.toMatchObject({ content: [{ type: 'text', text: 'I found one match.' }, expect.anything()] });
+  expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).toMatchObject({
+    model: 'gemini-4-hydrogen', store: false,
+    tools: [{ type: 'function', name: 'search' }],
+    input: [
+      { type: 'user_input' }, ...providerSteps,
+      { type: 'function_result', name: 'search', call_id: 'call-1', result: [{ type: 'text', text: '{"count":1}' }] }
+    ]
+  });
 });

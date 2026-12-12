@@ -18,6 +18,7 @@ import com.tunemind.app.data.local.PlaybackObservationCodec
 import com.tunemind.app.data.local.TuneMindDatabase
 import com.tunemind.app.domain.network.BackendEndpointManager
 import com.tunemind.app.domain.voice.AgentSettingsStore
+import com.tunemind.app.media.MediaAdvertisementFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -57,18 +58,20 @@ class EventSyncWorker(
                 val pending = dao.getUnsynced(limit = BATCH_SIZE)
                 if (pending.isEmpty()) return@withContext Result.success()
 
-                val undecodable = mutableListOf<String>()
+                val rejectedLocally = mutableListOf<String>()
                 val observations = pending.mapNotNull { row ->
                     val observation = runCatching {
                         PlaybackObservationCodec.decode(row.payloadJson, legacySavedAtMs = row.savedAtMs)
                     }.getOrNull()
-                    if (observation?.eventId == row.eventId) observation
+                    if (observation?.eventId == row.eventId && !MediaAdvertisementFilter.matches(
+                            observation.trackTitle, observation.trackArtist, observation.sourcePackage, observation.trackId
+                        )) observation
                     else {
-                        undecodable.add(row.eventId)
+                        rejectedLocally.add(row.eventId)
                         null
                     }
                 }
-                if (undecodable.isNotEmpty()) dao.markRejected(undecodable)
+                if (rejectedLocally.isNotEmpty()) dao.markRejected(rejectedLocally)
                 if (observations.isEmpty()) return@repeat
 
                 if (!canSync()) return@withContext Result.success()

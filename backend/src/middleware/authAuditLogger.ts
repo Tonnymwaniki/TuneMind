@@ -51,7 +51,7 @@ export function recordAuthAuditEvent(
     timestamp: new Date(now).toISOString(),
     event: emittedEvent,
     ip,
-    path: req.originalUrl || req.path,
+    path: (req.baseUrl + req.path).replace(/(\/payhero\/callback)\/[^/]+/i, '$1/[redacted]').slice(0, 200),
     userAgent,
     appVersion,
     ...(details.userId ? { userId: details.userId } : {}),

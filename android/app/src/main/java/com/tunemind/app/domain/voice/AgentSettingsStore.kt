@@ -120,13 +120,13 @@ object AgentSettingsStore {
         synchronized(this) {
             if (initialized) return
             val p = prefs(context)
-            _autonomousDjEnabled.value = p.getBoolean(KEY_AUTONOMOUS_DJ, false)
+            _autonomousDjEnabled.value = false
             _upNextAutoOverrideEnabled.value = p.getBoolean(KEY_UP_NEXT_AUTO_OVERRIDE, false)
             _stayInTuneMindEnabled.value = p.getBoolean(KEY_STAY_IN_TUNEMIND, true)
             _strictNoAppSwitchEnabled.value = p.getBoolean(KEY_STRICT_NO_APP_SWITCH, false)
             _preferInAppPlayerEnabled.value = p.getBoolean(KEY_PREFER_IN_APP_PLAYER, true)
             _requireApprovalBeforePlay.value = p.getBoolean(KEY_REQUIRE_APPROVAL, true)
-            _backgroundAutoPlayEnabled.value = p.getBoolean(KEY_BACKGROUND_AUTO_PLAY, false)
+            _backgroundAutoPlayEnabled.value = false
             _repetitionSensitivity.value = p.getFloat(KEY_REPETITION_SENSITIVITY, 0.75f).coerceIn(0.2f, 1.0f)
             _lateNightComfortEnabled.value = p.getBoolean(KEY_LATE_NIGHT_COMFORT, true)
             _privateSessionEnabled.value = p.getBoolean(KEY_PRIVATE_SESSION, false)
@@ -137,7 +137,7 @@ object AgentSettingsStore {
             _yearlyRecapAlertsEnabled.value = p.getBoolean(KEY_ALERTS_YEARLY_RECAP, true)
             _hearingAlertsEnabled.value = p.getBoolean(KEY_ALERTS_HEARING, true)
             _syncStatusAlertsEnabled.value = p.getBoolean(KEY_ALERTS_SYNC_STATUS, true)
-            _kidsModeEnabled.value = p.getBoolean(KEY_KIDS_MODE, false)
+            _kidsModeEnabled.value = false
             _spotifyFreeOpenInSpotify.value = p.getBoolean(KEY_SPOTIFY_FREE_OPEN_IN_SPOTIFY, true)
             _autoReturnAfterSpotifyWakeEnabled.value = p.getBoolean(KEY_AUTO_RETURN_SPOTIFY_WAKE, true)
             _vaultQuietHoursEnabled.value = p.getBoolean(KEY_VAULT_QUIET_HOURS, true)
@@ -150,11 +150,6 @@ object AgentSettingsStore {
         return _autonomousDjEnabled.value
     }
 
-    fun setAutonomousDjEnabled(context: Context, enabled: Boolean) {
-        ensureLoaded(context)
-        prefs(context).edit().putBoolean(KEY_AUTONOMOUS_DJ, enabled).apply()
-        _autonomousDjEnabled.value = enabled
-    }
 
     fun isUpNextAutoOverrideEnabled(context: Context): Boolean {
         ensureLoaded(context)
@@ -216,11 +211,6 @@ object AgentSettingsStore {
         return _backgroundAutoPlayEnabled.value
     }
 
-    fun setBackgroundAutoPlayEnabled(context: Context, enabled: Boolean) {
-        ensureLoaded(context)
-        prefs(context).edit().putBoolean(KEY_BACKGROUND_AUTO_PLAY, enabled).apply()
-        _backgroundAutoPlayEnabled.value = enabled
-    }
 
     fun getRepetitionSensitivity(context: Context): Float {
         ensureLoaded(context)
@@ -338,11 +328,6 @@ object AgentSettingsStore {
         return _kidsModeEnabled.value
     }
 
-    fun setKidsModeEnabled(context: Context, enabled: Boolean) {
-        ensureLoaded(context)
-        prefs(context).edit().putBoolean(KEY_KIDS_MODE, enabled).apply()
-        _kidsModeEnabled.value = enabled
-    }
 
     fun isSpotifyFreeOpenInSpotifyEnabled(context: Context): Boolean {
         ensureLoaded(context)

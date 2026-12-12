@@ -126,7 +126,7 @@ fun LazyListScope.forYouDiscoveryItems(
                         lineHeight = 18.sp
                     )
                     Text(
-                        "Pro from \$4.99 / KSh 649 · Ultra from \$14.99 / KSh 1,951",
+                        "Pro from KSh 399 · Ultra from KSh 1,299",
                         color = theme.primaryAccent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold

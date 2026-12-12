@@ -150,6 +150,7 @@ fun TuneMindTrackCard(
     lastPlayedPlatformLabel: String? = null,
     mostOftenPlayedPlatformLabel: String? = null,
     recordingVersion: String? = null,
+    statusBadge: String? = null,
     freshnessPercent: Int? = null,
     isCoolingDown: Boolean = false,
     cooldownRemainingLabel: String? = null,
@@ -355,6 +356,22 @@ fun TuneMindTrackCard(
                                 color = effectiveAccent,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (!statusBadge.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF10B981).copy(alpha = 0.18f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = statusBadge,
+                                color = Color(0xFF34D399),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
                         }

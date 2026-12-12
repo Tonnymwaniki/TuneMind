@@ -23,7 +23,7 @@ import { createConnectionRouter } from './api/v1/connection';
 import { createUniversalLinksRouter } from './api/v1/universalLinks';
 import waitlistRouter from './api/v1/waitlist';
 import publicWebsiteRouter, { renderPublicWebsite } from './api/v1/publicWebsite';
-import checkoutRouter from './api/v1/checkout';
+import { createCheckoutRouter } from './api/v1/checkout';
 import { SupabaseIntelligenceStore } from './domain/storage/SupabaseIntelligenceStore';
 import { DEFAULT_VAULT_MODEL_CONFIG, DopamineVaultEngine, VaultListeningEvidence } from './domain/vault/DopamineVaultEngine';
 import { DopamineVaultStore } from './domain/vault/DopamineVaultStore';
@@ -44,8 +44,13 @@ export function createApp(): express.Express {
     }
     next();
   });
-  app.use(express.json({ limit: '5mb' }));
   app.use(requestLogger);
+  app.use(['/api/v1/checkout', '/api/v1/support', '/api/v1/account', '/api/v1/billing', '/api/v1/waitlist'],
+    express.json({ limit: '48kb' }));
+  app.use(['/api/chat', '/api/v1/reasoning', '/api/v1/realtime', '/api/v1/discovery'],
+    express.json({ limit: '512kb' }));
+  app.use('/api/v1/events', express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   // ─── Tiered Rate Limiters ──────────────────────────────────────────────────
   const apiGlobalLimiter = createRateLimiter({
@@ -82,8 +87,21 @@ export function createApp(): express.Express {
     keyPrefix: 'api-waitlist',
     message: 'Too many waitlist requests. Please wait a few minutes and try again.'
   });
+  const eventReplayLimiter = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'event-replay',
+    message: 'Listening sync is busy. Your phone can retry the saved plays.' });
+  const voiceSessionLimiter = createRateLimiter({ windowMs: 60_000, max: 15, keyPrefix: 'voice-session',
+    message: 'Too many voice connections. Try reconnecting shortly.' });
+  const dailyDiscoveryLimiter = createRateLimiter({ windowMs: 60_000, max: 12, keyPrefix: 'daily-discovery',
+    message: 'Discovery is busy. Try syncing your picks shortly.' });
+  const publicWrapLimiter = createRateLimiter({ windowMs: 60_000, max: 120, keyPrefix: 'public-wrap' });
+  const publicMusicLimiter = createRateLimiter({ windowMs: 60_000, max: 120, keyPrefix: 'public-music-link' });
 
-  app.use('/api/v1', optionalAuth, apiGlobalLimiter);
+  app.use('/api/v1', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    next();
+  }, optionalAuth, apiGlobalLimiter);
+  app.use('/w', publicWrapLimiter);
+  app.use('/s', publicMusicLimiter);
 
   // ─── Public Legal, Viral Wrap Landing Pages & Mobile App Version Routes ────
   app.use('/', legalRouter);
@@ -93,6 +111,7 @@ export function createApp(): express.Express {
 
   // ─── API v1 Routes ─────────────────────────────────────────────────────────
   app.use('/api/v1/waitlist', waitlistLimiter, waitlistRouter);
+  app.post('/api/v1/events', eventReplayLimiter);
   app.use('/api/v1/events', eventsRouter);
   app.use('/api/v1/analytics', analyticsRouter);
   app.use('/api/v1/reasoning', aiComputeLimiter, reasoningRouter);
@@ -107,23 +126,28 @@ export function createApp(): express.Express {
         return;
       }
       if (!(await enforceAiQuota(req, res))) return;
-      const { runGraphAgent } = await import('./musicGraph/run');
-      const contents = [...(Array.isArray(body.contents) ? body.contents : []), { role: 'user', parts: [{ text: message }] }];
+      const { runGraphAgent, readClientGraphHistory } = await import('./musicGraph/run');
+      const contents = [...readClientGraphHistory(body.contents), { role: 'user', parts: [{ text: message }] }];
+      const candidateIds = Array.isArray(body.state?.candidateIds)
+        ? body.state.candidateIds.filter((id: unknown) => typeof id === 'string' && id.length <= 128).slice(0, 30)
+        : [];
+      const turns = Number.isSafeInteger(body.turns) && body.turns >= 0 ? Math.min(body.turns, 1000) + 1 : 1;
       const out = await runGraphAgent({
         contents,
-        state: body.state ?? { candidateIds: [] },
+        state: { candidateIds },
         userId: req.authUser?.id,
-        lastQuery: body.lastQuery ?? message,
-        turns: Number(body.turns ?? 0) + 1,
+        lastQuery: typeof body.lastQuery === 'string' ? body.lastQuery.slice(0, 1000) : message,
+        turns,
       });
-      res.json({ ...out, turns: Number(body.turns ?? 0) + 1 });
-    } catch (error) {
-      console.error('[/api/chat] Error:', error);
-      res.status(500).json({ status: 'error', message: (error as Error).message });
+      res.json({ ...out, turns });
+    } catch {
+      console.error('[/api/chat] Research request failed');
+      res.status(500).json({ status: 'error', message: 'Music research is temporarily unavailable.' });
     }
   });
-  app.use('/api/v1/realtime', aiComputeLimiter, realtimeRouter);
-  app.use('/api/v1/discovery', aiComputeLimiter, discoveryRouter);
+  app.use('/api/v1/realtime', voiceSessionLimiter, realtimeRouter);
+  app.post('/api/v1/discovery/daily-drop', dailyDiscoveryLimiter);
+  app.use('/api/v1/discovery', discoveryRouter);
   app.use('/api/v1/music', musicProfilesRouter);
   app.use('/api/v1/support', sensitiveOpsLimiter, supportRouter);
   app.use('/api/v1/account', sensitiveOpsLimiter, accountRouter);
@@ -364,22 +388,18 @@ export function createApp(): express.Express {
     }
   });
 
-  app.get('/api/v1/intelligence/growth', async (req: Request, res: Response) => {
+  app.get('/api/v1/intelligence/growth', requireAuth, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     try {
-      const identity = resolveEffectiveUserIdentity(
-        req,
-        String(req.query.user_id || ''),
-        String(req.query.user_email || '')
-      );
-      const summary = await SupabaseIntelligenceStore.fetchUserLongTermMemory(identity.userId);
+      const summary = await SupabaseIntelligenceStore.fetchUserLongTermMemory(req.authUser!.id);
       res.json(summary);
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to load intelligence growth summary' });
+    } catch {
+      res.status(500).json({ error: 'Failed to load intelligence growth summary' });
     }
   });
 
   app.use(publicWebsiteRouter);
-  app.use('/api/v1/checkout', sensitiveOpsLimiter, checkoutRouter);
+  app.use('/api/v1/checkout', createCheckoutRouter());
   app.get('/waitlist', (_req: Request, res: Response) => {
     res.redirect(302, '/');
   });

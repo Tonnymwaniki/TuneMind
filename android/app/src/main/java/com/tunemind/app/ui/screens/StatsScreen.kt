@@ -1,5 +1,12 @@
 package com.tunemind.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import com.tunemind.app.ui.theme.TuneMindMotion
+import com.tunemind.app.ui.theme.rememberReducedMotion
+
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -65,7 +72,9 @@ fun StatsScreen(
     onPlayTrack: (title: String, artist: String, spotifyUri: String?, sourcePackage: String) -> Unit,
     onOpenWeeklyReport: () -> Unit,
     onOpenHearingHealth: () -> Unit,
-    onOpenMusicProfile: () -> Unit
+    onOpenMusicProfile: () -> Unit,
+    onOpenListeningStudio: ((ListeningStudioTab) -> Unit)? = null,
+    onOpenSundayWrap: (() -> Unit)? = null
 ) {
     val stats by vm.listeningStats.collectAsState()
     val cleanPlayHistory by vm.cleanPlayHistory.collectAsState()
@@ -180,14 +189,28 @@ fun StatsScreen(
         }
 
         listeningStudio?.let { entry ->
-            ListeningStudio(entry, onClose = { listeningStudio = null }, vm = vm, onPlay = onPlayTrack)
+            if (onOpenListeningStudio != null) {
+                LaunchedEffect(entry) {
+                    onOpenListeningStudio(entry)
+                    listeningStudio = null
+                }
+            } else {
+                ListeningStudio(entry, onClose = { listeningStudio = null }, vm = vm, onPlay = onPlayTrack)
+            }
         }
 
         if (openWrapStory) {
-            com.tunemind.app.ui.wrap.WrapStoryDialog(
-                initialPeriodType = com.tunemind.app.domain.wrap.WrapPeriodType.SUNDAY,
-                onDismiss = { openWrapStory = false }
-            )
+            if (onOpenSundayWrap != null) {
+                LaunchedEffect(Unit) {
+                    onOpenSundayWrap()
+                    openWrapStory = false
+                }
+            } else {
+                com.tunemind.app.ui.wrap.WrapStoryDialog(
+                    initialPeriodType = com.tunemind.app.domain.wrap.WrapPeriodType.SUNDAY,
+                    onDismiss = { openWrapStory = false }
+                )
+            }
         }
 
         inspectedTrack?.let { tr ->
@@ -383,13 +406,17 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                     }
                 }
 
-                Text(
-                    text = activeDurationText,
-                    color = Color(0xFFFAFAFA),
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.2).sp
-                )
+                val durationValue: @Composable (String) -> Unit = { value ->
+                    Text(value, color = theme.primaryText, fontSize = 36.sp,
+                        fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp)
+                }
+                if (rememberReducedMotion()) durationValue(activeDurationText)
+                else AnimatedContent(
+                    targetState = windowStats.window to activeDurationText,
+                    contentKey = { it.first },
+                    transitionSpec = { fadeIn(tween(TuneMindMotion.durationFastMs)) togetherWith fadeOut(tween(90)) },
+                    label = "listening_period_value"
+                ) { (_, displayed) -> durationValue(displayed) }
                 Text(
                     text = if (selectedWindow == StatsTimeWindow.ALL_TIME)
                         "Estimated playback time from the history this screen has loaded."

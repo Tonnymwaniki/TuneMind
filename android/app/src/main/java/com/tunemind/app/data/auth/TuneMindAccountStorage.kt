@@ -123,6 +123,7 @@ object TuneMindAccountStorage {
         if (partitionKey.isBlank() || partitionKey == SIGNED_OUT_PARTITION) return
         val appCtx = context.applicationContext
         val dbName = "tunemind_${partitionKey}.db"
+        com.tunemind.app.data.local.ProfileCustomizationStore.wipe(appCtx, partitionKey)
         runCatching {
             appCtx.deleteDatabase(dbName)
             File(appCtx.getDatabasePath(dbName).path + "-wal").delete()

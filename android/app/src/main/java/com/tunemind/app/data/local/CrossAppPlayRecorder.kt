@@ -12,6 +12,7 @@ import com.tunemind.app.domain.model.PlaybackObservation
 import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.voice.AgentSettingsStore
 import com.tunemind.app.media.ActivePlaybackSnapshot
+import com.tunemind.app.media.MediaAdvertisementFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +64,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
     private val activeByPackage = ConcurrentHashMap<String, ActiveSessionState>()
     private val pendingFlushJobs = ConcurrentHashMap<String, Job>()
     private val lastHeartbeatAtByTrack = ConcurrentHashMap<String, Long>()
+    private val lastInterruptionByPackage = ConcurrentHashMap<String, Long>()
     private val lastCountedPlayAtByKey = ConcurrentHashMap<String, Long>()
     private val lastAnyPkgPlayAtByKey = ConcurrentHashMap<String, Long>()
 
@@ -73,6 +75,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         pendingFlushJobs.values.forEach { it.cancel() }
         pendingFlushJobs.clear()
         lastHeartbeatAtByTrack.clear()
+        lastInterruptionByPackage.clear()
         activeByPackage.clear()
         lastCountedPlayAtByKey.clear()
         lastAnyPkgPlayAtByKey.clear()
@@ -80,7 +83,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
     }
 
     fun onLiveSnapshotHeartbeat(snap: ActivePlaybackSnapshot) {
-        if (!snap.isPlaying) return
+        if (!snap.isPlaying || snap.isAdvertisement || MediaAdvertisementFilter.matches(snap.title, snap.artist, snap.packageName)) return
         val cleanTitle = snap.title.trim().takeIf { it.isNotEmpty() } ?: return
         val pkg = snap.packageName.trim().takeIf { it.isNotEmpty() } ?: "unknown_player"
         val cleanArtist = snap.artist.trim().ifBlank { "Unknown Artist" }
@@ -133,11 +136,37 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         }
     }
 
+    fun interruptPlayback(source: String?, atMs: Long) {
+        val pkg = source?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown_player"
+        lastInterruptionByPackage.merge(pkg, atMs, ::maxOf)
+        val stopped = activeByPackage[pkg] ?: return
+        if (stopped.lastEventAtMs > atMs || !activeByPackage.remove(pkg, stopped)) return
+        pendingFlushJobs.remove(pkg)?.cancel()
+        if (AgentSettingsStore.isPrivateSessionEnabled(appContext)) return
+        val gap = (atMs - stopped.lastEventAtMs).coerceIn(0L, MAX_DELTA_MS)
+        if (stopped.lastStateCode == PlaybackState.STATE_PLAYING) {
+            stopped.activeDwellMs += minOf(gap, stopped.durationMs.takeIf { it > 0L } ?: 210_000L)
+        }
+        val listened = maxOf(stopped.activeDwellMs, stopped.maxPositionMs)
+        if (!stopped.flushedAsPlay && qualifiesAsVerifiedPlay(listened, stopped.durationMs)) {
+            stopped.flushedAsPlay = true
+            persistVerifiedSessionAsync(stopped, isCompletion = false)
+        } else if (stopped.flushedAsPlay && listened > 8_000L) {
+            updateSessionDurationDeltaAsync(stopped, listened)
+        }
+    }
+
     fun onObservation(obs: PlaybackObservation) {
         if (AgentSettingsStore.isPrivateSessionEnabled(appContext)) return
         if (obs.observerSessionId == "spotify_web_api_ingestion") return
         val pkg = obs.sourcePackage?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown_player"
+        if (obs.eventTimeMs <= (lastInterruptionByPackage[pkg] ?: 0L)) return
         val rawTitle = obs.trackTitle?.trim()?.takeIf { it.isNotEmpty() }
+        if (MediaAdvertisementFilter.matches(rawTitle, obs.trackArtist, pkg, obs.trackId) ||
+            (rawTitle == null && obs.playbackStateCode == PlaybackState.STATE_STOPPED)) {
+            interruptPlayback(pkg, obs.eventTimeMs)
+            return
+        }
         if (rawTitle == null) {
             pendingFlushJobs.remove(pkg)?.cancel()
             val stopped = activeByPackage.remove(pkg)
@@ -285,6 +314,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         if (AgentSettingsStore.isPrivateSessionEnabled(appContext)) return
         val cleanTitle = title.trim().takeIf { it.isNotBlank() } ?: return
         val cleanArtist = artist.trim().ifBlank { "Unknown Artist" }
+        if (MediaAdvertisementFilter.matches(cleanTitle, cleanArtist, sourcePackage)) return
         val key = TrackIdentityResolver.buildNormalizedMatchKey(cleanTitle, cleanArtist)
         val session = ActiveSessionState(
             canonicalKey = key,

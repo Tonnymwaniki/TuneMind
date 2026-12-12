@@ -9,6 +9,7 @@
 import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'node:crypto';
+import { isPlaybackAdvertisement } from './playbackAdvertisement';
 import {
   buildNormalizedMatchKey,
   coerceNonNegativePlayCount,
@@ -149,12 +150,7 @@ export class EventStore {
     mediaSource: string,
     payloadJson: string
   ): boolean {
-    const key = this.eventKey(userId, eventId);
-    if (this.bucket.eventIdSet.has(key)) {
-      return false; // Idempotent duplicate
-    }
-
-    const event: StoredEvent = {
+    return this.insertBatch([{
       event_id: eventId,
       user_id: userId,
       session_id: sessionId,
@@ -164,34 +160,51 @@ export class EventStore {
       occurred_at: occurredAt,
       received_at: receivedAt,
       media_source: mediaSource,
-      payload_json: payloadJson,
-      ingested_at: new Date().toISOString()
-    };
+      payload_json: payloadJson
+    }]) === 1;
+  }
 
-    const events = [...this.bucket.events, event];
+  /** Commits a complete batch before exposing any of its new records in memory. */
+  insertBatch(input: ReadonlyArray<Omit<StoredEvent, 'ingested_at'>>): number {
+    const batch = new Map<string, StoredEvent>();
+    const ingestedAt = new Date().toISOString();
+    for (const event of input) {
+      const key = this.eventKey(event.user_id, event.event_id);
+      if (!this.bucket.eventIdSet.has(key) && !batch.has(key)) {
+        batch.set(key, { ...event, ingested_at: ingestedAt });
+      }
+    }
+    if (batch.size === 0) return 0;
+    const events = [...this.bucket.events, ...batch.values()];
     this.writeEvents(events);
     this.bucket.events = events;
-    this.bucket.eventIdSet.add(key);
-    return true;
+    for (const key of batch.keys()) this.bucket.eventIdSet.add(key);
+    return batch.size;
   }
 
-  listAll(): StoredEvent[] {
-    return [...this.bucket.events].sort((a, b) => a.ingested_at.localeCompare(b.ingested_at));
+  listAll(ownerId?: string): StoredEvent[] {
+    return this.filterEvents(ownerId === undefined ? [] : [ownerId]).sort((a, b) => a.ingested_at.localeCompare(b.ingested_at));
   }
 
-  private static recentAgentTracks: string[] = [];
+  private static recentAgentTracks = new Map<string, string[]>();
 
-  recordAgentTrackAction(title: string): void {
+  recordAgentTrackAction(title: string, owner: string): void {
     const clean = (title || '').trim().toLowerCase();
-    if (!clean) return;
-    EventStore.recentAgentTracks = [
+    if (!clean || !owner) return;
+    const previous = EventStore.recentAgentTracks.get(owner) || [];
+    EventStore.recentAgentTracks.delete(owner);
+    if (EventStore.recentAgentTracks.size >= 1024) {
+      const oldest = EventStore.recentAgentTracks.keys().next().value;
+      if (oldest) EventStore.recentAgentTracks.delete(oldest);
+    }
+    EventStore.recentAgentTracks.set(owner, [
       clean,
-      ...EventStore.recentAgentTracks.filter(t => t !== clean)
-    ].slice(0, 25);
+      ...previous.filter(t => t !== clean)
+    ].slice(0, 25));
   }
 
-  getRecentAgentTracks(): string[] {
-    return [...EventStore.recentAgentTracks];
+  getRecentAgentTracks(owner: string): string[] {
+    return [...(EventStore.recentAgentTracks.get(owner) || [])];
   }
 
   syncClientTracks(
@@ -209,7 +222,7 @@ export class EventStore {
     const userSlug = cleanUserId.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 32) || 'default';
     let changed = 0;
     for (const t of tracks) {
-      if (!t.title || t.title === 'Standing By' || t.title === 'Active Session' || t.title === 'Deep Flow State') continue;
+      if (!t.title || isPlaybackAdvertisement(t) || t.title === 'Standing By' || t.title === 'Active Session' || t.title === 'Deep Flow State') continue;
       const cleanTitle = t.title.trim();
       const cleanArtist = (t.artist || 'Unknown Artist').trim();
       const identity = resolveCanonicalTrackIdentity({
@@ -311,10 +324,11 @@ export class EventStore {
     const sorted = [...this.bucket.events].reverse();
     for (const evt of sorted) {
       if (EventStore.isLegacySeedEvent(evt.event_id)) continue;
-      if (targetUser && evt.user_id && evt.user_id !== targetUser) continue;
+      if (targetUser && evt.user_id !== targetUser) continue;
       try {
         const payload = JSON.parse(evt.payload_json);
         const trk = payload.track || payload.current_track || payload.nowPlaying;
+        if (isPlaybackAdvertisement(payload) || isPlaybackAdvertisement(trk, evt.media_source)) continue;
         if (trk?.title && trk.title !== 'Active Session' && trk.title !== 'Standing By' && trk.title !== 'Deep Flow State') {
           const cleanTitle = String(trk.title).trim();
           const cleanArtist = String(trk.artist || 'Unknown Artist').trim();
@@ -381,11 +395,21 @@ export class EventStore {
   }
 
   private filterEvents(params: unknown[]): StoredEvent[] {
-    let list = [...this.bucket.events];
-    if (params.length > 0 && typeof params[0] === 'string') {
-      list = list.filter(e => e.user_id === params[0]);
-    }
-    return list;
+    return this.bucket.events.flatMap(event => {
+      if (typeof params[0] === 'string' && event.user_id !== params[0]) return [];
+      try {
+        const payload = JSON.parse(event.payload_json);
+        if (isPlaybackAdvertisement(payload) || isPlaybackAdvertisement(payload?.track || payload?.current_track || payload?.nowPlaying, event.media_source) ||
+            isPlaybackAdvertisement(payload?.playback, event.media_source)) return [];
+        if (isPlaybackAdvertisement(payload?.previousTrack, event.media_source)) {
+          delete payload.previousTrack;
+          return [{ ...event, payload_json: JSON.stringify(payload) }];
+        }
+      } catch {
+        // Invalid historical JSON was already tolerated by readers.
+      }
+      return [event];
+    });
   }
 
   queryRow<T>(sql: string, params: unknown[] = []): T | undefined {

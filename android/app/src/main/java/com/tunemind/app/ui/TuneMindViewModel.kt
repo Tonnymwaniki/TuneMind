@@ -380,6 +380,7 @@ class TuneMindViewModel : ViewModel() {
     private var latestLiveSnapshot: com.tunemind.app.media.ActivePlaybackSnapshot? = null
     @Volatile
     private var latestLiveSnapshotWallMs: Long = 0L
+    private val playbackInterruptedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile
     private var manualLaunchPendingTitle: String? = null
     @Volatile
@@ -574,7 +575,9 @@ class TuneMindViewModel : ViewModel() {
 
         val ytActive = com.tunemind.app.provider.TuneMindYouTubeEmbedController.hasActiveVideo()
         val ytTitle = com.tunemind.app.provider.TuneMindYouTubeEmbedController.currentTitleFlow.value?.takeIf { it.isNotBlank() }
-        val ytObs = if (ytActive && ytTitle != null) {
+        val ytObs = if (ytActive && ytTitle != null && !com.tunemind.app.media.MediaAdvertisementFilter.matches(
+                ytTitle, com.tunemind.app.provider.TuneMindYouTubeEmbedController.currentArtistFlow.value, appPkg
+            )) {
             val playing = com.tunemind.app.provider.TuneMindYouTubeEmbedController.isPlaying()
             val ytArtist = com.tunemind.app.provider.TuneMindYouTubeEmbedController.currentArtistFlow.value
             val ytId = com.tunemind.app.provider.TuneMindYouTubeEmbedController.activeVideoIdFlow.value
@@ -599,7 +602,9 @@ class TuneMindViewModel : ViewModel() {
 
         val inAppActive = com.tunemind.app.provider.TuneMindInAppPlayer.hasActiveTrack()
         val inAppTitle = com.tunemind.app.provider.TuneMindInAppPlayer.currentTitleFlow.value?.takeIf { it.isNotBlank() }
-        val inAppObs = ytObs ?: if (inAppActive && inAppTitle != null) {
+        val inAppObs = ytObs ?: if (inAppActive && inAppTitle != null && !com.tunemind.app.media.MediaAdvertisementFilter.matches(
+                inAppTitle, com.tunemind.app.provider.TuneMindInAppPlayer.currentArtistFlow.value, appPkg
+            )) {
             val playing = com.tunemind.app.provider.TuneMindInAppPlayer.isPlaying()
             val inAppArtist = com.tunemind.app.provider.TuneMindInAppPlayer.currentArtistFlow.value
             NowPlayingObservation(
@@ -621,14 +626,20 @@ class TuneMindViewModel : ViewModel() {
         } else null
 
         val serviceSnap = com.tunemind.app.service.TuneMindListenerService.getActivePlaybackSnapshot(AppHolder.context)
-        if (serviceSnap != null && serviceSnap.isPlaying && serviceSnap.title.isNotBlank()) {
+        if (serviceSnap?.isAdvertisement == true) {
+            playbackInterruptedAt.merge(serviceSnap.packageName, nowMs, ::maxOf)
+        }
+        if (serviceSnap != null && !serviceSnap.isAdvertisement && serviceSnap.isPlaying && serviceSnap.title.isNotBlank()) {
             AppHolder.context?.let { ctx ->
                 CrossAppPlayRecorder.getInstance(ctx).onLiveSnapshotHeartbeat(serviceSnap)
             }
         }
-        val cachedSnap = latestLiveSnapshot?.takeIf { (nowMs - latestLiveSnapshotWallMs) < 12 * 60 * 1000L }
+        val cachedSnap = latestLiveSnapshot?.takeIf {
+            !it.isAdvertisement && (nowMs - latestLiveSnapshotWallMs) < 12 * 60 * 1000L &&
+                latestLiveSnapshotWallMs > (playbackInterruptedAt[it.packageName] ?: 0L)
+        }
         val activeSnap = when {
-            serviceSnap != null && serviceSnap.title.isNotBlank() -> serviceSnap
+            serviceSnap != null && !serviceSnap.isAdvertisement && serviceSnap.title.isNotBlank() -> serviceSnap
             cachedSnap != null && cachedSnap.title.isNotBlank() -> cachedSnap
             else -> null
         }
@@ -661,7 +672,11 @@ class TuneMindViewModel : ViewModel() {
             )
         }
 
-        val deviceObs = rows.filter { it.observerSessionId != "spotify_web_api_ingestion" }
+        val deviceObs = rows.filter {
+            it.observerSessionId != "spotify_web_api_ingestion" &&
+                it.eventTimeMs > (it.sourcePackage?.let(playbackInterruptedAt::get) ?: 0L) &&
+                !com.tunemind.app.media.MediaAdvertisementFilter.matches(it.trackTitle, it.trackArtist, it.sourcePackage, it.trackId)
+        }
         val latestStateObs = deviceObs.firstOrNull {
             it.playbackStateCode != null &&
                 !ListeningPlayDeduplicator.isExcludedBrowserOrWeb(it.sourcePackage, it.trackTitle, it.trackArtist)
@@ -705,7 +720,10 @@ class TuneMindViewModel : ViewModel() {
             )
         } else null
 
-        val overrideObs = manualActiveTrackOverride
+        val overrideObs = manualActiveTrackOverride?.takeIf {
+            serviceSnap?.isAdvertisement != true &&
+                !com.tunemind.app.media.MediaAdvertisementFilter.matches(it.title, it.artist, it.sourcePackage, it.trackId, it.spotifyUri)
+        }
         val hasOptimisticPending = overrideObs != null && nowMs < manualLaunchPendingUntilMs
 
         if (hasOptimisticPending && overrideObs != null) {
@@ -750,13 +768,33 @@ class TuneMindViewModel : ViewModel() {
             deviceObsCandidate
         )
         return candidates.maxByOrNull { it.updatedAtMs }
-            ?: _homeState.value.nowPlaying?.copy(isPlaying = false, playbackStateCode = 2)
+            ?: _homeState.value.nowPlaying?.takeIf {
+                it.updatedAtMs > (it.sourcePackage?.let(playbackInterruptedAt::get) ?: 0L) &&
+                    !com.tunemind.app.media.MediaAdvertisementFilter.matches(it.title, it.artist, it.sourcePackage, it.trackId, it.spotifyUri)
+            }?.copy(isPlaying = false, playbackStateCode = 2)
     }
 
     private fun publishAuthoritativeNowPlayingNow(incomingSnap: com.tunemind.app.media.ActivePlaybackSnapshot? = null) {
         val nowMs = System.currentTimeMillis()
         val appPkg = AppHolder.context?.packageName
         if (incomingSnap != null) {
+            if (incomingSnap.isAdvertisement) {
+                playbackInterruptedAt.merge(incomingSnap.packageName, nowMs, ::maxOf)
+                if (latestLiveSnapshot?.packageName == incomingSnap.packageName) {
+                    latestLiveSnapshot = null
+                }
+                if (manualActiveTrackOverride?.sourcePackage == incomingSnap.packageName) {
+                    manualActiveTrackOverride = null
+                    manualLaunchPendingUntilMs = 0L
+                    manualLaunchPendingTitle = null
+                }
+                if (_homeState.value.nowPlaying?.sourcePackage == incomingSnap.packageName) {
+                    _homeState.value = _homeState.value.copy(nowPlaying = null)
+                    recomputeAdaptiveTheme()
+                    refreshLiveListeningStatsNow()
+                }
+                return
+            }
             val currentSnap = latestLiveSnapshot
             val currentSnapIsFreshPlaying = currentSnap != null &&
                 currentSnap.isPlaying &&
@@ -1189,19 +1227,21 @@ class TuneMindViewModel : ViewModel() {
     val userTasteAnchors: StateFlow<List<String>> = _userTasteAnchors.asStateFlow()
 
     private fun loadTasteAnchorsFromPrefs(): List<String> {
-        val ctx = AppHolder.context ?: return listOf("Afrobeats", "Synthwave", "Lo-Fi", "Neo-Soul", "Hip-Hop")
+        val ctx = AppHolder.context ?: return emptyList()
         val prefs = com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(ctx, "tunemind_taste_prefs")
-        val raw = prefs.getString("taste_anchors", null)
-            ?: return listOf("Afrobeats", "Synthwave", "Lo-Fi", "Neo-Soul", "Hip-Hop")
-        val list = raw.split(",").map { it.trim() }.filter { it.isNotBlank() }
-        return if (list.isEmpty()) listOf("Afrobeats", "Synthwave", "Lo-Fi", "Neo-Soul", "Hip-Hop") else list
+        return prefs.getString("taste_anchors", "").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }
     }
 
     fun saveTasteAnchors(anchors: List<String>) {
-        _userTasteAnchors.value = anchors.distinct()
         val ctx = AppHolder.context ?: return
+        val clean = anchors.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val prefs = com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(ctx, "tunemind_taste_prefs")
-        prefs.edit().putString("taste_anchors", anchors.joinToString(",")).apply()
+        prefs.edit().putString("taste_anchors", clean.joinToString(",")).apply()
+        _userTasteAnchors.value = clean
+        triggerChronoDiscovery(forceRefresh = false)
+    }
+
+    fun refreshFavoriteGenreRecommendations() {
         triggerChronoDiscovery(forceRefresh = false)
     }
 
@@ -1229,11 +1269,12 @@ class TuneMindViewModel : ViewModel() {
     private fun loadUserProfile(): UserProfileState {
         val ctx = AppHolder.context ?: return UserProfileState()
         val prefs = com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(ctx, "tunemind_user_prefs")
+        val custom = com.tunemind.app.data.local.ProfileCustomizationStore.load(ctx)
         return UserProfileState(
-            name = prefs.getString("user_name", null)?.takeIf { it.isNotBlank() } ?: "TuneMind Listener",
+            name = custom.displayName.ifBlank { prefs.getString("user_name", "TuneMind Listener").orEmpty().ifBlank { "TuneMind Listener" } },
             email = prefs.getString("user_email", null).orEmpty(),
             tier = prefs.getString("user_tier", "Acoustic Intelligence Tier 1") ?: "Acoustic Intelligence Tier 1",
-            archetype = prefs.getString("user_archetype", null)?.takeIf { it.isNotBlank() } ?: "Adaptive Listener",
+            archetype = custom.archetype.ifBlank { prefs.getString("user_archetype", "Adaptive Listener").orEmpty().ifBlank { "Adaptive Listener" } },
             archetypeDescription = prefs.getString(
                 "user_archetype_desc",
                 "Evolving across your listening sessions, recovery pauses, and daily flow."
@@ -1242,10 +1283,18 @@ class TuneMindViewModel : ViewModel() {
     }
 
     fun updateUserProfile(name: String, archetype: String) {
+        val ctx = AppHolder.context ?: return
+        val store = com.tunemind.app.data.local.ProfileCustomizationStore
+        val custom = store.load(ctx)
+        if ((custom.displayName != name || custom.archetype != archetype) &&
+            !store.save(ctx, custom.copy(displayName = name, archetype = archetype))
+        ) {
+            com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Couldn’t save profile", "Try again.")
+            return
+        }
         val current = _userProfile.value
         val updated = current.copy(name = name, archetype = archetype)
         _userProfile.value = updated
-        val ctx = AppHolder.context ?: return
         val prefs = com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(ctx, "tunemind_user_prefs")
         prefs.edit()
             .putString("user_name", name)
@@ -1254,16 +1303,17 @@ class TuneMindViewModel : ViewModel() {
     }
 
     fun syncIdentityFromAuth(name: String, email: String, archetype: String? = null) {
+        val ctx = AppHolder.context ?: return
+        val custom = com.tunemind.app.data.local.ProfileCustomizationStore.load(ctx)
         val current = _userProfile.value
-        val resolvedName = name.trim().ifBlank { current.name }
+        val resolvedName = custom.displayName.ifBlank { name.trim().ifBlank { current.name } }
         val resolvedEmail = email.trim().ifBlank { current.email }
-        val resolvedArchetype = archetype?.trim()?.takeIf { it.isNotBlank() } ?: current.archetype
+        val resolvedArchetype = custom.archetype.ifBlank { archetype?.trim()?.takeIf { it.isNotBlank() } ?: current.archetype }
         _userProfile.value = current.copy(
             name = resolvedName,
             email = resolvedEmail,
             archetype = resolvedArchetype
         )
-        val ctx = AppHolder.context ?: return
         val prefs = com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(ctx, "tunemind_user_prefs")
         prefs.edit()
             .putString("user_name", resolvedName)
@@ -3516,6 +3566,16 @@ class TuneMindViewModel : ViewModel() {
 
     private fun handleSnapshotForUpNextAutoOverride(snap: com.tunemind.app.media.ActivePlaybackSnapshot) {
         val ctx = AppHolder.context ?: return
+        if (snap.isAdvertisement) {
+            synchronized(upNextHandoverLock) {
+                if (queueMonitoredPackage == snap.packageName) {
+                    queueMonitoredTitle = ""
+                    queueMonitoredDurationMs = 0L
+                    queueMonitoredMaxPosMs = 0L
+                }
+            }
+            return
+        }
         if (!com.tunemind.app.domain.voice.AgentSettingsStore.isUpNextAutoOverrideEnabled(ctx)) {
             synchronized(upNextHandoverLock) {
                 queueMonitoredTitle = snap.title.trim()
@@ -3529,7 +3589,8 @@ class TuneMindViewModel : ViewModel() {
         }
 
         val rawTitle = snap.title.trim()
-        if (rawTitle.length < 2 || rawTitle.equals("Advertisement", ignoreCase = true)) return
+        if (rawTitle.length < 2 ||
+            com.tunemind.app.media.MediaAdvertisementFilter.matches(rawTitle, snap.artist, snap.packageName)) return
 
         var retryTrack: DopamineCapsuleTrack? = null
         var retryPkg = ""
@@ -4605,13 +4666,12 @@ class TuneMindViewModel : ViewModel() {
             try {
                 val baseUrl = com.tunemind.app.domain.network.BackendEndpointManager.getActiveHttpBaseUrl(ctx).trim().trimEnd('/')
                 if (baseUrl.isBlank()) return@launch
-                val authSession = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(ctx).sessionFlow.value
+                val authToken = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(ctx).getAccessToken()
+                if (authToken.isBlank()) return@launch
                 val restoredMap = loadRestoredVaultMapFromPrefs()
                 val currentVault = _vaultState.value
 
                 val body = org.json.JSONObject().apply {
-                    put("user_id", authSession.userId)
-                    put("user_email", authSession.email)
                     put("repetition_sensitivity", cachedRepetitionSensitivityForStats.toDouble())
                     val tracksArr = org.json.JSONArray()
                     for (ut in _unifiedTracks.value.take(80)) {
@@ -4661,6 +4721,7 @@ class TuneMindViewModel : ViewModel() {
                     readTimeout = 10_000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Authorization", "Bearer $authToken")
                 }
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
@@ -4678,12 +4739,12 @@ class TuneMindViewModel : ViewModel() {
             try {
                 val baseUrl = com.tunemind.app.domain.network.BackendEndpointManager.getActiveHttpBaseUrl(ctx).trim().trimEnd('/')
                 if (baseUrl.isBlank()) return@launch
-                val authSession = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(ctx).sessionFlow.value
-                val uid = java.net.URLEncoder.encode(authSession.userId, "UTF-8")
-                val email = java.net.URLEncoder.encode(authSession.email, "UTF-8")
-                val url = java.net.URL("$baseUrl/api/v1/intelligence/growth?user_id=$uid&user_email=$email")
+                val authToken = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(ctx).getAccessToken()
+                if (authToken.isBlank()) return@launch
+                val url = java.net.URL("$baseUrl/api/v1/intelligence/growth")
                 val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                     requestMethod = "GET"
+                    setRequestProperty("Authorization", "Bearer $authToken")
                     connectTimeout = 8_000
                     readTimeout = 10_000
                 }

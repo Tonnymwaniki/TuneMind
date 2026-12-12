@@ -1,5 +1,6 @@
 package com.tunemind.app.ui.screens
 
+import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,17 +33,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tunemind.app.ui.AudioFocusBehavior
 import com.tunemind.app.ui.TuneMindViewModel
 import com.tunemind.app.ui.components.SoftGlassCard
+import com.tunemind.app.ui.components.StudioActionPage
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioHairlineDivider
 import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.components.StudioDestinationRow
 import com.tunemind.app.ui.theme.*
+import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -65,15 +70,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
-    val registry = remember(context) { com.tunemind.app.provider.MusicProviderRegistry.getInstance(context) }
-    var selectedProviderId by remember { mutableStateOf(registry.getPreferredProviderId()) }
-    var alwaysAsk by remember { mutableStateOf(registry.isAlwaysAskEnabled()) }
-    val providers = remember(registry) {
-        com.tunemind.app.ui.components.MusicPlayerUiHelper.filterMusicPlayers(
-            context = context,
-            rawProviders = registry.getInstalledProviders()
-        )
-    }
+
     var showResetSheet by remember { mutableStateOf(false) }
     var showListeningHealth by remember { mutableStateOf(false) }
 
@@ -81,30 +78,17 @@ fun SettingsScreen(
     val audioFocusBehavior by vm.audioFocusBehavior.collectAsState()
     val isDecibelSafetyEnabled by vm.isDecibelSafetyAlertEnabled.collectAsState()
 
-    val autonomousDjEnabled by com.tunemind.app.domain.voice.AgentSettingsStore.autonomousDjEnabled.collectAsState()
-    val upNextAutoOverrideEnabled by com.tunemind.app.domain.voice.AgentSettingsStore.upNextAutoOverrideEnabled.collectAsState()
-    val stayInTuneMindEnabled by com.tunemind.app.domain.voice.AgentSettingsStore.stayInTuneMindEnabled.collectAsState()
-    val strictNoAppSwitchEnabled by com.tunemind.app.domain.voice.AgentSettingsStore.strictNoAppSwitchEnabled.collectAsState()
-    val preferInAppPlayerEnabled by com.tunemind.app.domain.voice.AgentSettingsStore.preferInAppPlayerEnabled.collectAsState()
-    val backgroundAutoPlayEnabled by com.tunemind.app.domain.voice.AgentSettingsStore.backgroundAutoPlayEnabled.collectAsState()
-    val kidsModeEnabled by com.tunemind.app.domain.voice.AgentSettingsStore.kidsModeEnabled.collectAsState()
-    val spotifyFreeOpenInSpotify by com.tunemind.app.domain.voice.AgentSettingsStore.spotifyFreeOpenInSpotify.collectAsState()
-    val autoReturnAfterSpotifyWake by com.tunemind.app.domain.voice.AgentSettingsStore.autoReturnAfterSpotifyWakeEnabled.collectAsState()
-
     var hasNotificationAccess by remember { mutableStateOf(com.tunemind.app.util.PermissionUtils.hasNotificationListenerPermission(context)) }
     var hasAudioPermission by remember { mutableStateOf(com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context)) }
-    var hasOverlayPermission by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || android.provider.Settings.canDrawOverlays(context)
-        )
+    var hasMicPermission by remember { mutableStateOf(PermissionUtils.hasMicrophonePermission(context)) }
+    var appNotificationsEnabled by remember {
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
     }
 
     val fatigueSensitivity by com.tunemind.app.domain.voice.AgentSettingsStore.repetitionSensitivity.collectAsState()
     val chronoReceptivity by com.tunemind.app.domain.voice.AgentSettingsStore.lateNightComfortEnabled.collectAsState()
     val cloakingSession by com.tunemind.app.domain.voice.AgentSettingsStore.privateSessionEnabled.collectAsState()
     val deduplicateLogs by com.tunemind.app.domain.voice.AgentSettingsStore.mergeDuplicatePlaysEnabled.collectAsState()
-    val spotifyConnectStatus by com.tunemind.app.provider.SpotifyPremiumConnectManager.statusFlow.collectAsState()
-    val billingState by vm.billingState.collectAsState()
 
     LaunchedEffect(openSpotifySetupInitially) {
         if (openSpotifySetupInitially) {
@@ -121,17 +105,15 @@ fun SettingsScreen(
     val refreshAllSystemStates: () -> Unit = remember(context) {
         {
             com.tunemind.app.domain.voice.AgentSettingsStore.ensureLoaded(context)
-            com.tunemind.app.provider.SpotifyPremiumConnectManager.ensureLoaded(context)
-            com.tunemind.app.data.ingestion.SpotifyLibrarySyncEngine.ensureLoaded(context)
             vm.checkBatteryOptimization(context)
             hasNotificationAccess = com.tunemind.app.util.PermissionUtils.hasNotificationListenerPermission(context)
             hasAudioPermission = com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context)
-            hasOverlayPermission = com.tunemind.app.util.PermissionUtils.hasOverlayPermission(context)
+            hasMicPermission = PermissionUtils.hasMicrophonePermission(context)
+            appNotificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
             if (hasNotificationAccess) {
                 com.tunemind.app.util.PermissionUtils.kickstartMediaObservation(context)
             }
-            selectedProviderId = registry.getPreferredProviderId()
-            alwaysAsk = registry.isAlwaysAskEnabled()
+
         }
     }
 
@@ -149,6 +131,18 @@ fun SettingsScreen(
             com.tunemind.app.util.PermissionUtils.openAppDetailsSettings(context)
         }
         refreshAllSystemStates()
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshAllSystemStates()
+        if (PermissionUtils.isRuntimePermissionPermanentlyDeniedAfterResult(
+                context, Manifest.permission.RECORD_AUDIO, granted
+            )
+        ) {
+            PermissionUtils.openAppDetailsSettings(context)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -220,158 +214,6 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            // 0. TuneMind Pro & Subscription Plan
-            Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "TuneMind Plans & AI Capacity")
-                Spacer(modifier = Modifier.height(6.dp))
-                StudioHairlineDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            vm.openPaywall(
-                                reason = if (!billingState.paywallEnforced || billingState.hasProAccess) null
-                                else "Pro ($4.99 / KSh 649) & Ultra ($14.99 / KSh 1,951) unlock Voice, Chat & For You.",
-                                focusTopUps = billingState.isNearDailyLimit
-                            )
-                        }
-                        .padding(vertical = 13.dp, horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = if (billingState.hasProAccess) safeGreen else colors.primaryAccent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            val planTitle = when {
-                                !billingState.paywallEnforced -> "All features unlocked"
-                                billingState.hasUltraAccess -> "TuneMind Ultra Active"
-                                billingState.hasProAccess -> "TuneMind Pro Active"
-                                else -> "Free Core · Upgrade to Pro or Ultra"
-                            }
-                            val planDesc = when {
-                                !billingState.paywallEnforced -> "Free access during testing"
-                                billingState.hasProAccess && billingState.hasAnyBoostBalance ->
-                                    "${billingState.dailyAgentUsed}/${billingState.dailyAgentLimit} chats today · +${billingState.boostVoiceMinutesRemaining}m Voice Boost active"
-                                billingState.hasProAccess && billingState.dailyAgentLimit > 0 ->
-                                    "${billingState.dailyAgentUsed}/${billingState.dailyAgentLimit} chats · ${billingState.dailyVoiceMinutesUsed}/${billingState.dailyVoiceMinutesLimit}m voice today · Tap for Boosts"
-                                billingState.hasProAccess ->
-                                    "Voice, AI Research & For You active · Tap to manage or add Boost"
-                                else ->
-                                    "Stats, Wraps & tracking are 100% free · Pro from $4.99 / KSh 649"
-                            }
-                            Text(
-                                text = planTitle,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFFF8FAFC)
-                            )
-                            Text(
-                                text = planDesc,
-                                fontSize = 12.sp,
-                                color = if (billingState.hasProAccess) safeGreen.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.58f)
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.45f)
-                    )
-                }
-                StudioHairlineDivider()
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // 1. Playback & Voice (Open-Canvas Section)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "Playback & Voice")
-                Spacer(modifier = Modifier.height(6.dp))
-                StudioHairlineDivider()
-
-                SettingsSwitchRow(
-                    title = "Hands-Free DJ",
-                    description = if (autonomousDjEnabled) {
-                        "Offers what to play next when a song finishes."
-                    } else {
-                        "Off: TuneMind stays quiet until you speak or tap."
-                    },
-                    checked = autonomousDjEnabled,
-                    onCheckedChange = {
-                        com.tunemind.app.domain.voice.AgentSettingsStore.setAutonomousDjEnabled(context, it)
-                    }
-                )
-                StudioHairlineDivider()
-
-                SettingsSwitchRow(
-                    title = "Built-In Audio Player",
-                    description = if (preferInAppPlayerEnabled) {
-                        "Plays local phone audio files directly inside TuneMind."
-                    } else {
-                        "Off: Routes playback to your selected external music app."
-                    },
-                    checked = preferInAppPlayerEnabled,
-                    onCheckedChange = {
-                        com.tunemind.app.domain.voice.AgentSettingsStore.setPreferInAppPlayerEnabled(context, it)
-                    }
-                )
-                StudioHairlineDivider()
-
-                SettingsSwitchRow(
-                    title = "Kids & Family Safe Mode",
-                    description = if (kidsModeEnabled) {
-                        "Active: Filters explicit songs and favors family-safe music."
-                    } else {
-                        "Off: Standard catalog filtering."
-                    },
-                    checked = kidsModeEnabled,
-                    onCheckedChange = {
-                        com.tunemind.app.domain.voice.AgentSettingsStore.setKidsModeEnabled(context, it)
-                    }
-                )
-                StudioHairlineDivider()
-
-                SettingsSwitchRow(
-                    title = "Auto-Switch Overplayed Songs",
-                    description = if (backgroundAutoPlayEnabled) {
-                        "Automatically suggests a fresh switch when a track gets overplayed."
-                    } else {
-                        "Recommended off: You approve every track change."
-                    },
-                    checked = backgroundAutoPlayEnabled,
-                    onCheckedChange = {
-                        com.tunemind.app.domain.voice.AgentSettingsStore.setBackgroundAutoPlayEnabled(context, it)
-                    }
-                )
-                StudioHairlineDivider()
-
-                if (spotifyConnectStatus.isConnected) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            com.tunemind.app.provider.SpotifyPremiumConnectManager.disconnect(context)
-                        },
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, dangerRed.copy(alpha = 0.45f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = dangerRed)
-                    ) {
-                        Text("Clear Legacy Spotify Session", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
             // 2. Permissions (Open-Canvas Section)
             Column(modifier = Modifier.fillMaxWidth()) {
                 StudioSectionHeader(title = "Permissions")
@@ -381,7 +223,7 @@ fun SettingsScreen(
             SettingsPermissionRow(
                 title = "Music Detection",
                 description = if (hasNotificationAccess) {
-                    "Reads what song is playing across your music apps."
+                    "Reads playback information from supported music apps."
                 } else {
                     "Needed to track plays and freshness automatically."
                 },
@@ -406,6 +248,30 @@ fun SettingsScreen(
             }
             StudioHairlineDivider()
 
+            SettingsPermissionRow(
+                title = "App Notifications",
+                description = "Manage Android alerts for wraps, listening reminders and other TuneMind updates.",
+                isEnabled = appNotificationsEnabled,
+                colors = colors,
+                enabledLabel = "On",
+                disabledLabel = "Off",
+                onClick = { PermissionUtils.openAppNotificationSettings(context) }
+            )
+            StudioHairlineDivider()
+            SettingsPermissionRow(
+                title = "Microphone",
+                description = "Optional for Voice. A session starts when you tap the voice orb.",
+                isEnabled = hasMicPermission,
+                colors = colors,
+                onClick = {
+                    if (hasMicPermission) {
+                        PermissionUtils.openAppDetailsSettings(context)
+                    } else {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            )
+            StudioHairlineDivider()
             SettingsPermissionRow(
                 title = "Local Audio Library",
                 description = if (hasAudioPermission) {
@@ -432,14 +298,16 @@ fun SettingsScreen(
             StudioHairlineDivider()
 
             SettingsPermissionRow(
-                title = "Unrestricted Background",
+                title = "Background Battery",
                 description = if (isBatteryIgnored) {
-                    "Keeps background sync and tracking running smoothly."
+                    "TuneMind can track listening and sync in the background."
                 } else {
-                    "Allow unrestricted battery so tracking does not pause."
+                    "Adjust this if Android pauses tracking while your screen is off."
                 },
                 isEnabled = isBatteryIgnored,
                 colors = colors,
+                enabledLabel = "Unrestricted",
+                disabledLabel = "Optimized",
                 onClick = { vm.requestIgnoreBatteryOptimization(context) }
             )
             }
@@ -511,98 +379,39 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // 4. Appearance Section
-            SoftGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                accentTint = colors.primaryAccent
-            ) {
-                AdaptiveAtmosphereSection(vm = vm)
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
-            // 5. Default Music Player (Open-Canvas Section)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "Default Music Player")
-                Spacer(modifier = Modifier.height(6.dp))
-                StudioHairlineDivider()
-
-            SettingsSwitchRow(
-                title = "Always Ask Before Playing",
-                description = "Choose which player to use each time",
-                checked = alwaysAsk,
-                onCheckedChange = {
-                    alwaysAsk = it
-                    vm.setAlwaysAskEnabled(context, it)
-                }
-            )
-            StudioHairlineDivider()
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            com.tunemind.app.ui.components.CompactMusicPlayerGrid(
-                providers = providers,
-                isProviderSelected = { provider -> provider.providerId == selectedProviderId },
-                onSelectProvider = { provider ->
-                    selectedProviderId = provider.providerId
-                    vm.setPreferredProviderId(context, provider.providerId)
-                },
-                context = context
-            )
-
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
             // 6. Freshness & Privacy (Open-Canvas Section)
             Column(modifier = Modifier.fillMaxWidth()) {
                 StudioSectionHeader(title = "Freshness & Privacy")
                 Spacer(modifier = Modifier.height(6.dp))
                 StudioHairlineDivider()
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        "Repetition Sensitivity",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFFF8FAFC)
-                    )
-                    Text(
-                        "${(fatigueSensitivity * 100).toInt()}%",
-                        fontSize = 13.sp,
-                        color = colors.primaryAccent,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Slider(
-                    value = fatigueSensitivity,
-                    valueRange = 0.2f..1.0f,
-                    onValueChange = {
-                        com.tunemind.app.domain.voice.AgentSettingsStore.setRepetitionSensitivity(context, it)
+            var editingSensitivity by rememberSaveable { mutableStateOf(false) }
+            StudioDestinationRow("Repetition sensitivity", subtitle = "${(fatigueSensitivity * 100).toInt()}% sensitivity", onClick = { editingSensitivity = true })
+            if (editingSensitivity) {
+                val adaptive = LocalAdaptiveTheme.current
+                var draft by rememberSaveable { mutableStateOf(fatigueSensitivity) }
+                StudioActionPage(
+                    onDismissRequest = { editingSensitivity = false },
+                    title = { Text("Repetition sensitivity") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Choose how strongly repeated plays affect a song’s freshness.", color = adaptive.secondaryText)
+                            Text("${(draft * 100).toInt()}%", style = MaterialTheme.typography.displaySmall)
+                            Slider(value = draft, onValueChange = { draft = it }, valueRange = 0.2f..1f)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Less sensitive", color = adaptive.secondaryText)
+                                Text("More sensitive", color = adaptive.secondaryText)
+                            }
+                            TextButton(onClick = { draft = 0.75f }) { Text("Use default") }
+                        }
                     },
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.primaryAccent,
-                        activeTrackColor = colors.primaryAccent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.14f)
-                    )
+                    confirmButton = {
+                        Button(onClick = {
+                            com.tunemind.app.domain.voice.AgentSettingsStore.setRepetitionSensitivity(context, draft)
+                            editingSensitivity = false
+                        }, enabled = draft != fatigueSensitivity) { Text("Save") }
+                    }
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Relaxed", fontSize = 11.sp, color = Color.White.copy(alpha = 0.50f))
-                    Text("Balanced", fontSize = 11.sp, color = Color.White.copy(alpha = 0.50f))
-                    Text("Strict", fontSize = 11.sp, color = Color.White.copy(alpha = 0.50f))
-                }
             }
             StudioHairlineDivider()
 
@@ -638,87 +447,12 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // 6b. Help & Legal (Open-Canvas Section)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "Help & Legal")
-                Spacer(modifier = Modifier.height(6.dp))
-                StudioHairlineDivider()
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenAppGuide() }
-                            .padding(vertical = 13.dp, horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("TuneMind Guide", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text("Wraps, Freshness, Voice AI, Chat & Music Tracking", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
-                        }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.primaryAccent)
-                    }
-                    StudioHairlineDivider()
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenSupport() }
-                            .padding(vertical = 13.dp, horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Help & Send Feedback", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text("Troubleshooting & bug reports", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
-                        }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f))
-                    }
-                    StudioHairlineDivider()
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenLegal(0) }
-                            .padding(vertical = 13.dp, horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Privacy Policy, Terms & About", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text("Permissions, AI disclosure & app version", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
-                        }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f))
-                    }
-                    StudioHairlineDivider()
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val pkg = android.net.Uri.encode(context.packageName)
-                                val url = "https://play.google.com/store/account/subscriptions?sku=tunemind_pro_monthly&package=$pkg"
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse(url)
-                                        )
-                                    )
-                                }
-                            }
-                            .padding(vertical = 13.dp, horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Manage Subscription", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF8FAFC))
-                            Text("Open Google Play Subscriptions", fontSize = 12.sp, color = Color.White.copy(alpha = 0.56f))
-                        }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f))
-                    }
-                    StudioHairlineDivider()
-            }
+            StudioSectionHeader(title = "Help & legal")
+            StudioDestinationRow("TuneMind guide", onClick = onOpenAppGuide)
+            StudioDestinationRow("Help & feedback", onClick = onOpenSupport)
+            StudioDestinationRow("Privacy policy", onClick = { onOpenLegal(0) })
+            StudioDestinationRow("Terms of use", onClick = { onOpenLegal(1) })
+            StudioDestinationRow("About TuneMind", onClick = { onOpenLegal(2) })
 
             Spacer(modifier = Modifier.height(20.dp))
 
@@ -751,14 +485,8 @@ fun SettingsScreen(
     }
 
     if (showResetSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showResetSheet = false },
-            sheetState = sheetState,
-            containerColor = colors.cardSurface,
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Reset listening data", onBack = { showResetSheet = false }, scroll = true) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -774,7 +502,7 @@ fun SettingsScreen(
                     color = Color(0xFFF8FAFC)
                 )
                 Text(
-                    text = "This clears your local listening history, freshness scores, and resting vault tracks so TuneMind starts fresh.",
+                    text = "This clears the local listening event buffer and resets the Vault shown on this device.",
                     fontSize = 14.sp,
                     color = Color.White.copy(alpha = 0.66f),
                     lineHeight = 20.sp
@@ -794,7 +522,7 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .height(52.dp)
                 ) {
-                    Text("Reset Everything", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Reset local listening data", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
                 TextButton(
                     onClick = { showResetSheet = false },
@@ -850,6 +578,8 @@ private fun SettingsPermissionRow(
     description: String,
     isEnabled: Boolean,
     colors: AdaptiveThemeState,
+    enabledLabel: String = "Allowed",
+    disabledLabel: String = "Allow",
     onClick: () -> Unit
 ) {
     val safeGreen = Color(0xFF10B981)
@@ -890,7 +620,7 @@ private fun SettingsPermissionRow(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "Allowed",
+                    text = enabledLabel,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = safeGreen
@@ -898,7 +628,7 @@ private fun SettingsPermissionRow(
             }
         } else {
             Text(
-                text = "Allow",
+                text = disabledLabel,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.primaryAccent

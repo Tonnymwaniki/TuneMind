@@ -573,10 +573,8 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             parametersSchema = schemaObj(
                 props = mapOf(
                     "mode" to prop("string", "Read current preferences or update fields.", listOf("get", "update")),
-                    "autonomous_dj_enabled" to prop("boolean", "Enable/disable Autonomous End-of-Song DJ."),
                     "stay_in_tunemind_enabled" to prop("boolean", "Prefer silent in-app / Spotify Connect playback without switching away."),
                     "strict_no_app_switch_enabled" to prop("boolean", "Never open external apps even for cold wake."),
-                    "kids_mode_enabled" to prop("boolean", "Toggle Kids Mode."),
                     "private_session_enabled" to prop("boolean", "Toggle Private Session (pause history capture)."),
                     "preferred_player" to prop("string", "Set default player: 'spotify', 'youtube_music', 'boomplay', 'audiomack', or 'tunemind_inapp'."),
                     "palette_id" to prop("string", "Shift theme palette: 'morning', 'afternoon', 'evening', or 'night'."),
@@ -1036,7 +1034,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
 
         val registry = MusicProviderRegistry.getInstance(appContext)
         val resolvedProviderId = when {
-            explicitPlayer.contains("local", true) || explicitPlayer.contains("phone", true) || explicitPlayer.contains("file", true) ->
+            explicitPlayer.equals("tunemind", true) ||
+                explicitPlayer.equals(TuneMindInAppProvider.PROVIDER_ID, true) ||
+                explicitPlayer.contains("local", true) || explicitPlayer.contains("phone", true) || explicitPlayer.contains("file", true) ->
                 LocalFilesAudioProvider.PROVIDER_ID
             explicitPlayer.contains("spotify", true) -> SpotifyMusicProvider.PROVIDER_ID
             explicitPlayer.contains("youtube", true) -> "youtube_music"
@@ -1045,9 +1045,6 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             else -> registry.getPreferredProviderId()
         }
         val provider = registry.getProvider(resolvedProviderId)
-        if (provider.providerId == SpotifyMusicProvider.PROVIDER_ID) {
-            return errorResult("Use the Open in Spotify button to play that track.")
-        }
         val targetPkg = provider.packageName.ifBlank { resolvedProviderId }
         val searchQuery = listOf(rawTitle, rawArtist).filter { it.isNotBlank() }.joinToString(" ")
         val verifiedUri = MusicPlayerAutoLauncher.extractSpotifyTrackUri(rawUri)
@@ -1059,62 +1056,42 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             artist = rawArtist
         )
 
-        val rec = RecommendedTrack(
-            id = canonical.trackId,
-            title = rawTitle,
-            artist = rawArtist,
-            reason = "Selected by TuneMind Companion",
-            confidence = 0.99f,
-            trackId = canonical.trackId,
-            spotifyUri = verifiedUri
-        )
-
-        MusicPlayerAutoLauncher.recordDispatchedTrack(rawTitle)
-        host.onTrackDispatched(rawTitle, rawArtist, targetPkg)
-
-        // v1.0 honest playback contract:
-        // - Local device files play inside TuneMind without leaving the app.
-        // - All detected Android streaming apps open cleanly to the searched track/link.
-        val launchResult: PlaybackLaunchResult = if (resolvedProviderId == LocalFilesAudioProvider.PROVIDER_ID) {
-            if (!PermissionUtils.hasAudioStoragePermission(appContext)) {
-                PlaybackLaunchResult.LaunchFailed(
-                    providerId = LocalFilesAudioProvider.PROVIDER_ID,
-                    reason = "Phone audio access isn't granted yet — open Library → Phone Audio and tap Allow Audio Access."
-                )
-            } else if (TuneMindInAppPlayer.playLocalMatch(appContext, rawTitle, rawArtist)) {
-                PlaybackLaunchResult.DirectPlaybackLaunched(
-                    providerId = TuneMindInAppProvider.PROVIDER_ID,
-                    providerDisplayName = "Phone Audio",
-                    trackTitle = rawTitle,
-                    destinationUri = TuneMindInAppPlayer.currentUriFlow.value ?: "local",
-                    message = "Playing '$rawTitle' from your phone storage inside TuneMind."
-                )
+        val mustPlayLocally = ListeningJourneyPlayback.usesPhoneAudio(provider)
+        val local = if (PermissionUtils.hasAudioStoragePermission(appContext) &&
+            (explicitPlayer.isBlank() || mustPlayLocally)
+        ) withContext(Dispatchers.IO) {
+            TuneMindInAppPlayer.findMatchingLocalAudio(appContext, rawTitle, rawArtist, exactOnly = true)
+        } else null
+        if (mustPlayLocally && local == null) {
+            return if (!PermissionUtils.hasAudioStoragePermission(appContext)) {
+                errorResult("Allow Local Audio Library in Settings to play downloaded songs.")
             } else {
-                PlaybackLaunchResult.LaunchFailed(
-                    providerId = LocalFilesAudioProvider.PROVIDER_ID,
-                    reason = "Could not find '$rawTitle' in your downloaded phone audio files."
-                )
+                errorResult("No exact phone audio match. Ask for the artist or use search_local_audio to find alternatives.")
             }
-        } else if (resolvedProviderId == TuneMindInAppProvider.PROVIDER_ID &&
-            TuneMindInAppPlayer.playLocalMatch(appContext, rawTitle, rawArtist)
-        ) {
+        }
+
+        val launchResult = if (local != null) {
+            val started = withContext(Dispatchers.Main.immediate) {
+                TuneMindInAppPlayer.playLocalUri(
+                    appContext, local.contentUri, local.title, local.artist, local.album, local.durationMs
+                ) && TuneMindInAppPlayer.isPlaying()
+            }
+            if (!started) return errorResult("TuneMind could not start the matching phone audio file.")
             PlaybackLaunchResult.DirectPlaybackLaunched(
-                providerId = TuneMindInAppProvider.PROVIDER_ID,
+                providerId = LocalFilesAudioProvider.PROVIDER_ID,
                 providerDisplayName = "Phone Audio",
-                trackTitle = rawTitle,
-                destinationUri = TuneMindInAppPlayer.currentUriFlow.value ?: "local",
-                message = "Playing '$rawTitle' from your phone storage inside TuneMind."
+                trackTitle = local.title,
+                destinationUri = local.contentUri.toString(),
+                message = "Playing ${local.title} from Phone Audio in TuneMind."
             )
         } else {
-            MusicPlayerAutoLauncher.launchWithAutoPlay(
+            MusicPlayerAutoLauncher.openFullTrackExternally(
                 context = appContext,
-                providerId = resolvedProviderId,
-                displayName = provider.displayName,
+                title = rawTitle,
+                artist = rawArtist,
                 packageName = targetPkg,
-                track = rec,
-                query = searchQuery,
-                deepLinkUri = verifiedUri,
-                neverOpenExternalApp = false
+                displayName = provider.displayName,
+                explicitUrlOrDeepLink = verifiedUri.takeIf { resolvedProviderId == SpotifyMusicProvider.PROVIDER_ID }
             )
         }
 
@@ -1123,11 +1100,11 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             recordAgentServedTrack(rawTitle, rawArtist)
         }
 
-        // Log verified decision into user-scoped Supabase memory
-        SupabaseIntelligenceSyncManager.recordVoiceOrTrackDecisionAsync(
+        // Save only successful local requests or external handoffs.
+        if (launchResult.isSuccess) SupabaseIntelligenceSyncManager.recordVoiceOrTrackDecisionAsync(
             context = appContext,
             triggerTranscript = "Realtime play_track: $rawTitle",
-            agentTtsResponse = "Playing $rawTitle",
+            agentTtsResponse = if (local != null) "Opened local audio" else "Sent to the selected player",
             action = "PLAY_TRACK_NOW",
             osIntent = "OS_MEDIA_NEXT_AND_DEEP_LINK",
             trackTitle = rawTitle,
@@ -1142,7 +1119,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             put("title", rawTitle)
             put("artist", rawArtist)
             put("resolved_spotify_uri", verifiedUri ?: "")
-            put("target_player", provider.displayName)
+            put("target_player", if (local != null) "Phone Audio" else provider.displayName)
+            put("playback_mode", if (local != null) "local_audio" else "external_handoff")
+            put("requires_play_in_player", local == null && launchResult.isSuccess)
             put(
                 "detail",
                 when (launchResult) {
@@ -1163,6 +1142,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 "spotify:playlist:${SpotifyLibrarySyncEngine.extractSpotifyPlaylistId(rawCtx) ?: rawCtx.removePrefix("spotify_pl_")}"
             else -> rawCtx
         }
+        if (!ctxUri.matches(Regex("spotify:(album|artist|playlist):[A-Za-z0-9]{22}"))) {
+            return errorResult("Choose a verified Spotify artist, album, or playlist.")
+        }
         val label = args.optString("label", "Spotify Mix").ifBlank { "Spotify Mix" }
 
         val opened = runCatching {
@@ -1178,7 +1160,8 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 put("ok", true)
                 put("context_uri", ctxUri)
                 put("label", label)
-                put("detail", "Opened '$label' directly in Spotify — tap Play if Spotify pauses.")
+                put("requires_play_in_player", true)
+                put("detail", "Opened '$label' in Spotify. Tap Play there.")
             }
         } else {
             errorResult("Spotify app could not be opened for '$label'. Direct partner sync is Coming Soon.")
@@ -1264,14 +1247,6 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             return errorResult("No matching songs were found to play in sequence.")
         }
 
-        val registry = MusicProviderRegistry.getInstance(appContext)
-        val target = explicitPlayer.ifBlank { registry.getPreferredProviderId() }
-        if (target.contains("spotify", ignoreCase = true)) {
-            return errorResult("Use the Open in Spotify button. Voice can play downloaded journey tracks in TuneMind.")
-        }
-        host.onEnqueueUpNextTracks(finalTracks.map { Triple(it.title, it.artist, it.spotifyUri) })
-
-        // Fallback for non-Spotify / in-app players: launch #1 cleanly; #2..N are already in TuneMind Up Next queue
         val first = finalTracks.first()
         val firstRes = execPlayTrack(JSONObject().apply {
             put("title", first.title)
@@ -1279,6 +1254,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
             if (!first.spotifyUri.isNullOrBlank()) put("spotify_uri", first.spotifyUri)
             if (explicitPlayer.isNotBlank()) put("target_player", explicitPlayer)
         })
+        if (!firstRes.optBoolean("ok") || firstRes.optString("playback_mode") != "local_audio") return firstRes
+        val remaining = finalTracks.drop(1).map { Triple(it.title, it.artist, it.spotifyUri) }
+        if (remaining.isNotEmpty()) host.onEnqueueUpNextTracks(remaining)
         val arr = JSONArray()
         finalTracks.forEachIndexed { idx, st ->
             arr.put(JSONObject().apply {
@@ -1289,10 +1267,12 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         }
         return JSONObject().apply {
             put("ok", firstRes.optBoolean("ok", false))
-            put("played_count", finalTracks.size)
+            put("played_count", 1)
+            put("queued_count", remaining.size)
+            put("playback_mode", "local_audio")
             put("target_player", firstRes.optString("target_player", "TuneMind"))
             put("tracks", arr)
-            put("detail", if (firstRes.optBoolean("ok")) "Playing '${first.title}' with ${finalTracks.size - 1} more queued in TuneMind Up Next." else firstRes.optString("detail"))
+            put("detail", "Opened '${first.title}' with ${remaining.size} more in TuneMind Up Next.")
         }
     }
 
@@ -2153,10 +2133,8 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         val profileCustom = ProfileCustomizationStore.load(appContext)
 
         if (mode == "update") {
-            if (args.has("autonomous_dj_enabled")) AgentSettingsStore.setAutonomousDjEnabled(appContext, args.optBoolean("autonomous_dj_enabled"))
             if (args.has("stay_in_tunemind_enabled")) AgentSettingsStore.setStayInTuneMindEnabled(appContext, args.optBoolean("stay_in_tunemind_enabled"))
             if (args.has("strict_no_app_switch_enabled")) AgentSettingsStore.setStrictNoAppSwitchEnabled(appContext, args.optBoolean("strict_no_app_switch_enabled"))
-            if (args.has("kids_mode_enabled")) AgentSettingsStore.setKidsModeEnabled(appContext, args.optBoolean("kids_mode_enabled"))
             if (args.has("private_session_enabled")) AgentSettingsStore.setPrivateSessionEnabled(appContext, args.optBoolean("private_session_enabled"))
 
             val prefPlayer = args.optString("preferred_player").trim().lowercase()
@@ -2196,10 +2174,8 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
         val updatedProfile = ProfileCustomizationStore.load(appContext)
         return JSONObject().apply {
             put("ok", true)
-            put("autonomous_dj_enabled", AgentSettingsStore.isAutonomousDjEnabled(appContext))
             put("stay_in_tunemind_enabled", AgentSettingsStore.isStayInTuneMindEnabled(appContext))
             put("strict_no_app_switch_enabled", AgentSettingsStore.isStrictNoAppSwitchEnabled(appContext))
-            put("kids_mode_enabled", AgentSettingsStore.isKidsModeEnabled(appContext))
             put("private_session_enabled", AgentSettingsStore.isPrivateSessionEnabled(appContext))
             put("default_player_id", registry.getPreferredProviderId())
             put("theme_palette", theme.fixedPaletteId)

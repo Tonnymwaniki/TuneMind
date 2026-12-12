@@ -9,7 +9,7 @@
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
     "tunnel": "npx --yes localtunnel --port 3000",
-    "test": "jest",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
     "ingest:seed": "tsx scripts/seed-musicbrainz.ts",
     "ingest:lyrics": "tsx scripts/enrich-lyrics.ts",
     "ingest:tag": "tsx scripts/tag-themes.ts",
@@ -26,11 +26,11 @@
     "assemblyai": "^4.9.0",
     "dotenv": "^18.0.10",
     "express": "^4.21.2",
-    "uuid": "^9.0.1",
-    "ws": "^8.18.0",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.3.14",
     "@types/express": "^5.0.0",
     "@types/jest": "^29.5.14",
     "@types/node": "^22.13.0",

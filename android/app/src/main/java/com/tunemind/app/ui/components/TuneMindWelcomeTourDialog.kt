@@ -23,8 +23,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.launch
 
@@ -70,7 +68,7 @@ fun TuneMindWelcomeTourDialog(
         WelcomeTourSlide(
             title = "Talk to TuneMind Hands-Free",
             badge = "STEP 3 OF 4 · VOICE AI",
-            body = "Tap the orb or say \"Hi TuneMind\" to ask about your stats, Fresh songs, For You picks, or playlists. TuneMind always asks \"Should I play…?\" before playing.",
+            body = "Tap the voice orb to ask about your stats, Fresh songs, For You picks, or playlists. TuneMind always asks \"Should I play…?\" before playing.",
             highlight = "Say \"Yes\" to play or \"No\" to pick something else — you're always in charge.",
             icon = Icons.Rounded.GraphicEq,
             accent = Color(0xFF38BDF8)
@@ -88,22 +86,7 @@ fun TuneMindWelcomeTourDialog(
     val pagerState = rememberPagerState(pageCount = { slides.size })
     val isLast = pagerState.currentPage == slides.lastIndex
 
-    Dialog(
-        onDismissRequest = onFinish,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        )
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            shape = RoundedCornerShape(26.dp),
-            color = Color(0xFF110A20),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-        ) {
+    StudioFeaturePage("Welcome to TuneMind", onBack = onFinish) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -298,6 +281,5 @@ fun TuneMindWelcomeTourDialog(
                     }
                 }
             }
-        }
     }
 }

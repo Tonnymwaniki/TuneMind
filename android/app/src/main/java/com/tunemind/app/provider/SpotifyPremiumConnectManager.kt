@@ -2216,6 +2216,7 @@ object SpotifyPremiumConnectManager {
             }
         }
         val artist = artistNames.joinToString(", ").ifBlank { "Unknown Artist" }
+        if (com.tunemind.app.media.MediaAdvertisementFilter.matches(title, artist, "com.spotify.music", uri)) return null
         val albumObj = trackObj.optJSONObject("album")
         val albumName = albumObj?.optString("name")?.trim().orEmpty()
         val imagesArr = albumObj?.optJSONArray("images")

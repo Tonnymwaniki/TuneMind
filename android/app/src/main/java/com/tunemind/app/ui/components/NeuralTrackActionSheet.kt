@@ -28,9 +28,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -101,7 +99,7 @@ fun NeuralTrackActionDialog(
     onSaveToLiked: (() -> Unit)? = null
 ) {
     val theme = LocalAdaptiveTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     val canonicalIdentity = remember(trackId, spotifyUri, title, artist) {
         com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalIdentity(
             trackId = trackId.ifBlank { null },
@@ -124,13 +122,7 @@ fun NeuralTrackActionDialog(
     val genreHint = resolvedMedia.genres.take(2).joinToString(" · ")
         .takeIf { it.isNotBlank() } ?: detectedMood.label
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = theme.cardSurface,
-        contentColor = Color(0xFFFAFAFA),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    com.tunemind.app.ui.components.StudioFeaturePage(title = "Track actions", onBack = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

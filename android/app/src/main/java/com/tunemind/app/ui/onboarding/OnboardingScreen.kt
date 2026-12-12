@@ -908,16 +908,10 @@ private fun AuthLoginStep(
     }
 
     if (showEmailSheet) {
-        val emailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
         val nameFocusRequester = remember { FocusRequester() }
         val passwordFocusRequester = remember { FocusRequester() }
-        ModalBottomSheet(
-            onDismissRequest = { showEmailSheet = false },
-            sheetState = emailSheetState,
-            containerColor = Color(0xFF140D24),
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "TuneMind account", onBack = { showEmailSheet = false }, scroll = false) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

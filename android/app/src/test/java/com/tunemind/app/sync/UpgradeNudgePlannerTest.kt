@@ -89,6 +89,8 @@ class UpgradeNudgePlannerTest {
         val nearCap = BillingUiState(
             tier = TuneMindTier.PRO,
             hasProAccess = true,
+            entitlementConfirmed = true,
+            paywallEnforced = true,
             premiumAccessUntilMs = System.currentTimeMillis() + 60_000L,
             dailyAgentLimit = 12,
             dailyAgentUsed = 10,
@@ -97,5 +99,7 @@ class UpgradeNudgePlannerTest {
         )
         assertTrue(nearCap.isNearDailyLimit)
         assertFalse(nearCap.hasAnyBoostBalance)
+        assertFalse(nearCap.copy(paywallEnforced = false).isNearDailyLimit)
+        assertFalse(nearCap.copy(entitlementConfirmed = false).isNearDailyLimit)
     }
 }

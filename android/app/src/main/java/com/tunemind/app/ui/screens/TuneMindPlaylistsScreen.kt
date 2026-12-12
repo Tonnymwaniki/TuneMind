@@ -356,11 +356,8 @@ fun TuneMindPlaylistsScreen(
     }
 
     if (showCreateDialog) {
-        AlertDialog(
+        com.tunemind.app.ui.components.StudioActionPage(
             onDismissRequest = { showCreateDialog = false },
-            containerColor = colors.cardSurface,
-            titleContentColor = Color(0xFFF8FAFC),
-            textContentColor = Color.White.copy(alpha = 0.8f),
             title = { Text("New TuneMind Playlist", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -417,10 +414,8 @@ fun TuneMindPlaylistsScreen(
     }
 
     if (showRenameDialogForId != null) {
-        AlertDialog(
+        com.tunemind.app.ui.components.StudioActionPage(
             onDismissRequest = { showRenameDialogForId = null },
-            containerColor = colors.cardSurface,
-            titleContentColor = Color(0xFFF8FAFC),
             title = { Text("Rename Playlist", fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
@@ -570,7 +565,7 @@ private fun PlaylistDirectoryContent(
                         )
                         Text(
                             text = if (!nowPlayingTitle.isNullOrBlank() && nowPlayingTitle != "Standing By") {
-                                "Mix songs from Spotify, YouTube Music, Boomplay, Audiomack, or phone audio. Add manually with '+ Add Songs' or say \"Hi TuneMind, add $nowPlayingTitle to a playlist\"."
+                                "Mix songs from Spotify, YouTube Music, Boomplay, Audiomack, or phone audio. Add manually with '+ Add Songs' or tap the voice orb and say \"Add $nowPlayingTitle to a playlist\"."
                             } else {
                                 "Mix songs from ANY music player into one playlist — add tracks manually from your library or let TuneMind Voice Agent curate them for you."
                             },
@@ -1167,15 +1162,11 @@ private fun AddSongsToPlaylistSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = cardSurface,
-        contentColor = Color(0xFFF8FAFC)
-    ) {
+    com.tunemind.app.ui.components.StudioFeaturePage(title = "Add songs", onBack = onDismiss, scroll = false) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
+                .fillMaxHeight()
                 .padding(horizontal = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {

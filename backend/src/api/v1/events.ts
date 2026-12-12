@@ -65,18 +65,16 @@ router.post('/', requireAuthInProduction, async (req: Request, res: Response) =>
 router.get('/', requireAuthInProduction, (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store');
   const store = ingestionService.getStore();
-  const allEvents = store.listAll();
   const limit = Math.min(200, Math.max(1, parseInt(req.query['limit'] as string, 10) || 100));
   const offset = Math.max(0, parseInt(req.query['offset'] as string, 10) || 0);
   const userId = req.authUser?.id || (req.query['userId'] as string | undefined);
 
-  let filtered = allEvents;
-  if (userId && (req.authUser?.id || userId !== 'all')) {
-    filtered = filtered.filter(e => e.user_id === userId);
-  }
+  const owner = userId && (req.authUser?.id || userId !== 'all') ? userId : undefined;
+  const filtered = store.listAll(owner);
 
   // Reverse so newest events appear first, with strict offset + limit pagination
-  const reversed = [...filtered].reverse().slice(offset, offset + limit);
+  const end = Math.max(0, filtered.length - offset);
+  const reversed = filtered.slice(Math.max(0, end - limit), end).reverse();
 
   res.json({
     total: filtered.length,

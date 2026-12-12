@@ -1,8 +1,6 @@
 package com.tunemind.app.ui.components
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.tunemind.app.billing.BillingUiState
 import com.tunemind.app.ui.screens.TuneMindPricingScreen
 
@@ -21,13 +19,7 @@ fun TuneMindProPaywallSheet(
     onRestorePurchases: () -> Unit,
     onManageSubscription: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
+    StudioFeatureWindow(onBack = onDismiss) {
         TuneMindPricingScreen(
             billingState = billingState,
             triggerReason = triggerReason,

@@ -120,7 +120,8 @@ object ViralShareCardEngine {
         nowPlaying: NowPlayingObservation?,
         vaultTracks: List<VaultTrack>,
         tasteShift: CrossAppTasteShiftSummary,
-        resolvePlayCount: (title: String?, artist: String?, uri: String?) -> Int
+        resolvePlayCount: (title: String?, artist: String?, uri: String?) -> Int,
+        archetypeOverride: String? = null
     ): ViralShareCardModel {
         val visualRepo = UniversalMusicVisualRepository.getInstance(context)
         val visualsMap = visualRepo.trackVisualsMapFlow.value
@@ -166,7 +167,7 @@ object ViralShareCardEngine {
         val totalDurationLabel = formatListeningDuration(stats.totalListeningMs)
 
         // Determine playful, witty, roast-like persona & one-liner from real listening behavior
-        val (archetype, roast, tag) = when {
+        val (inferredArchetype, inferredCopy, inferredTag) = when {
             stats.totalVerifiedPlays == 0 -> Triple(
                 "Silent Observer",
                 "Zero plays logged yet — press play on Spotify, YouTube Music, or Boomplay so TuneMind can expose your taste.",
@@ -208,6 +209,11 @@ object ViralShareCardEngine {
                 "TASTE VERIFIED"
             )
         }
+
+        val selectedArchetype = archetypeOverride?.trim()?.takeIf { it.isNotBlank() }
+        val archetype = selectedArchetype ?: inferredArchetype
+        val roast = if (selectedArchetype == null) inferredCopy else "${stats.totalVerifiedPlays} recorded plays across ${stats.uniqueTrackCount} tracks."
+        val tag = if (selectedArchetype == null) inferredTag else "LISTENING PROFILE"
 
         val obsessionScore = when {
             stats.totalVerifiedPlays == 0 -> 12

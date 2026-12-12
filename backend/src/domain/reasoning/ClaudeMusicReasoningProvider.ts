@@ -1202,7 +1202,6 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
                 'RESTORE_FROM_VAULT',
                 'SHIFT_ATMOSPHERE',
                 'SET_THEME_COLOR',
-                'TOGGLE_AUTONOMOUS_DJ',
                 'TOGGLE_STAY_IN_TUNEMIND',
                 'TOGGLE_STRICT_NO_APP_SWITCH',
                 'SELECT_MUSIC_PLAYER',
@@ -1226,7 +1225,6 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
                 'UNLIKE_TRACK',
                 'REFRESH_FOR_YOU_PICKS',
                 'SET_SLEEP_TIMER',
-                'TOGGLE_KIDS_MODE'
               ],
               description:
                 'Use ADVISE_ONLY for conversation, music knowledge, mood reflection, or narrowing down options before proposing a track. Use PROPOSE_TRACK during mood requests, open recommendations, or questions so the user approves or refines in conversation. Use PLAY_TRACK_NOW when the user approves pending_proposed_track, during AUTO_CURATE_NEXT_TRACK, or on direct explicit commands to play a specific song/artist right now. Use PLAY_SPOTIFY_CONTEXT with context_uri ("spotify:playlist:...", "spotify:album:...", or "spotify:artist:...") to play a Spotify playlist/album/artist silently on Spotify Connect without leaving TuneMind. Use SET_SHUFFLE, SET_REPEAT_MODE, SEEK_TO_POSITION, TRANSFER_SPOTIFY_DEVICE, QUEUE_TRACKS, LIKE_TRACK, UNLIKE_TRACK for silent transport & Spotify Connect control. Use CREATE_TUNEMIND_PLAYLIST / ADD_TO_TUNEMIND_PLAYLIST / REMOVE_FROM_TUNEMIND_PLAYLIST / RENAME_TUNEMIND_PLAYLIST / DELETE_TUNEMIND_PLAYLIST / PLAY_TUNEMIND_PLAYLIST ONLY for TuneMind-owned playlists.'
@@ -1300,10 +1298,6 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
               type: 'string',
               enum: ['ADAPTIVE', 'STATIC'],
               description: 'Optional theme mode override when action is SET_THEME_COLOR.'
-            },
-            autonomous_dj_enabled: {
-              type: 'boolean',
-              description: 'Target boolean for Autonomous End-of-Song DJ when action is TOGGLE_AUTONOMOUS_DJ.'
             },
             stay_in_tunemind_enabled: {
               type: 'boolean',
@@ -1386,10 +1380,6 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
               type: 'number',
               description: 'Minutes until playback pauses automatically (use 0 to cancel active timer).'
             },
-            kids_mode_enabled: {
-              type: 'boolean',
-              description: 'Target state for TOGGLE_KIDS_MODE.'
-            },
             target_screen: {
               type: 'string',
               description: 'Target screen or sub-tab when action is NAVIGATE_SCREEN: "DOPAMINE" | "FRESH" | "RESTING_VAULT" | "FOR_YOU" | "AGENT" | "RHYTHM" | "TUNEMIND_PLAYLISTS" | "STATS" | "CROSS_APP_LIBRARY" | "HISTORY" | "WEEKLY_REPORT" | "HEARING_HEALTH" | "TASTE_PROFILE" | "SEARCH" | "NOW_PLAYING" | "PROFILE" | "SETTINGS".'
@@ -1404,7 +1394,6 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
                   custom_accent_hex: { type: 'string' },
                   palette_id: { type: 'string' },
                   theme_behavior: { type: 'string' },
-                  autonomous_dj_enabled: { type: 'boolean' },
                   stay_in_tunemind_enabled: { type: 'boolean' },
                   strict_no_app_switch_enabled: { type: 'boolean' },
                   never_open_external_app: { type: 'boolean' },
@@ -1446,7 +1435,6 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
             },
             open_playlist_screen: { type: 'boolean' },
                   sleep_timer_minutes: { type: 'number' },
-                  kids_mode_enabled: { type: 'boolean' }
                 }
               }
             },
@@ -1752,7 +1740,7 @@ Always finish by calling \`submit_agent_turn\`.`;
     if (context.current_track?.title) {
       excludedSet.add(context.current_track.title.toLowerCase().trim());
     }
-    for (const t of eventStore.getRecentAgentTracks()) {
+    for (const t of eventStore.getRecentAgentTracks(userId)) {
       excludedSet.add(t.toLowerCase().trim());
     }
     if (Array.isArray(context.recently_played_by_agent)) {
@@ -3053,7 +3041,7 @@ Always finish by calling \`submit_agent_turn\`.`;
         case 'PLAY_TRACK_NOW':
           resolvedIntent = 'OS_MEDIA_NEXT_AND_DEEP_LINK';
           ClaudeMusicReasoningProvider.setPendingProposedTrack(null, userId);
-          if (trackTitle) eventStore.recordAgentTrackAction(trackTitle);
+          if (trackTitle) eventStore.recordAgentTrackAction(trackTitle, userId);
           break;
         case 'PLAY_SPOTIFY_CONTEXT':
           resolvedIntent = 'OS_SPOTIFY_CONTEXT';
@@ -3074,7 +3062,7 @@ Always finish by calling \`submit_agent_turn\`.`;
               },
               userId
             );
-            eventStore.recordAgentTrackAction(trackTitle);
+            eventStore.recordAgentTrackAction(trackTitle, userId);
           }
           break;
         case 'PAUSE_PLAYBACK':
@@ -3588,14 +3576,14 @@ Reason naturally about what the user actually said and maintain clear, honest bo
    - Single track play -> "PLAY_TRACK_NOW"
    - Spotify playlist/album/artist context play -> "PLAY_SPOTIFY_CONTEXT" ("context_uri", optional "shuffle_enabled")
    - Playback/Queue/Likes/Modes/Devices -> "PAUSE_PLAYBACK", "RESUME_PLAYBACK", "SKIP_NEXT", "SKIP_PREVIOUS", "QUEUE_TRACKS", "LIKE_TRACK", "UNLIKE_TRACK", "SET_SHUFFLE", "SET_REPEAT_MODE", "SEEK_TO_POSITION", "TRANSFER_SPOTIFY_DEVICE", "SET_VOLUME_PERCENT"
-   - App controls -> "SET_THEME_COLOR", "SHIFT_ATMOSPHERE", "TOGGLE_AUTONOMOUS_DJ", "TOGGLE_STAY_IN_TUNEMIND", "TOGGLE_STRICT_NO_APP_SWITCH", "TOGGLE_KIDS_MODE", "SET_SLEEP_TIMER", "QUARANTINE_TO_VAULT", "RESTORE_FROM_VAULT", "OPEN_SETTINGS", "OPEN_SPOTIFY_CONNECT_GUIDE", "SYNC_SPOTIFY_LIBRARY", "NAVIGATE_SCREEN".
+   - App controls -> "SET_THEME_COLOR", "SHIFT_ATMOSPHERE", "TOGGLE_STAY_IN_TUNEMIND", "TOGGLE_STRICT_NO_APP_SWITCH", "SET_SLEEP_TIMER", "QUARANTINE_TO_VAULT", "RESTORE_FROM_VAULT", "OPEN_SETTINGS", "OPEN_SPOTIFY_CONNECT_GUIDE", "SYNC_SPOTIFY_LIBRARY", "NAVIGATE_SCREEN".
 
 Respond ONLY with a single valid JSON object:
 {
   "voice_agent_tts": "Your natural, warm, unscripted spoken reply (1-3 sentences)",
   "flow_state_analysis": "Short 1-line studio HUD note",
   "calculated_satiety_percentage": 24,
-  "action": "ADVISE_ONLY" | "PROPOSE_TRACK" | "PLAY_TRACK_NOW" | "PLAY_SPOTIFY_CONTEXT" | "PAUSE_PLAYBACK" | "RESUME_PLAYBACK" | "SKIP_NEXT" | "SKIP_PREVIOUS" | "SET_SHUFFLE" | "SET_REPEAT_MODE" | "SEEK_TO_POSITION" | "TRANSFER_SPOTIFY_DEVICE" | "SET_VOLUME_PERCENT" | "LIKE_TRACK" | "UNLIKE_TRACK" | "QUARANTINE_TO_VAULT" | "RESTORE_FROM_VAULT" | "SHIFT_ATMOSPHERE" | "SET_THEME_COLOR" | "TOGGLE_AUTONOMOUS_DJ" | "TOGGLE_STAY_IN_TUNEMIND" | "TOGGLE_STRICT_NO_APP_SWITCH" | "TOGGLE_KIDS_MODE" | "CREATE_TUNEMIND_PLAYLIST" | "ADD_TO_TUNEMIND_PLAYLIST" | "REMOVE_FROM_TUNEMIND_PLAYLIST" | "RENAME_TUNEMIND_PLAYLIST" | "DELETE_TUNEMIND_PLAYLIST" | "PLAY_TUNEMIND_PLAYLIST" | "QUEUE_TRACKS" | "SET_SLEEP_TIMER" | "OPEN_SETTINGS" | "OPEN_SPOTIFY_CONNECT_GUIDE" | "SYNC_SPOTIFY_LIBRARY" | "NAVIGATE_SCREEN" | "LAUNCH_DOPAMINE_CAPSULE",
+  "action": "ADVISE_ONLY" | "PROPOSE_TRACK" | "PLAY_TRACK_NOW" | "PLAY_SPOTIFY_CONTEXT" | "PAUSE_PLAYBACK" | "RESUME_PLAYBACK" | "SKIP_NEXT" | "SKIP_PREVIOUS" | "SET_SHUFFLE" | "SET_REPEAT_MODE" | "SEEK_TO_POSITION" | "TRANSFER_SPOTIFY_DEVICE" | "SET_VOLUME_PERCENT" | "LIKE_TRACK" | "UNLIKE_TRACK" | "QUARANTINE_TO_VAULT" | "RESTORE_FROM_VAULT" | "SHIFT_ATMOSPHERE" | "SET_THEME_COLOR" | "TOGGLE_STAY_IN_TUNEMIND" | "TOGGLE_STRICT_NO_APP_SWITCH" | "CREATE_TUNEMIND_PLAYLIST" | "ADD_TO_TUNEMIND_PLAYLIST" | "REMOVE_FROM_TUNEMIND_PLAYLIST" | "RENAME_TUNEMIND_PLAYLIST" | "DELETE_TUNEMIND_PLAYLIST" | "PLAY_TUNEMIND_PLAYLIST" | "QUEUE_TRACKS" | "SET_SLEEP_TIMER" | "OPEN_SETTINGS" | "OPEN_SPOTIFY_CONNECT_GUIDE" | "SYNC_SPOTIFY_LIBRARY" | "NAVIGATE_SCREEN" | "LAUNCH_DOPAMINE_CAPSULE",
   "track_title": "",
   "track_artist": "",
   "track_id": "",
@@ -3756,7 +3744,7 @@ Respond ONLY with a single valid JSON object:
       });
       const resolvedUri = undefined;
       const artistPart = cleanArtist && cleanArtist !== 'Unknown Artist' ? ` by ${cleanArtist}` : '';
-      eventStore.recordAgentTrackAction(cleanTitle);
+      eventStore.recordAgentTrackAction(cleanTitle, userId);
       return {
         calculated_satiety_percentage: 18,
         reasoning_mode: 'DIRECT_EXECUTION',
@@ -4032,21 +4020,14 @@ Respond ONLY with a single valid JSON object:
     }
 
     if (/\b(autonomous\s*dj|auto\s*dj|end\s*of\s*song\s*dj|auto\s*curate)\b/i.test(userCommandLower)) {
-      const enableDj = !/\b(off|disable|stop|deactivate)\b/i.test(userCommandLower);
       return {
         calculated_satiety_percentage: 24,
         reasoning_mode: 'DIRECT_EXECUTION',
-        flow_state_analysis: `Autonomous End-of-Song DJ turned ${enableDj ? 'ON' : 'OFF'}.`,
-        voice_agent_tts: enableDj
-          ? 'Autonomous End-of-Song DJ is now ON. When a track ends, I will curate and play the next one seamlessly.'
-          : 'Autonomous End-of-Song DJ is now OFF. I will wait for your approval before playing anything.',
-        agent_tool_call: {
-          action: 'TOGGLE_AUTONOMOUS_DJ',
-          autonomous_dj_enabled: enableDj,
-          expect_follow_up: false
-        },
+        flow_state_analysis: 'Voice starts from the orb.',
+        voice_agent_tts: 'Tap the voice orb to start a session. You can ask for another song during that session.',
+        agent_tool_call: { action: 'ADVISE_ONLY', expect_follow_up: false },
         os_execution_command: { intent: 'NONE', target_player: targetPlayer, search_query: '', suggested_bpm_target: 105 },
-        database_tags: ['toggle-autonomous-dj']
+        database_tags: ['manual-voice']
       };
     }
 
@@ -4271,7 +4252,7 @@ Respond ONLY with a single valid JSON object:
 
     const excludedTitlesSet = new Set<string>(strictDiscoveryExclusionSet || []);
     if (context.current_track?.title) excludedTitlesSet.add(context.current_track.title.toLowerCase().trim());
-    for (const s of eventStore.getRecentAgentTracks()) excludedTitlesSet.add(s.toLowerCase().trim());
+    for (const s of eventStore.getRecentAgentTracks(userId)) excludedTitlesSet.add(s.toLowerCase().trim());
     for (const s of context.recently_played_by_agent || []) {
       if (s) excludedTitlesSet.add(String(s).toLowerCase().trim());
     }
@@ -4385,7 +4366,7 @@ Respond ONLY with a single valid JSON object:
       },
       userId
     );
-    eventStore.recordAgentTrackAction(chosen.title);
+    eventStore.recordAgentTrackAction(chosen.title, userId);
 
     const artistPart = chosen.artist && chosen.artist !== 'Unknown Artist' ? ` by ${chosen.artist}` : '';
     const tts = `Based on your listening vibe, I picked "${chosen.title}"${artistPart} for your ${context.circadian_daypart.toLowerCase()} session. Would you like me to spin it right now?`;

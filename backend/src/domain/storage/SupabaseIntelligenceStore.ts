@@ -1,5 +1,6 @@
 import { getLiveSupabaseClient, isSupabaseLive } from '../../config/supabase';
 import { EventStore } from '../events/EventStore';
+import { isPlaybackAdvertisement } from '../events/playbackAdvertisement';
 import {
   buildNormalizedMatchKey,
   coerceNonNegativePlayCount,
@@ -110,7 +111,7 @@ export class SupabaseIntelligenceStore {
     }
   ): void {
     const cleanTitle = raw.title.trim();
-    if (!cleanTitle) return;
+    if (!cleanTitle || isPlaybackAdvertisement(raw)) return;
     const cleanArtist = (raw.artist || 'Unknown Artist').trim();
     const identity = resolveCanonicalTrackIdentity({
       trackId: raw.trackId,
@@ -172,6 +173,7 @@ export class SupabaseIntelligenceStore {
         t &&
         t.title &&
         t.title.trim().length > 0 &&
+        !isPlaybackAdvertisement(t) &&
         t.title !== 'Standing By' &&
         t.title !== 'Active Session' &&
         t.title !== 'Deep Flow State'
@@ -229,7 +231,7 @@ export class SupabaseIntelligenceStore {
     }
     if (Array.isArray(options?.vaultTracks)) {
       const res = DopamineVaultEngine.reconcileLegacyVaultTracks(
-        options.vaultTracks,
+        options.vaultTracks.filter(track => !isPlaybackAdvertisement(track)),
         Date.now(),
         this.inMemoryRestoredTrackTimestamps.get(cleanUserId)
       );
@@ -566,7 +568,7 @@ export class SupabaseIntelligenceStore {
               const parsedVault = JSON.parse(String(row.vault_tracks_json));
               if (Array.isArray(parsedVault)) {
                 const reconciled = DopamineVaultEngine.reconcileLegacyVaultTracks(
-                  parsedVault,
+                  parsedVault.filter(track => !isPlaybackAdvertisement(track)),
                   Date.now(),
                   this.inMemoryRestoredTrackTimestamps.get(cleanUserId)
                 );

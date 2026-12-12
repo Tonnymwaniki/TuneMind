@@ -48,7 +48,6 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
@@ -108,6 +107,10 @@ import com.tunemind.app.ui.theme.TuneMindTypography
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.tunemind.app.ui.theme.rememberReducedMotion
 
 enum class AgentModeTab {
     CHAT,
@@ -177,6 +180,7 @@ fun PulseAgentScreen(
     isOrbActive: Boolean = true,
     onOpenPlaylists: () -> Unit = {},
     realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
+    isRealtimeMicCapturing: Boolean = false,
     activeToolStatus: String = "",
     chatMessages: List<com.tunemind.app.domain.voice.AgentChatMessage> = emptyList(),
     onOpenChatCompanion: () -> Unit = {}
@@ -193,17 +197,19 @@ fun PulseAgentScreen(
     val glassFill = colors.cardSurface.copy(alpha = 0.72f)
     val glassBorder = colors.border.copy(alpha = 0.50f)
 
+    val canHearVoice = agentState == AgentState.LISTENING && (realtimePhase == null || isRealtimeMicCapturing)
     val hubStatusText = when {
-        hasPendingApproval && agentState == AgentState.LISTENING -> "Say \"Yes\" to play or tap Skip"
+        hasPendingApproval && canHearVoice -> "Say \"Yes\" to play or tap Skip"
         hasPendingApproval -> "Track queued for your approval"
-        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> "Listening…"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING -> "Connecting to voice…"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> if (canHearVoice) "Listening…" else "Starting microphone…"
         realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
-            activeToolStatus.ifBlank { "Searching catalog…" }
+            activeToolStatus.ifBlank { "Preparing a reply…" }
         realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING -> "TuneMind speaking"
         agentState == AgentState.LISTENING -> "Listening…"
         agentState == AgentState.THINKING -> "Reasoning on your request…"
         agentState == AgentState.SPEAKING -> "TuneMind speaking"
-        isMusicPlaying && !currentTrackName.isNullOrBlank() -> "Listening · $currentTrackName"
+        isMusicPlaying && !currentTrackName.isNullOrBlank() -> "Playing · $currentTrackName"
         else -> "Music Companion Ready"
     }
 
@@ -634,9 +640,11 @@ fun AgentCompanionOverlay(
     pendingProposedTrack: PendingProposedTrack? = null,
     onApproveProposedTrack: () -> Unit = {},
     onOrbTapped: () -> Unit,
+    onStopVoice: () -> Unit,
     isOrbActive: Boolean = true,
     onOpenPlaylists: () -> Unit = {},
     realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
+    isRealtimeMicCapturing: Boolean = false,
     activeToolStatus: String = "",
     selectedModeTab: AgentModeTab = AgentModeTab.CHAT,
     onSelectModeTab: (AgentModeTab) -> Unit = {},
@@ -746,9 +754,7 @@ fun AgentCompanionOverlay(
                                 .border(1.dp, glassBorder, CircleShape)
                                 .clickable {
                                     if (selectedModeTab == AgentModeTab.VOICE) {
-                                        if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
-                                            onOrbTapped()
-                                        }
+                                        onStopVoice()
                                         onSelectModeTab(AgentModeTab.CHAT)
                                     } else {
                                         onDismiss()
@@ -875,7 +881,6 @@ fun AgentCompanionOverlay(
                         onSendMessage = onSendChatMessage,
                         onSwitchToVoice = {
                             onSelectModeTab(AgentModeTab.VOICE)
-                            onOrbTapped()
                         },
                         onPlayTrack = onPlayChatTrack,
                         onOpenPlaylists = onOpenPlaylists,
@@ -892,17 +897,18 @@ fun AgentCompanionOverlay(
             } else {
                 // ── IMMERSIVE LIVE VOICE COMPANION (ADAPTIVE THEME) ──
                 val context = LocalContext.current
+                val canHearVoice = agentState == AgentState.LISTENING && (realtimePhase == null || isRealtimeMicCapturing)
                 val stateLabel = when {
-                    hasPendingApproval && agentState == AgentState.LISTENING -> "Say \"Yes\" or \"Skip\""
+                    hasPendingApproval && canHearVoice -> "Say \"Yes\" or \"Skip\""
                     hasPendingApproval -> "Waiting for approval"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING -> "Connecting…"
-                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> "Listening…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> if (canHearVoice) "Listening…" else "Starting microphone…"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
-                        if (activeToolStatus.isNotBlank()) activeToolStatus else "Searching catalog…"
+                        activeToolStatus.ifBlank { "Preparing a reply…" }
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.SPEAKING -> "TuneMind speaking"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.ERROR -> "Tap orb to retry"
                     agentState == AgentState.LISTENING -> "Listening…"
-                    agentState == AgentState.THINKING -> "Searching catalog…"
+                    agentState == AgentState.THINKING -> "Preparing a reply…"
                     agentState == AgentState.SPEAKING -> "TuneMind speaking"
                     agentState == AgentState.ERROR -> "Tap orb to retry"
                     else -> "Tap orb to talk"
@@ -954,7 +960,7 @@ fun AgentCompanionOverlay(
                                     .border(1.dp, secondaryAccent.copy(alpha = 0.30f), CircleShape)
                             )
                             TuneMindLivingOrb(
-                                agentState = agentState,
+                                agentState = if (agentState == AgentState.LISTENING && !canHearVoice) AgentState.IDLE else agentState,
                                 isMusicPlaying = isMusicPlaying,
                                 hasPendingApproval = hasPendingApproval,
                                 energy = energy,
@@ -971,6 +977,7 @@ fun AgentCompanionOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                             modifier = Modifier
+                                .semantics { liveRegion = LiveRegionMode.Polite }
                                 .clip(CircleShape)
                                 .background(glassFill)
                                 .border(1.dp, glassBorder, CircleShape)
@@ -1138,56 +1145,10 @@ fun AgentCompanionOverlay(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(glassFill)
-                                    .border(1.dp, glassBorder, CircleShape)
-                                    .clickable {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOrbTapped()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (agentState == AgentState.LISTENING) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                                    contentDescription = "Toggle microphone",
-                                    tint = colors.primaryText,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(glassFill)
-                                    .border(1.dp, glassBorder, CircleShape)
-                                    .clickable {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onOrbTapped()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
-                                        Icons.Rounded.Pause
-                                    } else {
-                                        Icons.Rounded.GraphicEq
-                                    },
-                                    contentDescription = "Pause or resume voice companion",
-                                    tint = colors.primaryText,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
                                     .background(colors.error.copy(alpha = 0.14f))
                                     .border(1.dp, colors.error.copy(alpha = 0.30f), CircleShape)
                                     .clickable {
-                                        if (agentState == AgentState.LISTENING || agentState == AgentState.SPEAKING) {
-                                            onOrbTapped()
-                                        }
+                                        onStopVoice()
                                         onSelectModeTab(AgentModeTab.CHAT)
                                     },
                                 contentAlignment = Alignment.Center
@@ -1265,7 +1226,7 @@ private fun ChatHistoryDrawerSheet(
         }
     }
     deleteConfirmation?.let { typed ->
-        AlertDialog(
+        com.tunemind.app.ui.components.StudioActionPage(
             onDismissRequest = { deleteConfirmation = null },
             title = { Text("Delete all Chat conversations?") },
             text = {
@@ -1301,7 +1262,7 @@ private fun ChatHistoryDrawerSheet(
         }
     }
     deleting?.let { thread ->
-        AlertDialog(
+        com.tunemind.app.ui.components.StudioActionPage(
             onDismissRequest = { deleting = null },
             title = { Text("Delete conversation?") },
             text = { Text(thread.title) },
@@ -1310,7 +1271,7 @@ private fun ChatHistoryDrawerSheet(
         )
     }
     renaming?.let { thread ->
-        AlertDialog(
+        com.tunemind.app.ui.components.StudioActionPage(
             onDismissRequest = { renaming = null },
             title = { Text("Rename conversation") },
             text = { OutlinedTextField(titleDraft, { titleDraft = it.take(80) }, singleLine = true) },
@@ -1617,7 +1578,10 @@ private fun TuneMindLivingOrb(
     val breathScaleState: State<Float>
     val rippleProgressState: State<Float>
     val swirlAngleState: State<Float>
-    if (isActive) {
+    val reduceMotion = rememberReducedMotion()
+    val animate = isActive && !reduceMotion && (isMusicPlaying || hasPendingApproval ||
+        agentState == AgentState.LISTENING || agentState == AgentState.THINKING || agentState == AgentState.SPEAKING)
+    if (animate) {
         val infiniteTransition = rememberInfiniteTransition(label = "living_orb")
 
         wavePhaseState = infiniteTransition.animateFloat(

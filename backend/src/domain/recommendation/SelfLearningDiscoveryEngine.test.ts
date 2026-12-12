@@ -12,7 +12,7 @@ describe('SelfLearningDiscoveryEngine', () => {
     try {
       const drop = await new SelfLearningDiscoveryEngine().generateDailyForYouDrop({
         userId: 'hydrogen-outage-fixture', dropDate: '2026-12-11@12AM', timezone: 'Africa/Nairobi',
-        discoveryModes: true, enableMpe: false, topArtists: ['Harmonize', 'Wizkid'],
+        discoveryModes: true, enableMpe: false, topArtists: ['Harmonize', 'Wizkid'], favoriteGenres: ['Gospel'],
         recentTracks: [{ title: 'Kese (Dance)', artist: 'Wizkid', genre: 'Afrobeats', playCount: 20, playedAtMs: Date.parse('2026-12-10T19:00:00+03:00') }],
         excludeTitles: ['MMS']
       });
@@ -21,6 +21,7 @@ describe('SelfLearningDiscoveryEngine', () => {
       expect(drop.modelUsed).toBe('tunemind-contextual-bandit');
       expect(drop.isAiGenerated).toBe(false);
       expect(new Set(drop.recommendations.map(pick => pick.subTier))).toEqual(new Set(['FAMILIAR', 'BALANCED', 'EXPLORE']));
+      expect(drop.recommendations.find(pick => pick.subTier === 'BALANCED')?.genre).toBe('Gospel');
       expect(drop.recommendations.some(pick => /^(Kese \(Dance\)|MMS)$/.test(pick.title))).toBe(false);
     } finally {
       request.mockRestore();
@@ -78,6 +79,7 @@ describe('SelfLearningDiscoveryEngine', () => {
       timezone: 'Africa/Nairobi',
       timeSlot: 'Evening',
       avgVolumeRatio: 0.78,
+      favoriteGenres: ['Gospel'],
       recentTracks: [
         { title: 'Kese (Dance)', artist: 'Wizkid', genre: 'Afrobeats', playCount: 4, volumeRatio: 0.82 },
         { title: 'Huwezi Jua', artist: 'Mbosso', genre: 'Bongo Flava', playCount: 5, volumeRatio: 0.75 },
@@ -90,6 +92,7 @@ describe('SelfLearningDiscoveryEngine', () => {
     const totalGenreSlots = res.genreAllocation.reduce((sum, g) => sum + g.slots, 0);
     expect(totalGenreSlots).toBe(12);
     const activeGenres = new Set(res.genreAllocation.map((g) => g.genre.toLowerCase()));
+    expect(activeGenres.has('gospel')).toBe(true);
 
     const wildcards = res.recommendations.filter((r) => r.isWildcard);
     expect(wildcards.length).toBeGreaterThan(0);

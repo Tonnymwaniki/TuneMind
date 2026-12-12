@@ -156,6 +156,7 @@ object ListeningFiles {
         if (row.optString("format") != format) return null
         val title = row.optString("title").trim().takeIf { it.isNotBlank() && it.length <= 500 } ?: return null
         val artist = row.optString("artist").trim().take(500)
+        if (com.tunemind.app.media.MediaAdvertisementFilter.matches(title, artist, row.optString("source"), row.optString("track_id"))) return null
         val album = row.optString("album").trim().take(500)
         val timestamp = row.optLong("played_at_ms").takeIf { it in 1..nowMs } ?: return null
         val id = row.optString("id").takeIf { it.length in 1..240 && it.none(Char::isISOControl) } ?: return null

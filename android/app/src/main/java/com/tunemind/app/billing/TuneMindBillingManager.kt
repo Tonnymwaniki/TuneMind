@@ -171,14 +171,14 @@ fun defaultFallbackPlans(): List<PlayPlanUiModel> {
             title = "TuneMind Pro · Monthly",
             billingPeriod = "MONTHLY",
             periodLabel = "per month",
-            formattedPrice = if (eastAfrica) "KSh 649" else "$4.99",
+            formattedPrice = if (eastAfrica) "KSh 399" else "$4.99",
             usdDisplay = "$4.99 USD/mo",
-            kesDisplay = "KSh 649/mo",
+            kesDisplay = "KSh 399/mo",
             badge = "Essential AI",
             subtext = "Full Voice, Research & For You · Cancel anytime",
-            voiceAllowanceSummary = "45 min/mo Live Voice (8 min/day)",
-            researchAllowanceSummary = "120 Std + 8 Deep Research/mo",
-            forYouAllowanceSummary = "35 For You 15-song drops/mo",
+            voiceAllowanceSummary = "25 min/mo Live Voice (5 min/day)",
+            researchAllowanceSummary = "60 Std + 3 Deep Research/mo",
+            forYouAllowanceSummary = "30 For You 15-song drops/mo",
             hasFreeTrialOffer = false
         ),
         PlayPlanUiModel(
@@ -203,13 +203,13 @@ fun defaultFallbackPlans(): List<PlayPlanUiModel> {
             title = "TuneMind Ultra · Monthly",
             billingPeriod = "MONTHLY",
             periodLabel = "per month",
-            formattedPrice = if (eastAfrica) "KSh 1,951" else "$14.99",
+            formattedPrice = if (eastAfrica) "KSh 1,299" else "$14.99",
             usdDisplay = "$14.99 USD/mo",
-            kesDisplay = "KSh 1,951/mo",
+            kesDisplay = "KSh 1,299/mo",
             badge = "Maximum Capacity",
             subtext = "Heavy listeners & deep music explorers · Cancel anytime",
-            voiceAllowanceSummary = "140 min/mo Live Voice (20 min/day)",
-            researchAllowanceSummary = "350 Std + 30 Deep Research/mo",
+            voiceAllowanceSummary = "90 min/mo Live Voice (15 min/day)",
+            researchAllowanceSummary = "200 Std + 15 Deep Research/mo",
             forYouAllowanceSummary = "60 For You 15-song drops/mo",
             hasFreeTrialOffer = false
         )
@@ -752,7 +752,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val boostJson = entJson.optJSONObject("boostWallet")
         val next = _state.value.copy(
             tier = tier,
-            playPurchasesEnabled = entJson.optBoolean("playPurchasesEnabled", false),
+            playPurchasesEnabled = false,
             paywallEnforced = entJson.optBoolean("paywallEnforced", true),
             entitlementConfirmed = true,
             hasProAccess = entJson.optBoolean("hasProAccess", tier != TuneMindTier.FREE),

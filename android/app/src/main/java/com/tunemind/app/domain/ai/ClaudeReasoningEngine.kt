@@ -627,10 +627,20 @@ object ClaudeReasoningEngine {
         if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasAiFeatureAccess) {
             return@withContext emptyList()
         }
+        val auth = TuneMindAuthSessionManager.getInstance(context)
+        val session = auth.sessionFlow.value
+        val accountStorage = com.tunemind.app.data.auth.TuneMindAccountStorage
+        val partition = accountStorage.computePartitionKey(session.userId, session.email)
+        val token = auth.getAccessToken()
+        if ((userId.isNotBlank() && userId != session.userId) ||
+            accountStorage.resolveActivePartitionKey(context) != partition ||
+            auth.sessionFlow.value.userId != session.userId) {
+            return@withContext emptyList()
+        }
         val observedArtists = (recentTracks.mapNotNull { it.artist } + listOfNotNull(nowPlayingArtist))
             .filter { it.isNotBlank() }
             .distinct()
-        val allArtists = (userTasteAnchors + observedArtists).distinct().filter { it.isNotBlank() }
+        val allArtists = observedArtists
         val artistsSummary = allArtists.take(8).joinToString(", ").ifEmpty { "Bongo Flava, Gikuyu / Mugithi, Gospel, Afrobeats" }
         val calendar = Calendar.getInstance()
         val midnightCycleKey = MidnightDropSchedule.getCycleKey(calendar)
@@ -676,6 +686,7 @@ object ClaudeReasoningEngine {
             val anchorsArray = JSONArray()
             userTasteAnchors.forEach { anchorsArray.put(it) }
             put("userTasteAnchors", anchorsArray)
+            put("favoriteGenres", JSONArray(com.tunemind.app.data.local.ProfileCustomizationStore.load(context, partition).favoriteGenres))
 
             val excludeArray = JSONArray()
             mergedExcludeTitles.take(1500).forEach { excludeArray.put(it) }
@@ -820,6 +831,9 @@ object ClaudeReasoningEngine {
         }
 
         // Route via backend SelfLearningDiscoveryEngine (/api/v1/discovery/daily-drop)
+        if (auth.sessionFlow.value.userId != session.userId || accountStorage.resolveActivePartitionKey(context) != partition) {
+            return@withContext emptyList()
+        }
         val backendUrl = resolveActiveBackendUrl(context)
         if (backendUrl.isNotBlank()) {
             try {
@@ -828,7 +842,6 @@ object ClaudeReasoningEngine {
                 conn.requestMethod = "POST"
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.setRequestProperty("Accept", "application/json")
-                val token = runCatching { TuneMindAuthSessionManager.getInstance(context).getAccessToken() }.getOrDefault("")
                 if (token.isNotBlank()) {
                     conn.setRequestProperty("Authorization", "Bearer $token")
                 }

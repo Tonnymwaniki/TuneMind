@@ -4,11 +4,13 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { createApp } from '../../app';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import { clearAuthCacheForTests } from '../../middleware/authMiddleware';
+import * as supabaseConfig from '../../config/supabase';
 
 const ORIGINAL_NODE_ENV = process.env['NODE_ENV'];
 const ORIGINAL_DISABLE_RL = process.env['DISABLE_RATE_LIMIT'];
 
 afterEach(() => {
+  jest.restoreAllMocks();
   process.env['NODE_ENV'] = ORIGINAL_NODE_ENV;
   process.env['DISABLE_RATE_LIMIT'] = ORIGINAL_DISABLE_RL;
   clearAuthCacheForTests();
@@ -52,6 +54,8 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
   });
 
   test('POST /api/v1/support/feedback validates message and accepts valid tickets', async () => {
+    const insert = jest.fn().mockResolvedValue({ error: null });
+    jest.spyOn(supabaseConfig, 'getSupabaseAdminClient').mockReturnValue({ from: () => ({ insert }) } as any);
     const app = createApp();
 
     const badRes = await request(app)
@@ -68,6 +72,7 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
         diagnostics: { app_version: '0.1.0', version_code: 1 }
       });
     expect(okRes.status).toBe(201);
+    expect(okRes.body.persisted).toBe(true);
     expect(okRes.body.status).toBe('received');
     expect(okRes.body.category).toBe('Bug Report');
     expect(typeof okRes.body.id).toBe('string');

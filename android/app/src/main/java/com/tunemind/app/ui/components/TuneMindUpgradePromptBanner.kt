@@ -41,7 +41,7 @@ import com.tunemind.app.ui.theme.DeepObsidianAmber
  * Calm, dismissible in-app Upgrade / Boost Alert card styled to match TuneMind's Obsidian studio look.
  *
  * Shows two targeted states:
- * - Free user: gentle invitation to unlock Pro ($4.99 / KSh 649) or Ultra ($14.99 / KSh 1,951)
+ * - Free user: gentle invitation to unlock Pro (KSh 399) or Ultra (KSh 1,299)
  * - Active Pro/Ultra user near daily cap: low-allowance Boost Top-Up alert ($1.99 / KSh 259)
  */
 @Composable
@@ -88,7 +88,7 @@ fun TuneMindUpgradePromptBanner(
                     } else {
                         onOpenPricing(
                             false,
-                            "Unlock Voice DJ, AI Research & 15 Daily For You Drops — Pro from $4.99 / KSh 649."
+                            "Unlock Voice DJ, AI Research & 15 Daily For You Drops — Pro from KSh 399."
                         )
                     }
                 }
@@ -131,7 +131,7 @@ fun TuneMindUpgradePromptBanner(
                     text = if (showQuotaWarning) {
                         "Add +25 Voice min or Research Boost · $1.99 / KSh 259"
                     } else {
-                        "Pro from $4.99 / KSh 649 · Ultra from $14.99 / KSh 1,951"
+                        "Pro from KSh 399 · Ultra from KSh 1,299"
                     },
                     color = Color(0xFFC4B5FD),
                     fontSize = 11.sp,

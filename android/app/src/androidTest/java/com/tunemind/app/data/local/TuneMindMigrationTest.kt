@@ -14,6 +14,43 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class TuneMindMigrationTest {
     @Test
+    fun hidesLegacyAdsInHistoryAfterUpgradeWhileKeepingSongsAndRawRows() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "migration-ad-filter-v25-26.db"
+        context.deleteDatabase(name)
+        val fixture = Room.databaseBuilder(context, TuneMindDatabase::class.java, name).build()
+        try {
+            fun play(id: String, title: String, artist: String) = CrossAppPlayLogEntity(
+                playLogId = id, trackId = id, canonicalTrackKey = "$title|$artist", title = title,
+                artist = artist, sourcePackage = "test.player", sourceAppName = "Test Player", playedAtMs = 5000L
+            )
+            fixture.crossAppLibraryDao().insertPlayLog(play("ad", "Advertisement", "Unknown Artist"))
+            fixture.crossAppLibraryDao().insertPlayLog(play("song", "Advertisement", "Real Artist"))
+            fixture.crossAppLibraryDao().insertPlayLog(play("spotify:ad:123", "Sponsor", "Brand"))
+            fixture.openHelper.writableDatabase.apply {
+                execSQL("DROP VIEW listening_history")
+                execSQL("CREATE VIEW `listening_history` AS ${LISTENING_HISTORY_BASE_QUERY.trim()}")
+                version = 25
+            }
+        } finally {
+            fixture.close()
+        }
+        val migrated = Room.databaseBuilder(context, TuneMindDatabase::class.java, name)
+            .addMigrations(TuneMindDatabase.MIGRATION_25_26).build()
+        try {
+            assertEquals(1L, migrated.listeningHistoryDao().countedPlays())
+            assertEquals(listOf("song"), migrated.crossAppLibraryDao().getPlayLogsOnce().map { it.playLogId })
+            migrated.openHelper.readableDatabase.query("SELECT COUNT(*) FROM cross_app_play_log").use {
+                it.moveToFirst()
+                assertEquals(3, it.getInt(0))
+            }
+        } finally {
+            migrated.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun migratesV20ToV22WithoutDroppingQueueOrListeningHistory() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "migration-v20-22-test.db"
@@ -61,7 +98,9 @@ class TuneMindMigrationTest {
         fixture.close()
 
         val migrated = Room.databaseBuilder(context, TuneMindDatabase::class.java, name)
-            .addMigrations(TuneMindDatabase.MIGRATION_20_21, TuneMindDatabase.MIGRATION_21_22)
+            .addMigrations(TuneMindDatabase.MIGRATION_20_21, TuneMindDatabase.MIGRATION_21_22,
+                TuneMindDatabase.MIGRATION_22_23, TuneMindDatabase.MIGRATION_23_24,
+                TuneMindDatabase.MIGRATION_24_25, TuneMindDatabase.MIGRATION_25_26)
             .build()
         try {
             val dao = migrated.eventQueueDao()

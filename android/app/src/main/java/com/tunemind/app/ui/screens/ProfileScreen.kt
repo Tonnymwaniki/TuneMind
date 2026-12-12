@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,9 +53,13 @@ import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.components.TuneMindAvatarCircle
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.util.PermissionUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(
     vm: TuneMindViewModel,
@@ -89,7 +94,10 @@ fun ProfileScreen(
     var hasNotificationAccess by remember { mutableStateOf(PermissionUtils.hasNotificationListenerPermission(context)) }
     var isBatteryIgnored by remember { mutableStateOf(PermissionUtils.isIgnoringBatteryOptimizations(context)) }
 
-    var showEditProfileScreen by remember { mutableStateOf(false) }
+    var showEditProfileScreen by rememberSaveable(session.userId) { mutableStateOf(false) }
+    var profileSaving by remember { mutableStateOf(false) }
+    var profileSaveError by remember(session.userId) { mutableStateOf<String?>(null) }
+    val profileSync = remember { Mutex() }
     var customProfileData by remember(session.userId) {
         mutableStateOf(ProfileCustomizationStore.load(context))
     }
@@ -107,6 +115,7 @@ fun ProfileScreen(
         session.email.isNotBlank()
 
     val effectiveDisplayName = when {
+        customProfileData.displayName.isNotBlank() -> customProfileData.displayName
         session.displayName.isNotBlank() && session.displayName != "TuneMind Listener" -> session.displayName
         userProfile.name.isNotBlank() -> userProfile.name
         session.email.isNotBlank() -> session.email.substringBefore("@")
@@ -115,7 +124,7 @@ fun ProfileScreen(
     val effectiveEmail = session.email.ifBlank {
         if (hasExplicitAccount) userProfile.email else ""
     }
-    val effectiveArchetype = session.tasteArchetype.ifBlank { userProfile.archetype }
+    val effectiveArchetype = customProfileData.archetype.ifBlank { session.tasteArchetype.ifBlank { userProfile.archetype } }
 
     val safeGreen = Color(0xFF10B981)
     val warnAmber = Color(0xFFF59E0B)
@@ -123,17 +132,6 @@ fun ProfileScreen(
     val neonCyan = theme.primaryAccent
     val electricPurple = theme.secondaryAccent
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = Color(0xFFFAFAFA),
-        unfocusedTextColor = Color(0xFFFAFAFA),
-        focusedContainerColor = theme.cardSurface.copy(alpha = 0.92f),
-        unfocusedContainerColor = theme.cardSurface.copy(alpha = 0.68f),
-        focusedBorderColor = neonCyan,
-        unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
-        focusedLabelColor = neonCyan,
-        unfocusedLabelColor = Color.White.copy(alpha = 0.56f),
-        cursorColor = neonCyan
-    )
 
     val refreshPermissions: () -> Unit = remember(context) {
         {
@@ -338,7 +336,7 @@ fun ProfileScreen(
                                 text = if (effectiveEmail.isNotBlank()) {
                                     effectiveEmail
                                 } else {
-                                    "Sign in with Google or Email to sync your profile"
+                                    "Sign in to connect your account"
                                 },
                                 fontSize = 13.sp,
                                 color = Color.White.copy(alpha = 0.72f),
@@ -351,13 +349,8 @@ fun ProfileScreen(
                                 session.primaryProvider == "EMAIL" -> "Email Account"
                                 else -> "No Account"
                             }
-                            val syncText = when {
-                                session.isSupabaseAuthenticated -> "Cloud Synced"
-                                hasExplicitAccount -> "Local Encrypted Vault"
-                                else -> "Device Only"
-                            }
                             Text(
-                                text = "$providerText · $syncText",
+                                text = providerText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (session.isSupabaseAuthenticated) safeGreen else theme.primaryAccent
@@ -365,6 +358,7 @@ fun ProfileScreen(
                         }
                     }
 
+                    Text(effectiveArchetype, style = MaterialTheme.typography.titleMedium, color = theme.primaryAccent)
                     if (customProfileData.bio.isNotBlank()) {
                         Text(
                             text = customProfileData.bio,
@@ -375,11 +369,12 @@ fun ProfileScreen(
                     }
 
                     if (customProfileData.favoriteGenres.isNotEmpty()) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            customProfileData.favoriteGenres.take(4).forEach { genre ->
+                            customProfileData.favoriteGenres.forEach { genre ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
@@ -468,7 +463,7 @@ fun ProfileScreen(
                     icon = Icons.Rounded.Settings,
                     iconTint = neonCyan,
                     title = "App Settings",
-                    subtitle = "Players, Hybrid Mode, voice & theme",
+                    subtitle = "Permissions, listening settings and support",
                     onClick = onOpenSettings
                 )
                 StudioHairlineDivider()
@@ -790,43 +785,64 @@ fun ProfileScreen(
     // =========================================================================
 
     if (showEditProfileScreen) {
-        BackHandler(enabled = true) { showEditProfileScreen = false }
         FullScreenEditProfile(
             initialName = effectiveDisplayName,
             initialArchetype = effectiveArchetype,
             initialCustom = customProfileData,
             fallbackAvatarUrl = session.avatarUrl,
-            neonCyan = neonCyan,
-            fieldColors = fieldColors,
-            onBack = { showEditProfileScreen = false },
-            onSave = { cleanName, cleanArch, updatedCustom ->
-                vm.updateUserProfile(cleanName, cleanArch)
-                if (updatedCustom.favoriteGenres.isNotEmpty()) {
-                    vm.saveTasteAnchors(updatedCustom.favoriteGenres)
-                }
-                ProfileCustomizationStore.save(context, updatedCustom)
-                customProfileData = updatedCustom
+            suggestions = profileArchetypeSuggestions(stats),
+            saving = profileSaving,
+            error = profileSaveError,
+            onBack = { if (!profileSaving) { showEditProfileScreen = false; profileSaveError = null } },
+            onSave = { draft, photo ->
+                val partition = com.tunemind.app.data.auth.TuneMindAccountStorage.resolveActivePartitionKey(context)
+                val owner = session.userId
+                val previousPhoto = customProfileData.avatarFilePath
+                profileSaving = true
+                profileSaveError = null
                 scope.launch {
-                    authManager.updateProfileAndPreferences(
-                        displayName = cleanName,
-                        tasteArchetype = cleanArch
-                    )
-                    showEditProfileScreen = false
-                    statusBanner = "Profile updated."
+                    try {
+                        val updated = withContext(Dispatchers.IO) {
+                            val copiedPhoto = photo?.let { ProfileCustomizationStore.saveAvatarFromUri(context, it, partition) }
+                            if (photo != null && copiedPhoto == null) return@withContext null
+                            val next = draft.copy(avatarFilePath = copiedPhoto ?: draft.avatarFilePath)
+                            if (!ProfileCustomizationStore.save(context, next, partition)) {
+                                copiedPhoto?.let { ProfileCustomizationStore.removeAvatar(context, it) }
+                                return@withContext null
+                            }
+                            if (previousPhoto != next.avatarFilePath) {
+                                ProfileCustomizationStore.removeAvatar(context, previousPhoto)
+                            }
+                            next
+                        }
+                        if (authManager.sessionFlow.value.userId != owner) return@launch
+                        if (updated == null) {
+                            profileSaveError = "Couldn’t save your profile. Your edits are still here."
+                            return@launch
+                        }
+                        customProfileData = updated
+                        vm.updateUserProfile(updated.displayName, updated.archetype)
+                        vm.refreshFavoriteGenreRecommendations()
+                        showEditProfileScreen = false
+                        statusBanner = "Profile saved."
+                        scope.launch {
+                            profileSync.withLock {
+                                if (authManager.sessionFlow.value.userId == owner) {
+                                    authManager.updateProfileAndPreferences(updated.displayName, updated.archetype)
+                                }
+                            }
+                        }
+                    } finally {
+                        profileSaving = false
+                    }
                 }
             }
         )
     }
 
     if (showSwitchAccountsSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showSwitchAccountsSheet = false },
-            sheetState = sheetState,
-            containerColor = Color(0xFF140D24),
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Switch account", onBack = { showSwitchAccountsSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -870,9 +886,12 @@ fun ProfileScreen(
                                                     .syncTrackCardsAndPlaylistsToBackend(context)
                                             }
                                         }
-                                        authManager.switchToAccount(acc)
-                                        showSwitchAccountsSheet = false
-                                        onAccountSwitched()
+                                        authManager.switchToAccount(acc).onSuccess {
+                                            showSwitchAccountsSheet = false
+                                            onAccountSwitched()
+                                        }.onFailure { error ->
+                                            android.widget.Toast.makeText(context, error.message, android.widget.Toast.LENGTH_LONG).show()
+                                        }
                                     }
                                 },
                                 onRemove = {
@@ -908,17 +927,11 @@ fun ProfileScreen(
     }
 
     if (showLogoutSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
         var keepForQuickSwitch by remember { mutableStateOf(true) }
         var isLoggingOut by remember { mutableStateOf(false) }
 
-        ModalBottomSheet(
-            onDismissRequest = { showLogoutSheet = false },
-            sheetState = sheetState,
-            containerColor = Color(0xFF140D24),
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Sign out", onBack = { showLogoutSheet = false }, scroll = true) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -997,14 +1010,8 @@ fun ProfileScreen(
     }
 
     if (showClearHistorySheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showClearHistorySheet = false },
-            sheetState = sheetState,
-            containerColor = Color(0xFF140D24),
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Clear listening history", onBack = { showClearHistorySheet = false }, scroll = true) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1054,16 +1061,11 @@ fun ProfileScreen(
     }
 
     if (showDeleteAccountSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        var isDeleting by remember { mutableStateOf(false) }
 
-        ModalBottomSheet(
-            onDismissRequest = { showDeleteAccountSheet = false },
-            sheetState = sheetState,
-            containerColor = Color(0xFF140D24),
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
+        var isDeleting by remember { mutableStateOf(false) }
+        var deletionError by remember { mutableStateOf(false) }
+
+        com.tunemind.app.ui.components.StudioFeaturePage(title = "Delete account", onBack = { if (!isDeleting) showDeleteAccountSheet = false }, scroll = true) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1079,12 +1081,19 @@ fun ProfileScreen(
                     color = Color.White.copy(alpha = 0.72f),
                     lineHeight = 19.sp
                 )
+                if (deletionError) {
+                    Text(
+                        "Deletion couldn’t be confirmed. Try again or contact TuneMind support.",
+                        color = dangerRed
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedButton(
                         onClick = { showDeleteAccountSheet = false },
+                        enabled = !isDeleting,
                         shape = RoundedCornerShape(28.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                         modifier = Modifier
@@ -1096,13 +1105,21 @@ fun ProfileScreen(
                     Button(
                         onClick = {
                             isDeleting = true
+                            deletionError = false
                             scope.launch {
-                                authManager.deleteProfileAndSignOut {
-                                    vm.wipeAllLocalUserData(context)
+                                try {
+                                    authManager.deleteProfileAndSignOut {
+                                        vm.wipeAllLocalUserData(context)
+                                    }
+                                    showDeleteAccountSheet = false
+                                    onSignedOutToAuth()
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    deletionError = true
+                                } finally {
+                                    isDeleting = false
                                 }
-                                isDeleting = false
-                                showDeleteAccountSheet = false
-                                onSignedOutToAuth()
                             }
                         },
                         enabled = !isDeleting,
@@ -1252,322 +1269,6 @@ private fun ProfilePermissionRow(
             fontWeight = FontWeight.Bold,
             color = if (granted) safeGreen else warnAmber
         )
-    }
-}
-
-@Composable
-private fun FullScreenEditProfile(
-    initialName: String,
-    initialArchetype: String,
-    initialCustom: UserProfileCustomData,
-    fallbackAvatarUrl: String,
-    neonCyan: Color,
-    fieldColors: TextFieldColors,
-    onBack: () -> Unit,
-    onSave: (cleanName: String, cleanArchetype: String, updatedCustom: UserProfileCustomData) -> Unit
-) {
-    val context = LocalContext.current
-    var nameDraft by remember(initialName) { mutableStateOf(initialName) }
-    var bioDraft by remember(initialCustom.bio) { mutableStateOf(initialCustom.bio) }
-    var archetypeDraft by remember(initialArchetype) { mutableStateOf(initialArchetype) }
-    var avatarPathDraft by remember(initialCustom.avatarFilePath) { mutableStateOf(initialCustom.avatarFilePath) }
-    var selectedGenres by remember(initialCustom.favoriteGenres) {
-        mutableStateOf(initialCustom.favoriteGenres.ifEmpty { listOf("Afrobeats", "Alt-R&B") })
-    }
-    var customGenreDraft by remember { mutableStateOf("") }
-    var isSaving by remember { mutableStateOf(false) }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            val savedPath = ProfileCustomizationStore.saveAvatarFromUri(context, uri)
-            if (!savedPath.isNullOrBlank()) {
-                avatarPathDraft = savedPath
-            }
-        }
-    }
-
-    val presetGenres = remember {
-        listOf("Afrobeats", "Alt-R&B", "Hip-Hop", "Lo-Fi", "Synthwave", "Neo-Soul", "Amapiano", "Electronic", "Jazz", "Indie")
-    }
-    val presetArchetypes = remember {
-        listOf("Midnight Explorer", "Sonic Purist", "Mood Architect", "High-Energy Groover")
-    }
-
-    StudioAmbientBackground {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-        ) {
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color(0xFFF5F3FF)
-                    )
-                }
-                Text(
-                    text = "Edit Profile",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF5F3FF)
-                )
-                TextButton(
-                    onClick = {
-                        if (nameDraft.isNotBlank() && !isSaving) {
-                            isSaving = true
-                            onSave(
-                                nameDraft.trim(),
-                                archetypeDraft.trim().ifBlank { initialArchetype },
-                                UserProfileCustomData(
-                                    avatarFilePath = avatarPathDraft,
-                                    bio = bioDraft.trim(),
-                                    favoriteGenres = selectedGenres
-                                )
-                            )
-                        }
-                    },
-                    enabled = nameDraft.isNotBlank() && !isSaving
-                ) {
-                    Text(
-                        text = if (isSaving) "Saving…" else "Save",
-                        color = if (nameDraft.isNotBlank()) neonCyan else Color(0xFFB8B2CC),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Avatar Upload Section
-                val previewSource = avatarPathDraft.ifBlank { fallbackAvatarUrl }
-                Box(contentAlignment = Alignment.BottomEnd) {
-                    TuneMindAvatarCircle(
-                        imageUrl = previewSource,
-                        fallbackInitial = nameDraft.ifBlank { "T" },
-                        size = 104.dp,
-                        accentColor = neonCyan,
-                        borderWidth = 2.dp,
-                        borderColor = neonCyan.copy(alpha = 0.65f),
-                        modifier = Modifier.clickable { photoPickerLauncher.launch("image/*") }
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(neonCyan)
-                            .clickable { photoPickerLauncher.launch("image/*") },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PhotoCamera,
-                            contentDescription = "Upload Profile Photo",
-                            tint = Color(0xFF07020F),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton(onClick = { photoPickerLauncher.launch("image/*") }) {
-                        Text("Upload Photo", color = neonCyan, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (avatarPathDraft.isNotBlank()) {
-                        TextButton(onClick = { avatarPathDraft = "" }) {
-                            Text("Remove Photo", color = Color(0xFFFF6B81), fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-
-                // Display Name
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = nameDraft,
-                        onValueChange = { nameDraft = it },
-                        label = { Text("Display Name") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "TuneMind AI Agent uses this name during Pro voice & chat conversations.",
-                        color = Color(0xFFB8B2CC),
-                        fontSize = 11.5.sp
-                    )
-                }
-
-                // Bio / Musical Vibe
-                OutlinedTextField(
-                    value = bioDraft,
-                    onValueChange = { if (it.length <= 140) bioDraft = it },
-                    label = { Text("Bio / Musical Vibe (optional)") },
-                    placeholder = { Text("e.g. Late-night Afrobeats & Alt-R&B curator", color = Color(0xFFB8B2CC)) },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Listening Archetype
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = archetypeDraft,
-                        onValueChange = { archetypeDraft = it },
-                        label = { Text("Listening Archetype") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        presetArchetypes.take(2).forEach { arch ->
-                            val selected = archetypeDraft.equals(arch, ignoreCase = true)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) neonCyan.copy(alpha = 0.18f) else Color(0xFF120A24))
-                                    .clickable { archetypeDraft = arch }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = arch,
-                                    color = if (selected) neonCyan else Color(0xFFD6D1E6),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Favorite Genres
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Favorite Genres",
-                        color = Color(0xFFF5F3FF),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        presetGenres.forEach { genre ->
-                            val isSelected = selectedGenres.any { it.equals(genre, ignoreCase = true) }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isSelected) neonCyan.copy(alpha = 0.20f) else Color(0xFF120A24))
-                                    .clickable {
-                                        selectedGenres = if (isSelected) {
-                                            selectedGenres.filterNot { it.equals(genre, ignoreCase = true) }
-                                        } else {
-                                            (selectedGenres + genre).distinct()
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = genre,
-                                    color = if (isSelected) neonCyan else Color(0xFFD6D1E6),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = customGenreDraft,
-                            onValueChange = { customGenreDraft = it },
-                            label = { Text("Add custom genre") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                val g = customGenreDraft.trim()
-                                if (g.isNotBlank() && selectedGenres.none { it.equals(g, ignoreCase = true) }) {
-                                    selectedGenres = selectedGenres + g
-                                    customGenreDraft = ""
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = neonCyan, contentColor = Color(0xFF07020F)),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.height(52.dp)
-                        ) {
-                            Text("Add", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Button(
-                    onClick = {
-                        if (nameDraft.isNotBlank() && !isSaving) {
-                            isSaving = true
-                            onSave(
-                                nameDraft.trim(),
-                                archetypeDraft.trim().ifBlank { initialArchetype },
-                                UserProfileCustomData(
-                                    avatarFilePath = avatarPathDraft,
-                                    bio = bioDraft.trim(),
-                                    favoriteGenres = selectedGenres
-                                )
-                            )
-                        }
-                    },
-                    enabled = !isSaving && nameDraft.isNotBlank(),
-                    shape = RoundedCornerShape(28.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = neonCyan, contentColor = Color(0xFF07020F)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                ) {
-                    Text(if (isSaving) "Saving…" else "Save Profile", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Spacer(modifier = Modifier.height(24.dp))
-            }
-        }
     }
 }
 

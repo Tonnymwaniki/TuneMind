@@ -20,7 +20,7 @@ data class ListeningCorrection(
     val hidden: Boolean
 )
 
-internal const val LISTENING_HISTORY_QUERY = """
+internal const val LISTENING_HISTORY_BASE_QUERY = """
     SELECT p.play_log_id, p.canonical_track_key, p.track_id, p.recording_id,
            COALESCE(c.title, p.title) AS title, COALESCE(c.artist, p.artist) AS artist,
            COALESCE(c.album, p.album) AS album, p.source_package, p.source_app_name,
@@ -29,6 +29,33 @@ internal const val LISTENING_HISTORY_QUERY = """
     FROM cross_app_play_log p
     LEFT JOIN listening_corrections c ON c.play_log_id = p.play_log_id
     WHERE COALESCE(c.hidden, 0) = 0
+"""
+
+internal const val AD_ID_SQL = """
+    LOWER(TRIM(track_id)) IN ('spotify:ad', 'spotify:advertisement', 'spotify_ad', 'spotify-ad')
+    OR LOWER(TRIM(track_id)) GLOB 'spotify:ad:*'
+    OR LOWER(TRIM(track_id)) GLOB 'spotify:advertisement:*'
+    OR LOWER(TRIM(track_id)) GLOB 'spotify[_-]ad[_:-]*'
+    OR LOWER(TRIM(track_id)) GLOB 'spotify[_-]advertisement[_:-]*'
+    OR LOWER(TRIM(track_id)) GLOB 'ad:*'
+    OR LOWER(TRIM(track_id)) GLOB 'advertisement:*'
+    OR LOWER(TRIM(track_id)) GLOB 'commercial:*'
+"""
+internal const val AD_LABELS_SQL = """('ad', 'advertisement', 'spotify ad', 'spotify advertisement',
+    'commercial break', 'werbung', 'publicité', 'annonce publicitaire', 'anuncio', 'publicidad',
+    'annuncio pubblicitario', 'reklam')"""
+internal const val AD_PLACEHOLDER_ARTISTS_SQL = """('', 'unknown artist', 'unknown', 'music',
+    'advertisement', 'spotify', 'spotify ads', 'youtube', 'youtube music')"""
+internal const val SPOTIFY_AD_ARTISTS_SQL = "('spotify', 'spotify ads', 'advertisement')"
+
+internal const val LISTENING_HISTORY_QUERY = LISTENING_HISTORY_BASE_QUERY + """
+      AND NOT (
+          $AD_ID_SQL
+          OR (LOWER(TRIM(p.source_package)) = 'com.spotify.music'
+              AND LOWER(TRIM(COALESCE(c.artist, p.artist))) IN $SPOTIFY_AD_ARTISTS_SQL)
+          OR (LOWER(RTRIM(TRIM(COALESCE(c.title, p.title)), '.:!…')) IN $AD_LABELS_SQL
+              AND LOWER(TRIM(COALESCE(c.artist, p.artist))) IN $AD_PLACEHOLDER_ARTISTS_SQL)
+      )
 """
 
 @DatabaseView(value = LISTENING_HISTORY_QUERY, viewName = "listening_history")

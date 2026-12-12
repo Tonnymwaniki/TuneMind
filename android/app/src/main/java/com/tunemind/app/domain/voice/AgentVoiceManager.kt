@@ -543,7 +543,6 @@ class AgentVoiceManager(
         if (session.userId.takeIf { session.isSupabaseAuthenticated && it.isNotBlank() } != chatOwner) return
         stopMicrophoneStream()
         stopNativeSpeechRecognizer()
-        executionEngine.stopSpeaking()
         wasTurnTriggeredByWakeWord = false
         lastTurnOriginatedFromChatText = true
         _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
@@ -555,18 +554,25 @@ class AgentVoiceManager(
         sendChatTurnToGeminiBackend(clean)
     }
 
-    fun appendExternalVoiceChatTurn(
-        isUser: Boolean,
-        text: String,
-        flowNote: String? = null
-    ) {
-        val clean = text.trim()
-        if (clean.isBlank()) return
-        _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
-            isUser = isUser,
-            text = clean,
-            flowNote = flowNote,
-            isFromVoice = true
+    @Synchronized
+    fun voiceThreadContext(): VoiceThreadContext? {
+        val owner = chatOwner ?: return null
+        val threadId = _activeChatThreadIdFlow.value
+        val recent = _chatMessagesFlow.value.asSequence()
+            .filter { it.chatStatus == "complete" && it.text.isNotBlank() }
+            .toList().takeLast(12).map { message ->
+                val tracks = message.tracks.take(5).joinToString("\n") { "${it.title} — ${it.artist}" }
+                message.copy(text = listOf(message.text, tracks).filter { it.isNotBlank() }.joinToString("\n"))
+            }
+        return VoiceThreadContext(recent) { heard, reply -> appendVoiceExchange(owner, threadId, heard, reply) }
+    }
+
+    @Synchronized
+    private fun appendVoiceExchange(owner: String, threadId: String, heard: String, reply: String) {
+        if (chatOwner != owner || _activeChatThreadIdFlow.value != threadId || clearingChatHistory) return
+        _chatMessagesFlow.value = _chatMessagesFlow.value + listOf(
+            AgentChatMessage(isUser = true, text = heard, isFromVoice = true),
+            AgentChatMessage(isUser = false, text = reply, isFromVoice = true)
         )
         persistCurrentChatThread()
     }
@@ -739,8 +745,7 @@ class AgentVoiceManager(
         registerAudioRecordingMonitor()
         refreshUnifiedTracksCacheAsync()
         startCloudKeepAlivePing()
-        startAutonomousEndOfSongMonitor()
-        startWakeWordSelfHealingWatchdog()
+
     }
 
     private fun startWakeWordSelfHealingWatchdog() {
@@ -874,7 +879,7 @@ class AgentVoiceManager(
     }
 
     fun shouldKeepWakeWordListening(): Boolean {
-        return isAppInForeground
+        return false
     }
 
     fun syncAlwaysOnWakeWordState() {
@@ -1009,27 +1014,6 @@ class AgentVoiceManager(
                 releaseAudioDucking()
             }
             Log.d(TAG, "App left foreground (autonomousHandover=$isExecutingAutonomousHandover) — Vosk wake-word paused; End-of-Song DJ remains active.")
-        } else {
-            val hasMicPermission = ActivityCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMicPermission && !hasStartedWakeEngineInit) {
-                hasStartedWakeEngineInit = true
-                scope.launch {
-                    delay(4_500L)
-                    if (isAppInForeground &&
-                        ActivityCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        initWakeWordEngine()
-                    } else {
-                        hasStartedWakeEngineInit = false
-                    }
-                }
-            }
-            if (hasMicPermission) {
-                resumeWakeWordListening()
-            }
         }
     }
 
@@ -1425,7 +1409,6 @@ class AgentVoiceManager(
             wakeRecordJob?.cancel()
             mainHandler.post {
                 stopVoskWakeListener()
-                handleHotwordDetected()
             }
         }
     }
@@ -1812,14 +1795,6 @@ class AgentVoiceManager(
     }
 
     // Wake Word / Manual Orb tap handler
-    fun simulateWakeWordDetected() {
-        activateVoiceTurn(fromHotword = false)
-    }
-
-    fun handleHotwordDetected() {
-        activateVoiceTurn(fromHotword = true)
-    }
-
     private fun activateVoiceTurn(fromHotword: Boolean) {
         if (!com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.hasAiFeatureAccess) return
         if (!fromHotword) {
@@ -1829,7 +1804,6 @@ class AgentVoiceManager(
 
         if (_agentState.value == AgentState.SPEAKING || _agentState.value == AgentState.THINKING) {
             Log.d(TAG, "Interrupting active agent speech/thinking to start new voice turn...")
-            executionEngine.stopSpeaking()
         }
 
         noSpeechAfterWakeJob?.cancel()
@@ -1896,8 +1870,7 @@ class AgentVoiceManager(
         requestAudioDucking()
 
         // Open WebSocket immediately in parallel with chime/AudioRecord init so AssemblyAI Begin arrives sooner
-        val wsCandidates = com.tunemind.app.domain.network.BackendEndpointManager.getCandidateWebSocketUrls(context)
-        connectToCandidateWebSocket(wsCandidates, 0)
+        connectToTrustedVoiceBackend()
 
         val chimePlayed = if (fromHotword) {
             playReadyChimeIfEnabled()
@@ -1964,7 +1937,7 @@ class AgentVoiceManager(
                 scope.launch { _transcriptionFlow.emit(greeting) }
                 mainHandler.post {
                     markPostAudioCooldown(2_400L)
-                    executionEngine.speakPromptOnly(greeting) {
+                    run {
                         mainHandler.post {
                             markPostAudioCooldown(650L)
                             hasReceivedSpeechThisTurn = false
@@ -2027,7 +2000,6 @@ class AgentVoiceManager(
         errorResetJob?.cancel()
         stopMicrophoneStream()
         stopNativeSpeechRecognizer()
-        executionEngine.stopSpeaking()
         updatePendingProposedTrack(null)
 
         val cleanTitle = title.trim()
@@ -2158,7 +2130,6 @@ class AgentVoiceManager(
         return clean.equals("Standing By", ignoreCase = true) ||
             clean.equals("Active Session", ignoreCase = true) ||
             clean.equals("Deep Flow State", ignoreCase = true) ||
-            clean.equals("Advertisement", ignoreCase = true) ||
             clean.equals("Spotify", ignoreCase = true)
     }
 
@@ -2175,7 +2146,16 @@ class AgentVoiceManager(
         }
 
         val rawTitle = snap.title.trim()
-        if (isPlaceholderTrackTitle(rawTitle)) return
+        if (snap.isAdvertisement) {
+            if (monitoredTrackPackage == snap.packageName) {
+                monitoredTrackTitle = ""
+                monitoredTrackMaxPosMs = 0L
+                monitoredTrackDurationMs = 0L
+            }
+            return
+        }
+        if (isPlaceholderTrackTitle(rawTitle) ||
+            com.tunemind.app.media.MediaAdvertisementFilter.matches(rawTitle, snap.artist, snap.packageName)) return
 
         val now = System.currentTimeMillis()
         // Do not interrupt while TuneMind is actively launching a track or executing an end-of-song handover
@@ -2343,7 +2323,6 @@ class AgentVoiceManager(
                         autoCurateAndPlayNextTrackWithClaude(finishedTitle, finishedArtist, targetPlayer)
                         return@post
                     }
-                    simulateWakeWordDetected()
                     endOfSongAutoPlayTimeoutJob?.cancel()
                     endOfSongAutoPlayTimeoutJob = scope.launch {
                         delay(6800L)
@@ -2614,7 +2593,6 @@ class AgentVoiceManager(
         errorResetJob?.cancel()
         stopMicrophoneStream()
         stopNativeSpeechRecognizer()
-        executionEngine.stopSpeaking()
         lastUserTranscript = "Suggest another song instead"
         setThinkingState()
         processFinalTranscriptWithFallback("Suggest a different fresh song from my history and ask if I want to play it.")
@@ -2638,7 +2616,6 @@ class AgentVoiceManager(
         errorResetJob?.cancel()
         stopMicrophoneStream()
         stopNativeSpeechRecognizer()
-        executionEngine.stopSpeaking()
 
         val cleanTitle = title.trim()
         val cleanArtist = artist.trim().takeIf { !it.equals("Unknown Artist", ignoreCase = true) } ?: ""
@@ -2692,12 +2669,10 @@ class AgentVoiceManager(
         errorResetJob?.cancel()
         stopMicrophoneStream()
         stopNativeSpeechRecognizer()
-        executionEngine.stopSpeaking()
 
         val tracks = capsule.tracks
         val lead = tracks.firstOrNull()
         if (lead == null) {
-            simulateWakeWordDetected()
             return
         }
 
@@ -2760,14 +2735,32 @@ class AgentVoiceManager(
         lastWsPartialProgressAtMs = 0L
         startLocalAudioCapture()
 
-        val candidates = com.tunemind.app.domain.network.BackendEndpointManager.getCandidateWebSocketUrls(context)
-        connectToCandidateWebSocket(candidates, 0)
+        connectToTrustedVoiceBackend()
     }
 
-    private fun connectToCandidateWebSocket(candidates: List<String>, index: Int) {
-        val targetUrl = candidates.getOrElse(index) { "ws://localhost:3000/ws/stt" }
+    private fun connectToTrustedVoiceBackend() {
+        val token = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(context).getAccessToken()
+        if (token.isBlank()) {
+            fallbackToNativeSpeechRecognizer("Sign in to use cloud voice")
+            return
+        }
+        val endpoints = com.tunemind.app.domain.network.BackendEndpointManager
+        val trustedCloud = setOf(
+            endpoints.toWebSocketUrl(endpoints.PRIMARY_PRODUCTION_URL),
+            endpoints.toWebSocketUrl(endpoints.RENDER_PRODUCTION_URL)
+        )
+        val candidates = endpoints.getCandidateWebSocketUrls(context).filter { url ->
+            url in trustedCloud || (com.tunemind.app.BuildConfig.DEBUG &&
+                Regex("""ws://(localhost|127\.0\.0\.1|10\.0\.2\.2):\d+/ws/stt""").matches(url))
+        }
+        connectToCandidateWebSocket(candidates, 0, token)
+    }
+
+    private fun connectToCandidateWebSocket(candidates: List<String>, index: Int, token: String) {
+        val targetUrl = candidates[index]
         val request = Request.Builder()
             .url(targetUrl)
+            .header("Authorization", "Bearer $token")
             .addHeader("Bypass-Tunnel-Reminder", "true")
             .addHeader("ngrok-skip-browser-warning", "true")
             .build()
@@ -2980,7 +2973,7 @@ class AgentVoiceManager(
                 Log.e(TAG, "❌ WebSocket FAILURE on $targetUrl: ${t.message}")
                 if (!hasOpened && index + 1 < candidates.size) {
                     Log.d(TAG, "🔄 Failing over to next candidate WebSocket endpoint (${index + 2}/${candidates.size})...")
-                    connectToCandidateWebSocket(candidates, index + 1)
+                    connectToCandidateWebSocket(candidates, index + 1, token)
                     return
                 }
 
@@ -3736,7 +3729,6 @@ class AgentVoiceManager(
         markPostAudioCooldown(4_500L)
         executionEngine.executeBackendCommand(
             response = responseObj,
-            speakOutLoud = !isChatTurn,
             onBeforeLaunch = {
                 mainHandler.post {
                     markPostAudioCooldown(4_500L)
@@ -3861,7 +3853,7 @@ class AgentVoiceManager(
                 val greeting = buildCircadianWakeGreeting()
                 scope.launch { _transcriptionFlow.emit(greeting) }
                 mainHandler.post {
-                    executionEngine.speakPromptOnly(greeting) {
+                    run {
                         mainHandler.post {
                             hasReceivedSpeechThisTurn = false
                             _agentState.value = AgentState.LISTENING
@@ -4367,7 +4359,8 @@ class AgentVoiceManager(
                                             }
                                             return@launch
                                         }
-                                        throw IllegalStateException(ev.optString("message", "Stream error"))
+                                        finishInterruptedTurn(turn, "error", chatFailureMessage(ev))
+                                        return@launch
                                     }
                                 }
                             }
@@ -4397,17 +4390,32 @@ class AgentVoiceManager(
                     return@launch
                 }
 
-                val serverMsg = errJson?.optString("message", "")
-                    ?.takeIf { it.isNotBlank() }
-                throw IllegalStateException(serverMsg ?: "Backend returned HTTP $respCode")
+                finishInterruptedTurn(turn, "error", chatFailureMessage(errJson, respCode))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (!isCurrentChatTurn(turn)) return@launch
-                Log.w(TAG, "Chat backend request failed: ${e.message}")
-                finishInterruptedTurn(turn, "error", "TuneMind couldn’t finish this reply. Check your connection and retry.")
+                Log.w(TAG, "Chat backend request failed: ${e.javaClass.simpleName}")
+                val message = if (e is java.net.SocketTimeoutException) {
+                    "This reply took too long. Retry when you’re ready."
+                } else {
+                    "TuneMind couldn’t finish this reply. Check your connection and retry."
+                }
+                finishInterruptedTurn(turn, "error", message)
             }
         }
     }
+
+    private fun chatFailureMessage(error: JSONObject?, httpStatus: Int = 0): String =
+        when (error?.optString("code")) {
+            "AI_PROVIDER_BUSY" -> "Chat is at capacity right now. Try again in a moment."
+            "CHAT_TIMEOUT" -> "This reply took too long. Retry when you’re ready."
+            "AI_PROVIDER_UNAVAILABLE" -> "Chat is temporarily unavailable. Your conversation is saved."
+            else -> when (httpStatus) {
+                401 -> "Sign in again to continue Chat."
+                429 -> "Too many requests. Wait a moment before retrying."
+                else -> "TuneMind couldn’t finish this reply. Your conversation is saved. Try again."
+            }
+        }
 
     private fun isChatBillingRestriction(error: JSONObject?): Boolean = when (error?.optString("code")) {
         "PRO_TRIAL_REQUIRED", "PRO_FAIR_USE_REACHED", "TRIAL_QUOTA_REACHED" -> true
@@ -4639,7 +4647,6 @@ class AgentVoiceManager(
                         agent_tool_call = payload,
                         os_execution_command = cmd
                     ),
-                    speakOutLoud = false
                 )
             }
         }

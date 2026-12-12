@@ -12,14 +12,22 @@ import { requirePremium } from '../../middleware/requirePremium';
 import { forYouDay, forYouTimeZone } from '../../domain/recommendation/ForYouCalendar';
 import { getSupabaseAdminClient, isSupabaseLive } from '../../config/supabase';
 import { buildDeterministicTrackId, buildNormalizedMatchKey } from '../../domain/identity/trackIdentity';
+import { isPlaybackAdvertisement } from '../../domain/events/playbackAdvertisement';
 
 const router = Router();
+const generatingDailyDrop = new Set<string>();
 
 router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res: Response) => {
   let stage = 'read_cached_drop';
+  const effectiveUserId = req.authUser!.id;
+  if (generatingDailyDrop.has(effectiveUserId)) {
+    res.setHeader('Retry-After', '4');
+    res.status(429).json({ code: 'DROP_IN_PROGRESS', message: 'Your daily picks are already syncing. Try again shortly.' });
+    return;
+  }
+  generatingDailyDrop.add(effectiveUserId);
   try {
     const body = req.body || {};
-    const effectiveUserId = req.authUser!.id;
     const timezone = forYouTimeZone(body.timezone);
     const dropDate = forYouDay(timezone) + '@12AM';
     const db = getSupabaseAdminClient();
@@ -47,6 +55,9 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
       Array.isArray(val)
         ? val.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean).slice(0, maxLen)
         : [];
+    const musicRows = (val: unknown, maxLen: number) => Array.isArray(val)
+      ? val.filter(row => row && typeof row === 'object' && !Array.isArray(row) && !isPlaybackAdvertisement(row)).slice(0, maxLen)
+      : [];
     const headerSpotifyToken =
       typeof req.headers['x-spotify-access-token'] === 'string'
         ? req.headers['x-spotify-access-token'].trim()
@@ -70,21 +81,22 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
       avgVolumeRatio: typeof body.avgVolumeRatio === 'number' ? body.avgVolumeRatio : undefined,
       topArtists: toStringArray(body.topArtists, 40),
       userTasteAnchors: toStringArray(body.userTasteAnchors, 40),
+      favoriteGenres: toStringArray(body.favoriteGenres, 12).map(value => value.slice(0, 40)),
       genreDistribution: body.genreDistribution && typeof body.genreDistribution === 'object'
         ? body.genreDistribution
         : undefined,
       artistGenres: body.artistGenres && typeof body.artistGenres === 'object'
         ? body.artistGenres
         : undefined,
-      recentTracks: Array.isArray(body.recentTracks) ? body.recentTracks.slice(0, 400) : [],
-      yesterdayTracks: Array.isArray(body.yesterdayTracks) ? body.yesterdayTracks.slice(0, 150) : [],
-      vaultTracks: Array.isArray(body.vaultTracks) ? body.vaultTracks : [],
+      recentTracks: musicRows(body.recentTracks, 400),
+      yesterdayTracks: musicRows(body.yesterdayTracks, 150),
+      vaultTracks: musicRows(body.vaultTracks, 400),
       excludeTitles: toStringArray(body.excludeTitles, 2000),
       excludeKeys: toStringArray(body.excludeKeys || body.exclude_keys, 2500),
       excludedSpotifyUris: toStringArray(body.excludedSpotifyUris || body.excluded_spotify_uris, 1500),
       excludedTrackIds: toStringArray(body.excludedTrackIds || body.excluded_track_ids, 1500),
       spotifyAccessToken: rawSpotifyToken.length >= 20 ? rawSpotifyToken : undefined,
-      yesterdayOutcomes: Array.isArray(body.yesterdayOutcomes) ? body.yesterdayOutcomes : [],
+      yesterdayOutcomes: musicRows(body.yesterdayOutcomes, 400),
       playedFeedback: toStringArray(body.playedFeedback, 50),
       dismissedFeedback: toStringArray(body.dismissedFeedback, 50),
       enableMpe: typeof body.enableMpe === 'boolean' ? body.enableMpe : true,
@@ -117,6 +129,8 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
   } catch (error) {
     console.error(`[discovery] Daily drop unavailable at ${stage}:`, error);
     res.status(503).json({ message: 'Your daily drop is temporarily unavailable.' });
+  } finally {
+    generatingDailyDrop.delete(effectiveUserId);
   }
 });
 
@@ -149,6 +163,10 @@ router.post('/wildcard', requireAuth, requirePremium, async (req: Request, res: 
 router.post('/feedback', requireAuth, requirePremium, async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
+    if (isPlaybackAdvertisement(body)) {
+      res.status(400).json({ status: 'error', message: 'Advertisements do not count as discovery feedback' });
+      return;
+    }
     const identity = resolveEffectiveUserIdentity(
       req,
       body.userId || body.user_id,

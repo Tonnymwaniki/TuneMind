@@ -36,7 +36,7 @@ function base64UrlDecodeToBuffer(segment: string): Buffer {
  * Verifies a Supabase HS256 JWT locally using SUPABASE_JWT_SECRET (0ms network cost during traffic spikes).
  * Returns null cleanly if secret is not configured or token uses asymmetric signing (falls back to Supabase Auth API).
  */
-function tryVerifySupabaseHs256Locally(token: string): AuthenticatedUser | 'INVALID' | null {
+function tryVerifySupabaseHs256Locally(token: string): CachedTokenEntry | 'INVALID' | null {
   const jwtSecret = (process.env.SUPABASE_JWT_SECRET || '').trim();
   if (!jwtSecret) return null;
 
@@ -59,8 +59,10 @@ function tryVerifySupabaseHs256Locally(token: string): AuthenticatedUser | 'INVA
     }
 
     const payload = JSON.parse(base64UrlDecodeToBuffer(parts[1]).toString('utf8'));
-    const exp = Number(payload?.exp || 0);
-    if (exp > 0 && exp * 1000 <= Date.now()) {
+    const expiresAtMs = typeof payload?.exp === 'number' ? payload.exp * 1000 : NaN;
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now() ||
+        (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || payload.nbf * 1000 > Date.now())) ||
+        (payload.role !== undefined && payload.role !== 'authenticated')) {
       return 'INVALID';
     }
 
@@ -68,11 +70,14 @@ function tryVerifySupabaseHs256Locally(token: string): AuthenticatedUser | 'INVA
     if (!uid) return 'INVALID';
 
     return {
-      id: uid,
-      email: typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : undefined,
-      provider: typeof payload?.app_metadata?.provider === 'string'
-        ? payload.app_metadata.provider
-        : undefined
+      expiresAtMs,
+      user: {
+        id: uid,
+        email: typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : undefined,
+        provider: typeof payload?.app_metadata?.provider === 'string'
+          ? payload.app_metadata.provider
+          : undefined
+      }
     };
   } catch {
     return null;
@@ -83,17 +88,32 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+function cacheVerifiedToken(key: string, user: AuthenticatedUser, tokenExpiryMs: number): void {
+  const now = Date.now();
+  if (!Number.isFinite(tokenExpiryMs) || tokenExpiryMs <= now) return;
+  verifiedTokenCache.delete(key);
+  if (verifiedTokenCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = verifiedTokenCache.keys().next().value;
+    if (oldestKey) verifiedTokenCache.delete(oldestKey);
+  }
+  verifiedTokenCache.set(key, { user, expiresAtMs: Math.min(tokenExpiryMs, now + TOKEN_CACHE_TTL_MS) });
+}
+
 export function clearAuthCacheForTests(): void {
   verifiedTokenCache.clear();
 }
 
 export function extractBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization || req.headers.Authorization;
+  return parseBearerAuthorization(authHeader);
+}
+
+export function parseBearerAuthorization(authHeader: unknown): string | null {
   if (typeof authHeader !== 'string') return null;
   const trimmed = authHeader.trim();
   if (!trimmed.toLowerCase().startsWith('bearer ')) return null;
   const token = trimmed.slice(7).trim();
-  return token.length > 0 ? token : null;
+  return token.length > 0 && token.length <= 8192 ? token : null;
 }
 
 export async function verifySupabaseJwt(token: string): Promise<{
@@ -113,11 +133,8 @@ export async function verifySupabaseJwt(token: string): Promise<{
     return { user: null, serverConfigured: true };
   }
   if (localResult) {
-    verifiedTokenCache.set(key, {
-      user: localResult,
-      expiresAtMs: now + TOKEN_CACHE_TTL_MS
-    });
-    return { user: localResult, serverConfigured: true };
+    cacheVerifiedToken(key, localResult.user, localResult.expiresAtMs);
+    return { user: localResult.user, serverConfigured: true };
   }
 
   const client = getSupabaseAdminClient() || getLiveSupabaseClient();
@@ -140,26 +157,16 @@ export async function verifySupabaseJwt(token: string): Promise<{
         : undefined
     };
 
-    if (verifiedTokenCache.size >= MAX_CACHE_ENTRIES) {
-      for (const [k, v] of verifiedTokenCache.entries()) {
-        if (v.expiresAtMs <= now) {
-          verifiedTokenCache.delete(k);
-        }
-      }
-      if (verifiedTokenCache.size >= MAX_CACHE_ENTRIES) {
-        const oldestKey = verifiedTokenCache.keys().next().value;
-        if (oldestKey) verifiedTokenCache.delete(oldestKey);
-      }
+    // Read the already verified token's expiry solely to bound caching.
+    const expiry = JSON.parse(base64UrlDecodeToBuffer(token.split('.')[1]).toString('utf8')).exp;
+    if (typeof expiry !== 'number' || !Number.isFinite(expiry * 1000) || expiry * 1000 <= Date.now()) {
+      return { user: null, serverConfigured: true };
     }
-
-    verifiedTokenCache.set(key, {
-      user,
-      expiresAtMs: now + TOKEN_CACHE_TTL_MS
-    });
+    cacheVerifiedToken(key, user, expiry * 1000);
 
     return { user, serverConfigured: true };
-  } catch (err) {
-    console.warn('[AuthMiddleware] Token verification error:', err);
+  } catch {
+    console.warn('[AuthMiddleware] Token verification failed');
     return { user: null, serverConfigured: true };
   }
 }

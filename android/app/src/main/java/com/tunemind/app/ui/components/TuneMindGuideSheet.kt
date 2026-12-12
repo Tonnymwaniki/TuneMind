@@ -65,24 +65,24 @@ fun TuneMindGuideSheet(
             AppGuideTopic(
                 section = TuneMindGuideSection.SETUP,
                 title = "Setup & Listening Health",
-                summary = "Grant these permissions once so TuneMind captures every play reliably in the background.",
+                summary = "Allow Music Detection to record supported playback sessions. Check Listening Health if plays are missing.",
                 bullets = listOf(
                     "Music Detection (Notification Access): Automatically observes what plays in Spotify, YouTube Music, Boomplay, Audiomack, Apple Music, and local phone audio.",
-                    "Unrestricted Battery: Prevents Android (especially Xiaomi/Redmi, Samsung, Tecno, Infinix) from pausing background play tracking when your screen is off.",
-                    "Microphone (Optional): Only activated when you tap the Voice orb or waveform button — never listens in the background.",
+                    "Unrestricted Battery: Can help if Android pauses background tracking when the screen is off.",
+                    "Microphone (Optional): Only activated when you tap the Voice orb to start a live session.",
                     "Listening Health Centre: Open Settings -> Listening Health anytime to verify observer status, run a live playback test, or reconnect."
                 ),
                 icon = Icons.Rounded.Tune
             ),
             AppGuideTopic(
                 section = TuneMindGuideSection.PLAYBACK,
-                title = "Works Across Every Music App",
+                title = "Music players and Song Cards",
                 summary = "TuneMind sits above your existing music players without forcing you to switch services.",
                 bullets = listOf(
-                    "Universal Song Cards: Every song you play across any app merges into one clean Song Card showing real play count, freshness, and listening history.",
-                    "Universal Music Links: Share any song via a single TuneMind link — friends open it on whichever music platform they prefer, no account needed.",
+                    "Universal Song Cards: When TuneMind matches the same recording across players, its card brings together play count, freshness and listening history.",
+                    "Universal Music Links: Share a TuneMind link so friends can choose from the available music platforms.",
                     "Built-In Phone Audio Player: Local audio files stored on your phone play directly inside TuneMind with real seek and duration controls.",
-                    "Default Player Handoff: Pick your favorite streaming app in Settings (or enable Always Ask) to open full tracks cleanly."
+                    "Default Player Handoff: Open a song with your chosen player. Some services show search results and require a second tap to play."
                 ),
                 icon = Icons.Rounded.PlayArrow
             ),
@@ -91,8 +91,8 @@ fun TuneMindGuideSheet(
                 title = "Live Voice & Music Research Chat",
                 summary = "Talk music live or chat with Song Detective to track down any song, artist, or connection.",
                 bullets = listOf(
-                    "Live Voice Companion: Tap the orb on the TuneMind hub or the waveform button inside Chat to speak naturally about music, stats, or playlists.",
-                    "Music Research & Song Detective: Describe half-remembered lyrics, a vibe, or an era — TuneMind searches its Music Graph and verified charts to identify exact tracks.",
+                    "Live Voice Companion: Open Voice from Chat, then tap the orb to speak naturally about music, stats, or playlists.",
+                    "Music Research & Song Detective: Describe half-remembered lyrics, a vibe, or an era — TuneMind searches its Music Graph and verified charts to suggest matching tracks.",
                     "Playlist Builder: Ask Chat or Voice to build a TuneMind playlist from any mood, era, or set of songs and save it straight to your Library."
                 ),
                 icon = Icons.Rounded.GraphicEq,
@@ -106,11 +106,11 @@ fun TuneMindGuideSheet(
             AppGuideTopic(
                 section = TuneMindGuideSection.VAULT_FRESH,
                 title = "Fresh, Resting Vault & For You",
-                summary = "Protect your favorite songs from overplay fatigue and discover 15 tailored picks every midnight.",
+                summary = "Protect your favorite songs from overplay fatigue and browse daily recommendations as your listening history grows.",
                 bullets = listOf(
                     "Fresh & Resting (100% Free): Freshness % tracks how heavily you've replayed a song. Overplayed tracks enter Resting on a cooldown timer so they feel fresh again later.",
-                    "For You Midnight Drops (Pro & Ultra): Drops 15 unique, never-repeated picks at local midnight across Familiar (5), Balanced (5), and Explore (5).",
-                    "48-Hour Wildcards (Pro & Ultra): Every two days at midnight, tap to reveal 2 chart-topping tracks from any year (1960–2025) globally or from your chosen country."
+                    "For You Midnight Drops (Pro & Ultra): Look for daily picks in Familiar, Balanced and Explore. Availability depends on listening history and eligible tracks.",
+                    "48-Hour Wildcards (Pro & Ultra): Tap a new wildcard when it becomes available to reveal its chart discovery."
                 ),
                 icon = Icons.Rounded.Shield,
                 samplePrompts = listOf(
@@ -124,8 +124,8 @@ fun TuneMindGuideSheet(
                 title = "Wraps, Musical DNA & Time Machine",
                 summary = "Your personal music intelligence — completely free, every day, every Sunday, every month, and every year.",
                 bullets = listOf(
-                    "TuneMind Sundays: Every Sunday at midnight, receive a dynamic story Wrap with your #1 track playing in the story and shareable photo cards.",
-                    "Monthly & Yearly Wraps: Deeper full-screen stories generated at the real end of every calendar month and year.",
+                    "TuneMind Sundays: Revisit your week in a listening story and share its photo cards.",
+                    "Monthly & Yearly Wraps: Revisit longer listening periods when enough history is available.",
                     "Daily Updates & Time Machine: Swipe through live daily listening shifts on Overview, or revisit On This Day, Forgotten Favorites, and Comebacks."
                 ),
                 icon = Icons.Rounded.AutoAwesome,
@@ -140,9 +140,8 @@ fun TuneMindGuideSheet(
                 summary = "Personal listening stats and Wraps are free forever. Paid plans fund live AI compute.",
                 bullets = listOf(
                     "100% Free Forever: Listening tracking, Universal Song Cards, Fresh & Resting Vault, Sunday/Monthly/Yearly Wraps, Musical DNA, Time Machine, Universal Links, Widgets, and Listening Health.",
-                    "TuneMind Pro & Ultra: Both unlock Autonomous Voice AI, Music Research Chat, and For You Midnight Drops + Wildcards. Pro ($4.99 / KSh 649) and Ultra ($14.99 / KSh 1,951) differ only by daily capacity — never intelligence quality.",
-                    "90-Day Boost Top-Ups: If you hit a daily AI limit, optional one-time Boost packs add extra chats or voice minutes valid for 90 days.",
-                    "Safe Listening Alerts: Estimates listening headroom across headphones and speakers and warns before extended high-volume sessions."
+                    "Pro and Ultra include Voice, Research Chat and For You. See the available plans on TuneMind’s website.",
+                    "Safe Listening Alerts: Turn on reminders for extended high-volume headphone listening."
                 ),
                 icon = Icons.Rounded.VerifiedUser
             )

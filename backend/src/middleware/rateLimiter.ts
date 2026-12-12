@@ -22,7 +22,7 @@ function extractClientIp(req: Request): string {
 }
 
 /**
- * In-memory fixed/sliding bucket rate limiter by client IP.
+ * In-memory fixed-window rate limiter by verified account or client IP.
  * Suitable for single-instance Render deployments with bounded memory cleanup.
  */
 export function createRateLimiter(options: RateLimiterOptions) {
@@ -31,6 +31,7 @@ export function createRateLimiter(options: RateLimiterOptions) {
   const keyPrefix = options.keyPrefix || 'global';
   const message = options.message || 'Too many requests. Please slow down and try again shortly.';
   const buckets = new Map<string, RateBucket>();
+  let nextSweepAt = 0;
 
   const pruneExpired = (now: number) => {
     for (const [k, bucket] of buckets.entries()) {
@@ -38,26 +39,18 @@ export function createRateLimiter(options: RateLimiterOptions) {
         buckets.delete(k);
       }
     }
-    if (buckets.size > MAX_BUCKET_ENTRIES) {
-      const toRemove = buckets.size - MAX_BUCKET_ENTRIES;
-      let removed = 0;
-      for (const k of buckets.keys()) {
-        buckets.delete(k);
-        removed++;
-        if (removed >= toRemove) break;
-      }
-    }
   };
 
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (options.skipWhenEnvDisabled !== false && process.env.DISABLE_RATE_LIMIT === 'true') {
+    if (process.env.NODE_ENV !== 'production' && options.skipWhenEnvDisabled !== false && process.env.DISABLE_RATE_LIMIT === 'true') {
       next();
       return;
     }
 
     const now = Date.now();
-    if (buckets.size > 500) {
+    if (now >= nextSweepAt) {
       pruneExpired(now);
+      nextSweepAt = now + Math.min(windowMs, 5_000);
     }
 
     const subjectKey = options.keyGenerator
@@ -65,6 +58,12 @@ export function createRateLimiter(options: RateLimiterOptions) {
       : (req.authUser?.id ? `user:${req.authUser.id}` : `ip:${extractClientIp(req)}`);
     const key = `${keyPrefix}:${subjectKey}`;
     let bucket = buckets.get(key);
+    if (!bucket && buckets.size >= MAX_BUCKET_ENTRIES) {
+      const retry = Math.max(1, Math.ceil((nextSweepAt - now) / 1000));
+      res.setHeader('Retry-After', String(retry));
+      res.status(429).json({ error: 'Too many requests', message, retry_after_seconds: retry });
+      return;
+    }
     if (!bucket || bucket.resetAt <= now) {
       bucket = { count: 0, resetAt: now + windowMs };
       buckets.set(key, bucket);
