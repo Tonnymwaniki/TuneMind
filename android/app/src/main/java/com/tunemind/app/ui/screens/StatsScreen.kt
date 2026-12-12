@@ -352,7 +352,9 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
 
         SoftGlassCard(
             modifier = Modifier.fillMaxWidth(),
-            accentTint = theme.primaryAccent
+            accentTint = theme.primaryAccent,
+            cornerRadius = 24.dp,
+            contentPadding = PaddingValues(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(
@@ -367,7 +369,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                         fontWeight = FontWeight.Medium
                     )
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = (if (windowStats.totalVerifiedPlays > 0) Color(0xFF10B981) else Color.White)
                             .copy(alpha = 0.12f)
                     ) {
@@ -386,7 +388,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                     color = Color(0xFFFAFAFA),
                     fontSize = 36.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.6).sp
+                    letterSpacing = (-0.2).sp
                 )
                 Text(
                     text = if (selectedWindow == StatsTimeWindow.ALL_TIME)
@@ -403,15 +405,15 @@ fun androidx.compose.foundation.lazy.LazyListScope.statsDashboardItems(
                     horizonOptions.forEach { (win, label) ->
                         val isSelected = selectedWindow == win
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(8.dp),
                             color = if (isSelected) theme.primaryAccent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f),
-                            border = BorderStroke(
+                            border = if (isSelected) BorderStroke(
                                 width = 1.dp,
-                                color = if (isSelected) theme.primaryAccent.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.10f)
-                            ),
+                                color = theme.primaryAccent.copy(alpha = 0.72f)
+                            ) else null,
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable { onSelectWindow(win) }
                         ) {
                             Row(

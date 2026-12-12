@@ -5,21 +5,18 @@ import android.content.ClipboardManager
 import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,8 +25,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,13 +44,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bookmark
@@ -63,8 +68,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -74,35 +78,42 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -132,13 +143,14 @@ import com.tunemind.app.ui.components.StudioFeaturePage
 import com.tunemind.app.ui.components.rememberResolvedTrackMedia
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 
 internal fun adaptiveOnAccentColor(accent: Color): Color {
     val luminance = 0.299f * accent.red + 0.587f * accent.green + 0.114f * accent.blue
     return if (luminance > 0.58f) Color(0xFF0A0E17) else Color(0xFFFDFEFF)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun AgentChatTabContent(
     messages: List<AgentChatMessage>,
@@ -166,7 +178,6 @@ fun AgentChatTabContent(
     val primaryAccent = colors.primaryAccent
     val secondaryAccent = colors.secondaryAccent
     val accentLight = colors.accentLight
-    val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
     val glassFill = colors.cardSurface.copy(alpha = 0.72f)
     val glassBorder = colors.border.copy(alpha = 0.50f)
     val textPrimary = colors.primaryText
@@ -175,12 +186,13 @@ fun AgentChatTabContent(
 
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
-    var composerText by remember(threadKey) { mutableStateOf("") }
-    var editing by remember(threadKey) { mutableStateOf<AgentChatMessage?>(null) }
+    var composerText by rememberSaveable(threadKey) { mutableStateOf("") }
+    var editingId by rememberSaveable(threadKey) { mutableStateOf<String?>(null) }
+    var editedText by rememberSaveable(threadKey) { mutableStateOf("") }
+    var followLatest by rememberSaveable(threadKey) { mutableStateOf(true) }
     var momentTitle by remember(threadKey) { mutableStateOf<String?>(null) }
     var communityTitle by remember(threadKey) { mutableStateOf<String?>(null) }
     var deletingMoment by remember(threadKey) { mutableStateOf<ChatMusicMoment?>(null) }
-    var modeMenu by remember { mutableStateOf(false) }
     val mode = chatManager?.chatMode?.collectAsState()?.value ?: "auto"
     val showActivity = chatManager?.chatPreferences?.collectAsState()?.value?.showActivity ?: true
     val showSummary = chatManager?.chatPreferences?.collectAsState()?.value?.showSummary ?: false
@@ -220,53 +232,55 @@ fun AgentChatTabContent(
             advancePreview(preview)
         }
     }
-    val pinned by remember { derivedStateOf {
-        val info = listState.layoutInfo
-        info.totalItemsCount == 0 ||
-            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
-    } }
+    val userScroll = remember(threadKey) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && listState.canScrollBackward) {
+                    followLatest = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
     var chooserTrack by remember { mutableStateOf<PlaylistTrackInput?>(null) }
 
     val registry = remember(context) { MusicProviderRegistry.getInstance(context) }
     val installedProviders = remember(context) { registry.getInstalledProviders() }
     val isThinking = responding || agentState == AgentState.THINKING
 
-    val activityVisible = isThinking && showActivity
-    val totalItems = messages.size + if (activityVisible) 1 else 0
-    LaunchedEffect(threadKey, totalItems, messages.lastOrNull()?.text?.length) {
-        if (totalItems > 0 && pinned) {
-            listState.scrollToItem(totalItems - 1)
+    val streamingText = messages.lastOrNull()?.let { it.chatStatus == "streaming" && it.text.isNotBlank() } == true
+    val activityVisible = isThinking && showActivity && !streamingText
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward }
+            .collect { atEnd -> if (atEnd && editingId == null) followLatest = true }
+    }
+    LaunchedEffect(listState, followLatest) {
+        if (!followLatest) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()
+            Triple(layout.totalItemsCount, layout.viewportEndOffset, last?.let { it.offset + it.size })
+        }.collectLatest { (count) ->
+            if (count > 0 && listState.canScrollForward) listState.scrollToItem(count - 1)
         }
     }
-
-    val sendCurrentDraft = {
+    val sendMessage: (String) -> Unit = { text ->
+        if (!isThinking) {
+            followLatest = true
+            onSendMessage(text)
+        }
+    }
+    val sendCurrentDraft: () -> Unit = {
         val clean = composerText.trim()
         if (clean.isNotBlank() && !isThinking) {
             composerText = ""
-            onSendMessage(clean)
-            scrollScope.launch {
-                if (listState.layoutInfo.totalItemsCount > 0) {
-                    listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1)
-                }
-            }
+            sendMessage(clean)
         }
     }
 
     val copyText = { text: String ->
         context.getSystemService(ClipboardManager::class.java)
             ?.setPrimaryClip(ClipData.newPlainText("TuneMind Chat", text))
-    }
-
-    editing?.let { message ->
-        var edited by remember(message.id) { mutableStateOf(message.text) }
-        StudioFeaturePage("Edit message", onBack = { editing = null }) {
-            OutlinedTextField(edited, { edited = it.take(1000) }, label = { Text("Message") },
-                modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 10)
-            Button(enabled = edited.isNotBlank() && edited != message.text, onClick = {
-                chatManager?.editChatMessage(message.id, edited)
-                editing = null
-            }) { Text("Save and resend") }
-        }
     }
 
     momentTitle?.let { title ->
@@ -309,14 +323,15 @@ fun AgentChatTabContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .navigationBarsPadding()
-            .imePadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
     ) {
         if (messages.isEmpty() && !isThinking) {
-            // ── SCREEN 1: AI COMPANION LANDING (EMPTY STATE) ──
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .align(Alignment.CenterHorizontally)
+                    .widthIn(max = 480.dp)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp),
@@ -363,12 +378,12 @@ fun AgentChatTabContent(
                 Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "What are you hearing in your head?",
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 34.sp,
-                    letterSpacing = (-0.4).sp,
+                    text = "What’s on your mind?",
+                    fontFamily = FontFamily.Default,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 32.sp,
+                    letterSpacing = (-0.15).sp,
                     color = textPrimary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.widthIn(max = 310.dp)
@@ -377,7 +392,7 @@ fun AgentChatTabContent(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Ask from a few lyrics, explore your listening memory, cure playlist fatigue, or talk live.",
+                    text = "Find a song or explore your listening.",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                     color = textSecondary,
@@ -407,7 +422,7 @@ fun AgentChatTabContent(
                             .border(1.dp, glassBorder, CircleShape)
                             .clickable(enabled = !isThinking) {
                                 val about = if (cleanArtist != null) "$currentTrackName by $cleanArtist" else currentTrackName
-                                onSendMessage("Tell me about \"$about\" and suggest 3 fresh tracks with a similar groove.")
+                                sendMessage("Tell me about \"$about\" and suggest 3 fresh tracks with a similar groove.")
                             }
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
@@ -443,7 +458,6 @@ fun AgentChatTabContent(
 
                 Spacer(modifier = Modifier.height(26.dp))
 
-                // 4 Frosted Starter Prompt Cards (Adaptive Glass Styling)
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -460,21 +474,21 @@ fun AgentChatTabContent(
                             Icons.Rounded.Psychology,
                             secondaryAccent,
                             "Why am I getting bored of my rotation?" to {
-                                onSendMessage("Why am I getting bored of my rotation, and what fresh tracks should I switch to?")
+                                sendMessage("Why am I getting bored of my rotation, and what fresh tracks should I switch to?")
                             }
                         ),
                         Triple(
                             Icons.Rounded.Bedtime,
                             primaryAccent,
                             "Build a late-night focus arc from fresh songs" to {
-                                onSendMessage("Build a 5-song late-night focus arc from fresh songs I haven't burned out.")
+                                sendMessage("Build a 5-song late-night focus arc from fresh songs I haven't burned out.")
                             }
                         ),
                         Triple(
                             Icons.Rounded.History,
                             accentLight,
                             "What did I repeat past midnight last week?" to {
-                                onSendMessage("What songs have I repeated most lately across my listening history?")
+                                sendMessage("What songs have I repeated most lately across my listening history?")
                             }
                         )
                     )
@@ -484,11 +498,10 @@ fun AgentChatTabContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(glassFill)
-                                .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .heightIn(min = 48.dp)
                                 .clickable { labelAndAction.second() }
-                                .padding(horizontal = 16.dp, vertical = 13.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             Icon(
                                 imageVector = icon,
@@ -509,135 +522,161 @@ fun AgentChatTabContent(
 
                 Spacer(modifier = Modifier.height(14.dp))
             }
-        } else {
-            // ── SCREEN 2: ACTIVE MUSIC CHAT WITH LIVE RETRIEVAL & COMPACT SONG CARDS ──
+        } else Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    .widthIn(max = 720.dp)
+                    .fillMaxSize()
+                    .nestedScroll(userScroll),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 items(messages, key = { it.id }) { msg ->
                     if (msg.isUser) {
+                        var menuOpen by remember { mutableStateOf(false) }
                         Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .widthIn(max = 310.dp)
-                                    .clip(
-                                        RoundedCornerShape(
-                                            topStart = 22.dp,
-                                            topEnd = 22.dp,
-                                            bottomStart = 22.dp,
-                                            bottomEnd = 6.dp
-                                        )
-                                    )
-                                    .background(primaryAccent.copy(alpha = 0.14f))
-                                    .border(
-                                        1.dp,
-                                        primaryAccent.copy(alpha = 0.30f),
-                                        RoundedCornerShape(
-                                            topStart = 22.dp,
-                                            topEnd = 22.dp,
-                                            bottomStart = 22.dp,
-                                            bottomEnd = 6.dp
-                                        )
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (msg.isFromVoice) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Mic,
-                                            contentDescription = "Spoken",
-                                            tint = primaryAccent,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = msg.text,
-                                        color = textPrimary,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 20.sp
-                                    )
+                            if (editingId == msg.id) {
+                                val editFocus = remember { FocusRequester() }
+                                val keyboard = LocalSoftwareKeyboardController.current
+                                OutlinedTextField(
+                                    value = editedText,
+                                    onValueChange = { editedText = it.take(1000) },
+                                    label = { Text("Edit message") },
+                                    modifier = Modifier.fillMaxWidth().focusRequester(editFocus),
+                                    maxLines = 6
+                                )
+                                LaunchedEffect(Unit) {
+                                    editFocus.requestFocus()
+                                    keyboard?.show()
                                 }
+                                Row {
+                                    TextButton(onClick = { editingId = null }) { Text("Cancel", color = textSecondary) }
+                                    TextButton(
+                                        enabled = !isThinking && editedText.isNotBlank() && editedText.trim() != msg.text.trim(),
+                                        onClick = {
+                                            editingId = null
+                                            followLatest = true
+                                            chatManager?.editChatMessage(msg.id, editedText.trim())
+                                        }
+                                    ) { Text("Send edit") }
+                                }
+                            } else {
+                                val bubble = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+                                Row(verticalAlignment = Alignment.Bottom) {
+                                    Box {
+                                        ChatActionIcon(Icons.Rounded.MoreHoriz, "Actions for your message", { menuOpen = true })
+                                        ChatActionsMenu(menuOpen, { menuOpen = false }) {
+                                            ChatMenuItem("Copy") {
+                                                menuOpen = false
+                                                copyText(msg.text)
+                                            }
+                                            if (chatManager != null) {
+                                                ChatMenuItem("Edit", enabled = !isThinking) {
+                                                    menuOpen = false
+                                                    followLatest = false
+                                                    editedText = msg.text
+                                                    editingId = msg.id
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.weight(1f, fill = false)
+                                            .widthIn(max = 440.dp)
+                                            .clip(bubble)
+                                            .background(primaryAccent.copy(alpha = 0.12f))
+                                            .combinedClickable(
+                                                onClick = { menuOpen = true },
+                                                onLongClickLabel = "Message actions",
+                                                onLongClick = { menuOpen = true }
+                                            )
+                                            .padding(horizontal = 15.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (msg.isFromVoice) {
+                                            Icon(Icons.Rounded.Mic, "Spoken", tint = primaryAccent, modifier = Modifier.size(16.dp))
+                                        }
+                                        Text(msg.text, color = textPrimary, fontSize = 16.sp, lineHeight = 23.sp)
+                                    }
+                                }
+                                ChatBranchActions(activeThread, msg.id, !isThinking) { chatManager?.chooseChatBranch(it) }
                             }
-                        }
-                        ChatBranchActions(
-                            thread = activeThread, messageId = msg.id, enabled = !isThinking,
-                            choose = { chatManager?.chooseChatBranch(it) }
-                        )
-                        Row {
-                            TextButton(onClick = { copyText(msg.text) }) { Text("Copy") }
-                            if (chatManager != null) {
-                                TextButton(enabled = !isThinking, onClick = { editing = msg }) { Text("Edit") }
-                            }
-                        }
                         }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Subtle ChatGPT/Claude-grade assistant identity crest
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(primaryAccent.copy(alpha = 0.16f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = primaryAccent,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                                Text(
-                                    text = if (msg.isConfirmedMatch) "TuneMind · Confirmed Match" else "TuneMind",
-                                    color = if (msg.isConfirmedMatch) colors.success else colors.textMuted,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.3.sp
-                                )
+                            if (msg.isConfirmedMatch) {
+                                Text("Confirmed match", color = colors.success, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
-
-                            if (showSummary && !msg.approachSummary.isNullOrBlank()) {
-                                var expanded by remember(msg.id) { mutableStateOf(false) }
-                                TextButton(onClick = { expanded = !expanded }) {
-                                    Text(if (expanded) "Hide approach summary" else "Approach summary")
+                            if (msg.text.isNotBlank()) {
+                                SelectionContainer {
+                                    MarkdownChatText(msg.text, textPrimary, textSecondary, primaryAccent)
                                 }
-                                if (expanded) {
+                            }
+                            if (msg.chatStatus == "stopped" || msg.chatStatus == "error") {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(msg.flowNote ?: if (msg.chatStatus == "error") "Couldn’t finish this reply." else "Stopped",
+                                        color = textSecondary, modifier = Modifier.weight(1f))
+                                    if (chatManager != null && msg.chatStatus == "error") {
+                                        TextButton(enabled = !isThinking, onClick = {
+                                            followLatest = true
+                                            chatManager.regenerateChatMessage(msg.id)
+                                        }) { Text("Retry", color = primaryAccent) }
+                                    } else if (msg.id == messages.lastOrNull()?.id && msg.chatStatus == "stopped") {
+                                        TextButton(enabled = !isThinking, onClick = { sendMessage("Please continue.") }) {
+                                            Text("Continue", color = primaryAccent)
+                                        }
+                                    }
+                                }
+                            }
+                            if (msg.chatStatus != "streaming") {
+                                var menuOpen by remember { mutableStateOf(false) }
+                                var summaryOpen by remember { mutableStateOf(false) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (msg.text.isNotBlank()) ChatActionIcon(Icons.Rounded.ContentCopy, "Copy reply", { copyText(msg.text) })
+                                    if (chatManager != null) {
+                                        Box {
+                                            ChatActionIcon(Icons.Rounded.MoreHoriz, "Reply actions", { menuOpen = true })
+                                            ChatActionsMenu(menuOpen, { menuOpen = false }) {
+                                                if (msg.chatStatus != "error") {
+                                                    ChatMenuItem("Regenerate", enabled = !isThinking) {
+                                                        menuOpen = false
+                                                        followLatest = true
+                                                        chatManager.regenerateChatMessage(msg.id)
+                                                    }
+                                                }
+                                                if (msg.chatStatus == "complete") {
+                                                    ChatMenuItem(if (msg.feedback == 1) "Helpful ✓" else "Helpful", enabled = !isThinking) {
+                                                        menuOpen = false
+                                                        chatManager.reactToChatMessage(msg.id, 1)
+                                                    }
+                                                    ChatMenuItem(if (msg.feedback == -1) "Not helpful ✓" else "Not helpful", enabled = !isThinking) {
+                                                        menuOpen = false
+                                                        chatManager.reactToChatMessage(msg.id, -1)
+                                                    }
+                                                }
+                                                if (showSummary && !msg.approachSummary.isNullOrBlank()) {
+                                                    ChatMenuItem(if (summaryOpen) "Hide summary" else "Show summary") {
+                                                        menuOpen = false
+                                                        summaryOpen = !summaryOpen
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ChatBranchActions(activeThread, msg.id, !isThinking, chatManager::chooseChatBranch)
+                                    }
+                                }
+                                if (summaryOpen && showSummary && !msg.approachSummary.isNullOrBlank()) {
                                     Text(msg.approachSummary, color = textSecondary)
                                     Text("A summary written by the model.", color = outlineMuted, fontSize = 11.sp)
                                 }
-                            }
-                            // Collapsible completed tool activity
-                            if (showActivity && msg.reasoningSteps.isNotEmpty()) {
-                                CompletedReasoningTracePill(steps = msg.reasoningSteps)
-                            }
-
-                            // Clean formatted Markdown editorial assistant message
-                            if (msg.text.isNotBlank()) {
-                                MarkdownChatText(
-                                    markdown = msg.text,
-                                    primaryTextColor = textPrimary,
-                                    secondaryTextColor = textSecondary,
-                                    accentColor = primaryAccent
-                                )
+                                if (showActivity && msg.reasoningSteps.isNotEmpty()) {
+                                    CompletedReasoningTracePill(steps = msg.reasoningSteps)
+                                }
                             }
 
                             msg.songStory?.let {
@@ -678,7 +717,7 @@ fun AgentChatTabContent(
                             }
                             msg.eras.forEach { era ->
                                 ChatEraCard(era) { row ->
-                                    if (!isThinking) onSendMessage("Tell me the story of \"${row.title}\" by ${row.artist}.")
+                                    if (!isThinking) sendMessage("Tell me the story of \"${row.title}\" by ${row.artist}.")
                                 }
                             }
                             if (msg.moments.isNotEmpty()) {
@@ -735,56 +774,54 @@ fun AgentChatTabContent(
                                 )
                             }
 
-                            // Compact Interactive Song Cards (Stitch Screen 2 + Music Graph Detective up to 3 cards)
                             if (msg.tracks.isNotEmpty()) {
-                                val isDetectiveTurn = !msg.graphQuestion.isNullOrBlank() || msg.graphOptions.isNotEmpty()
-                                val cardsToRender = if (isDetectiveTurn) msg.tracks.take(3) else msg.tracks
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    cardsToRender.forEach { track ->
-                                        val tKey = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
-                                        StitchCompactSongCard(
-                                            track = track,
-                                            defaultPlayerName = defaultPlayerName,
-                                            isSaved = tKey in savedTrackKeys,
-                                            onSave = onSaveTrack?.let { cb -> { cb(track) } },
-                                            onConfirmMatch = if (isDetectiveTurn && !isThinking) {
-                                                {
-                                                    val by = if (track.artist.isNotBlank()) " by ${track.artist}" else ""
-                                                    onSendMessage("That's it — \"${track.title}\"$by")
-                                                }
-                                            } else null,
-                                            onPlay = { onPlayTrack(track) },
-                                            onChoosePlayer = { chooserTrack = track },
-                                            onCardTap = {
-                                                val by = if (track.artist.isNotBlank()) " by ${track.artist}" else ""
-                                                onSendMessage("Tell me why \"${track.title}\"$by fits and show 2 more like it.")
-                                            }
-                                        )
+                                val detective = !msg.graphQuestion.isNullOrBlank() || msg.graphOptions.isNotEmpty()
+                                val results = if (detective) msg.tracks.take(3) else msg.tracks
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    results.forEach { track ->
+                                        val trackKey = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
                                         val by = track.artist.takeIf { it.isNotBlank() }?.let { " by $it" }.orEmpty()
                                         val latest = msg.id == messages.lastOrNull()?.id
                                         val preview = track.preview_url?.takeIf { it.startsWith("https://", ignoreCase = true) }
-                                        val id = "${msg.id}:$tKey"
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            if (preview != null) {
-                                                TextButton(onClick = {
+                                        val id = "${msg.id}:$trackKey"
+                                        ChatTrackResultRow(
+                                            track = track,
+                                            defaultPlayerName = defaultPlayerName,
+                                            isSaved = trackKey in savedTrackKeys,
+                                            onSave = onSaveTrack?.let { save -> { save(track) } },
+                                            onPlay = { onPlayTrack(track) },
+                                            onChoosePlayer = { chooserTrack = track },
+                                            onAsk = if (isThinking) null else {
+                                                { sendMessage("Tell me why \"${track.title}\"$by fits and show 2 more like it.") }
+                                            },
+                                            onConfirmMatch = if (detective && !isThinking) {
+                                                { sendMessage("That's it — \"${track.title}\"$by") }
+                                            } else null,
+                                            onPreview = preview?.let { url ->
+                                                {
                                                     previewError = null
-                                                    previewQueue = if (previewId == id) emptyList() else listOf(id to preview)
-                                                }) { Text(if (previewId == id) "Stop preview" else "Preview") }
-                                            }
+                                                    previewQueue = if (previewId == id) emptyList() else listOf(id to url)
+                                                }
+                                            },
+                                            previewPlaying = previewId == id
+                                        ) { close ->
                                             if (latest) {
-                                                TextButton(enabled = !isThinking, onClick = {
-                                                    onSendMessage("Tell me the story of \"${track.title}\"$by.")
-                                                }) { Text("Story") }
-                                                TextButton(enabled = !isThinking, onClick = {
-                                                    onSendMessage("Find more songs like \"${track.title}\"$by.")
-                                                }) { Text("More like this") }
-                                                if (isDetectiveTurn) {
-                                                    TextButton(enabled = !isThinking, onClick = {
-                                                        onSendMessage("Not \"${track.title}\"$by. Exclude it from the shortlist.")
-                                                    }) { Text("Not it") }
+                                                ChatMenuItem("Song story", enabled = !isThinking) {
+                                                    close()
+                                                    sendMessage("Tell me the story of \"${track.title}\"$by.")
+                                                }
+                                                ChatMenuItem("More like this", enabled = !isThinking) {
+                                                    close()
+                                                    sendMessage("Find more songs like \"${track.title}\"$by.")
+                                                }
+                                                if (detective) {
+                                                    ChatMenuItem("Not it", enabled = !isThinking) {
+                                                        close()
+                                                        sendMessage("Not \"${track.title}\"$by. Exclude it from the shortlist.")
+                                                    }
                                                 }
                                                 if (msg.isConfirmedMatch && chatManager != null) {
-                                                    TextButton(onClick = { momentTitle = track.title }) { Text("Save as a moment") }
+                                                    ChatMenuItem("Save as a moment") { close(); momentTitle = track.title }
                                                 }
                                             }
                                         }
@@ -864,7 +901,7 @@ fun AgentChatTabContent(
                                                 .clip(CircleShape)
                                                 .background(glassFill)
                                                 .border(1.dp, glassBorder, CircleShape)
-                                                .clickable(enabled = !isThinking) { onSendMessage(suggestion) }
+                                                .clickable(enabled = !isThinking) { sendMessage(suggestion) }
                                                 .padding(horizontal = 13.dp, vertical = 7.dp)
                                         ) {
                                             Text(
@@ -879,187 +916,45 @@ fun AgentChatTabContent(
                                     }
                                 }
                             }
-                            if (msg.chatStatus == "stopped" || msg.chatStatus == "error") {
-                                Text(msg.flowNote ?: "Stopped", color = textSecondary)
-                                if (msg.chatStatus == "stopped" && msg.id == messages.lastOrNull()?.id) {
-                                    TextButton(enabled = !isThinking, onClick = { onSendMessage("Please continue.") }) {
-                                        Text("Continue")
-                                    }
-                                }
-                            }
-                            if (msg.chatStatus != "streaming" && chatManager != null) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    if (msg.text.isNotBlank()) TextButton(onClick = { copyText(msg.text) }) { Text("Copy") }
-                                    TextButton(enabled = !isThinking, onClick = { chatManager.regenerateChatMessage(msg.id) }) {
-                                        Text(if (msg.chatStatus == "error") "Retry" else "Regenerate")
-                                    }
-                                    if (msg.chatStatus == "complete") {
-                                        TextButton(enabled = !isThinking, onClick = { chatManager.reactToChatMessage(msg.id, 1) }) {
-                                            Text(if (msg.feedback == 1) "Helpful ✓" else "Helpful")
-                                        }
-                                        TextButton(enabled = !isThinking, onClick = { chatManager.reactToChatMessage(msg.id, -1) }) {
-                                            Text(if (msg.feedback == -1) "Not helpful ✓" else "Not helpful")
-                                        }
-                                    }
-                                }
-                                ChatBranchActions(
-                                    thread = activeThread, messageId = msg.id, enabled = !isThinking,
-                                    choose = chatManager::chooseChatBranch
-                                )
-                            }
                         }
                     }
                 }
 
-                // Sleek Real-Time Streamed Reasoning & Tool-Calling Timeline
                 if (activityVisible) {
                     item(key = "live_retrieval_stream") {
                         LiveReasoningStream(steps = thinkingSteps)
                     }
                 }
+                // Scroll past the last reply even when it is taller than the viewport.
+                item(key = "chat_end") { Spacer(Modifier.height(1.dp)) }
             }
-        }
-
-        if (!pinned && totalItems > 0) {
-            TextButton(onClick = { scrollScope.launch { listState.scrollToItem(totalItems - 1) } }) { Text("Jump to latest") }
-        }
-        if (chatManager != null) {
-            val modes = mapOf("auto" to "Auto", "find" to "Find", "explore" to "Explore", "time" to "Time", "personal" to "My life")
-            Box(Modifier.padding(horizontal = 14.dp)) {
-                TextButton(enabled = !isThinking, onClick = { modeMenu = true }) { Text(modes[mode] ?: "Auto") }
-                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
-                    modes.forEach { (key, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = {
-                            chatManager.selectChatMode(key)
-                            modeMenu = false
-                        })
-                    }
-                }
-            }
-        }
-
-        // Bottom Anchored Floating Glass Composer Pill (`28.dp` radius)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(top = 6.dp, bottom = 14.dp)
-        ) {
-            val hasText = composerText.isNotBlank()
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(glassFill)
-                    .border(1.dp, glassBorder, RoundedCornerShape(28.dp))
-                    .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            composerText = if (composerText.isBlank()) "Find the song that goes: " else composerText
-                        },
-                    contentAlignment = Alignment.Center
+            if (!followLatest && listState.canScrollForward) {
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp),
+                    shape = CircleShape, color = colors.elevatedSurface, shadowElevation = 3.dp
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = "Song Detective prompt",
-                        tint = primaryAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (composerText.isEmpty()) {
-                        Text(
-                            text = if (messages.isEmpty()) "Describe a song, drop lyrics, or ask TuneMind…"
-                            else "Ask a follow-up or refine the vibe…",
-                            color = outlineMuted,
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = composerText,
-                        onValueChange = { composerText = it.take(1000) },
-                        textStyle = TextStyle(
-                            color = textPrimary,
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp
-                        ),
-                        cursorBrush = SolidColor(primaryAccent),
-                        maxLines = 4,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendCurrentDraft() }),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (responding && chatManager != null) {
-                    TextButton(onClick = chatManager::stopChatResponse) { Text("Stop") }
-                } else if (hasText) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable { onSwitchToVoice() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Switch to Voice Mode",
-                            tint = textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (!isThinking) primaryAccent else primaryAccent.copy(alpha = 0.4f))
-                            .clickable(enabled = !isThinking) { sendCurrentDraft() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = "Send",
-                            tint = onPrimaryAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .shadow(
-                                elevation = 12.dp,
-                                shape = CircleShape,
-                                ambientColor = primaryAccent,
-                                spotColor = primaryAccent
-                            )
-                            .clip(CircleShape)
-                            .background(primaryAccent)
-                            .clickable { onSwitchToVoice() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = "Start Voice Mode",
-                            tint = onPrimaryAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    ChatActionIcon(Icons.Rounded.ArrowDownward, "Jump to latest", {
+                        followLatest = true
+                        scrollScope.launch {
+                            val end = listState.layoutInfo.totalItemsCount - 1
+                            if (end >= 0) listState.scrollToItem(end)
+                        }
+                    })
                 }
             }
+        }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            AgentChatComposer(
+                draft = composerText,
+                onDraftChange = { composerText = it.take(1000) },
+                prompt = if (messages.isEmpty()) "Ask about music" else "Ask a follow-up",
+                mode = mode,
+                onModeChange = chatManager?.let { it::selectChatMode },
+                onVoice = onSwitchToVoice,
+                busy = isThinking,
+                onSend = sendCurrentDraft,
+                onStop = if (responding) chatManager?.let { it::stopChatResponse } else null
+            )
         }
     }
 
@@ -1097,108 +992,18 @@ fun AgentChatTabContent(
 @Composable
 private fun LiveReasoningStream(steps: List<AgentReasoningStep>) {
     val colors = LocalAdaptiveTheme.current
-    val primaryAccent = colors.primaryAccent
-    val secondaryAccent = colors.secondaryAccent
-
-    val infiniteTransition = rememberInfiniteTransition(label = "live_reason_shimmer")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(720, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "reason_pulse"
-    )
-
-    val safeSteps = if (steps.isNotEmpty()) {
-        steps
-    } else {
-        listOf(AgentReasoningStep("Reasoning across TuneMind…", isCompleted = false))
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .animateContentSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    val step = steps.lastOrNull { !it.isCompleted } ?: steps.lastOrNull()
+    Row(
+        modifier = Modifier.padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(primaryAccent.copy(alpha = 0.14f + 0.12f * pulseAlpha)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = primaryAccent,
-                    modifier = Modifier.size(12.dp)
-                )
-            }
-            Text(
-                text = "TuneMind",
-                color = colors.textMuted,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.3.sp
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            safeSteps.forEach { step ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
-                    if (step.isCompleted) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = primaryAccent.copy(alpha = 0.72f),
-                            modifier = Modifier.size(13.dp)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(13.dp)
-                                .clip(CircleShape)
-                                .background(secondaryAccent.copy(alpha = 0.18f * pulseAlpha)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(primaryAccent.copy(alpha = pulseAlpha))
-                            )
-                        }
-                    }
-                    Text(
-                        text = step.label,
-                        color = if (step.isCompleted) {
-                            colors.textMuted
-                        } else {
-                            colors.primaryText.copy(alpha = 0.65f + 0.35f * pulseAlpha)
-                        },
-                        fontSize = 12.5.sp,
-                        fontWeight = if (step.isCompleted) FontWeight.Normal else FontWeight.Medium,
-                        lineHeight = 18.sp
-                    )
-                }
-            }
-        }
+        CircularProgressIndicator(
+            modifier = Modifier.size(14.dp),
+            color = colors.primaryAccent,
+            strokeWidth = 2.dp
+        )
+        Text(step?.label ?: "Working on your reply…", color = colors.secondaryText, fontSize = 13.sp)
     }
 }
 
@@ -1307,13 +1112,9 @@ private fun ChatBranchActions(
     if (siblings.size < 2) return
     val index = siblings.indexOfFirst { it.id == messageId }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(enabled = enabled && index > 0, onClick = { choose(siblings[index - 1].id) }) {
-            Text("Previous")
-        }
-        Text("${index + 1} / ${siblings.size}", color = LocalAdaptiveTheme.current.secondaryText)
-        TextButton(enabled = enabled && index < siblings.lastIndex, onClick = { choose(siblings[index + 1].id) }) {
-            Text("Next")
-        }
+        ChatActionIcon(Icons.Rounded.ChevronLeft, "Previous version", { choose(siblings[index - 1].id) }, enabled = enabled && index > 0)
+        Text("${index + 1} / ${siblings.size}", color = LocalAdaptiveTheme.current.secondaryText, fontSize = 12.sp)
+        ChatActionIcon(Icons.Rounded.ChevronRight, "Next version", { choose(siblings[index + 1].id) }, enabled = enabled && index < siblings.lastIndex)
     }
 }
 
@@ -1469,6 +1270,7 @@ private fun MarkdownChatText(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val numberedItem = remember { Regex("^\\d+\\.\\s+.+$") }
     val lines = remember(markdown) {
         markdown.replace("\r\n", "\n").lines()
     }
@@ -1497,7 +1299,7 @@ private fun MarkdownChatText(
                         color = primaryTextColor,
                         fontSize = if (levelPrefixLen == 2) 17.sp else 15.5.sp,
                         fontWeight = FontWeight.Bold,
-                        lineHeight = 23.sp,
+                        lineHeight = 24.sp,
                         modifier = Modifier.padding(top = 4.dp, bottom = 1.dp)
                     )
                     idx++
@@ -1514,21 +1316,21 @@ private fun MarkdownChatText(
                         Text(
                             text = "•",
                             color = accentColor,
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            lineHeight = 23.sp
+                            lineHeight = 24.sp
                         )
                         Text(
                             text = parseInlineMarkdown(bulletBody, primaryTextColor, accentColor),
                             color = primaryTextColor,
-                            fontSize = 15.sp,
-                            lineHeight = 23.sp,
+                            fontSize = 16.sp,
+                            lineHeight = 24.sp,
                             modifier = Modifier.weight(1f)
                         )
                     }
                     idx++
                 }
-                Regex("^\\d+\\.\\s+.+$").matches(trimmed) -> {
+                numberedItem.matches(trimmed) -> {
                     val dotPos = trimmed.indexOf('.')
                     val numPrefix = trimmed.substring(0, dotPos + 1)
                     val itemBody = trimmed.substring(dotPos + 1).trim()
@@ -1544,13 +1346,13 @@ private fun MarkdownChatText(
                             color = secondaryTextColor,
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            lineHeight = 23.sp
+                            lineHeight = 24.sp
                         )
                         Text(
                             text = parseInlineMarkdown(itemBody, primaryTextColor, accentColor),
                             color = primaryTextColor,
-                            fontSize = 15.sp,
-                            lineHeight = 23.sp,
+                            fontSize = 16.sp,
+                            lineHeight = 24.sp,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1567,7 +1369,7 @@ private fun MarkdownChatText(
                             nextTrim.startsWith("- ") ||
                             nextTrim.startsWith("* ") ||
                             nextTrim.startsWith("• ") ||
-                            Regex("^\\d+\\.\\s+.+$").matches(nextTrim)
+                            numberedItem.matches(nextTrim)
                         ) {
                             break
                         }
@@ -1577,8 +1379,8 @@ private fun MarkdownChatText(
                     Text(
                         text = parseInlineMarkdown(paragraphLines.joinToString(" "), primaryTextColor, accentColor),
                         color = primaryTextColor,
-                        fontSize = 15.sp,
-                        lineHeight = 23.sp
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp
                     )
                     idx = nextIdx
                 }
@@ -1595,6 +1397,21 @@ private fun parseInlineMarkdown(
     var i = 0
     while (i < text.length) {
         when {
+            text[i] == '[' -> {
+                val labelEnd = text.indexOf("](", i + 1)
+                val urlEnd = if (labelEnd > i + 1) text.indexOf(')', labelEnd + 2) else -1
+                val url = if (urlEnd > labelEnd + 2) text.substring(labelEnd + 2, urlEnd) else ""
+                val host = android.net.Uri.parse(url).host
+                if (url.startsWith("https://") && !host.isNullOrBlank() && url.none(Char::isWhitespace)) {
+                    withLink(LinkAnnotation.Url(url, TextLinkStyles(style = SpanStyle(
+                        color = accentColor, textDecoration = TextDecoration.Underline
+                    )))) { append(text.substring(i + 1, labelEnd)) }
+                    i = urlEnd + 1
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
             text.startsWith("**", i) -> {
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
@@ -1722,192 +1539,69 @@ private fun CompletedReasoningTracePill(steps: List<String>) {
 }
 
 @Composable
-private fun StitchCompactSongCard(
+private fun ChatTrackResultRow(
     track: PlaylistTrackInput,
     defaultPlayerName: String,
-    isSaved: Boolean = false,
-    onSave: (() -> Unit)? = null,
-    onConfirmMatch: (() -> Unit)? = null,
+    isSaved: Boolean,
+    onSave: (() -> Unit)?,
     onPlay: () -> Unit,
     onChoosePlayer: () -> Unit,
-    onCardTap: () -> Unit
+    onAsk: (() -> Unit)?,
+    onConfirmMatch: (() -> Unit)?,
+    onPreview: (() -> Unit)?,
+    previewPlaying: Boolean,
+    additionalActions: @Composable ColumnScope.(() -> Unit) -> Unit
 ) {
-    val context = LocalContext.current
     val colors = LocalAdaptiveTheme.current
-    val primaryAccent = colors.primaryAccent
-    val onPrimaryAccent = adaptiveOnAccentColor(primaryAccent)
-    val glassFill = colors.cardSurface.copy(alpha = 0.72f)
-    val glassBorder = colors.border.copy(alpha = 0.50f)
+    val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
+    val close = { menuOpen = false }
+    val media = rememberResolvedTrackMedia(track.title, track.artist, spotifyUri = track.spotify_uri,
+        fallbackAlbumArtUrl = track.album_art_url)
+    val artwork = track.album_art_url?.takeIf { it.isNotBlank() } ?: media.albumArtUrl
+    val inferred = track.is_ai_inferred || track.provenance_label.equals("AI-inferred", ignoreCase = true)
 
-    val resolvedMedia = rememberResolvedTrackMedia(
-        title = track.title,
-        artist = track.artist,
-        spotifyUri = track.spotify_uri,
-        fallbackAlbumArtUrl = track.album_art_url
-    )
-    val effectiveArt = track.album_art_url?.takeIf { it.isNotBlank() } ?: resolvedMedia.albumArtUrl
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(glassFill)
-            .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
-            .clickable { onCardTap() }
-            .padding(12.dp)
-    ) {
-        if (!effectiveArt.isNullOrBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(effectiveArt)
-                    .size(144)
-                    .build(),
-                contentDescription = "${track.title} artwork",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.elevatedSurface)
-                    .border(1.dp, glassBorder, RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = primaryAccent,
-                    modifier = Modifier.size(22.dp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)).background(colors.elevatedSurface),
+            contentAlignment = Alignment.Center) {
+            if (artwork.isNullOrBlank()) {
+                Icon(Icons.Rounded.MusicNote, null, tint = colors.primaryAccent, modifier = Modifier.size(21.dp))
+            } else {
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(artwork).size(126).build(),
+                    contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
                 )
             }
         }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = track.title,
-                    color = colors.primaryText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (track.is_ai_inferred || track.provenance_label.equals("AI-inferred", ignoreCase = true)) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.warning.copy(alpha = 0.16f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "AI-inferred",
-                            color = colors.warning,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                } else if (!track.spotify_uri.isNullOrBlank() || defaultPlayerName.contains("Spotify", ignoreCase = true)) {
-                    SpotifyAttributionBadge()
-                }
+        Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(track.title, color = colors.primaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val details = listOfNotNull(track.artist.takeIf { it.isNotBlank() },
+                track.reason?.takeIf { it.isNotBlank() } ?: track.genre?.takeIf { it.isNotBlank() })
+            if (details.isNotEmpty()) {
+                Text(details.joinToString(" · "), color = colors.secondaryText, fontSize = 13.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            val subline = listOfNotNull(
-                track.artist.takeIf { it.isNotBlank() },
-                track.reason?.takeIf { it.isNotBlank() } ?: track.genre?.takeIf { it.isNotBlank() }
-            ).joinToString(" · ").ifBlank { "Verified Track" }
-            Text(
-                text = subline,
-                color = colors.secondaryText,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (inferred) {
+                Text("Possible match", color = colors.warning, fontSize = 12.sp)
+            } else if (!track.spotify_uri.isNullOrBlank() || defaultPlayerName.contains("Spotify", ignoreCase = true)) {
+                SpotifyAttributionBadge()
+            }
         }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (onConfirmMatch != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.success.copy(alpha = 0.16f))
-                        .border(1.dp, colors.success.copy(alpha = 0.48f), CircleShape)
-                        .clickable { onConfirmMatch() }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "That's it",
-                        color = colors.success,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+        ChatActionIcon(Icons.Rounded.PlayArrow, "Play ${track.title}", onPlay, tint = colors.primaryAccent)
+        Box {
+            ChatActionIcon(Icons.Rounded.MoreHoriz, "Options for ${track.title}", { menuOpen = true })
+            ChatActionsMenu(menuOpen, close) {
+                onConfirmMatch?.let { confirm -> ChatMenuItem("That’s it") { close(); confirm() } }
+                onPreview?.let { preview ->
+                    ChatMenuItem(if (previewPlaying) "Stop preview" else "Preview") { close(); preview() }
                 }
-            }
-            if (onSave != null) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(if (isSaved) Color(0xFFFB7185).copy(alpha = 0.16f) else glassFill)
-                        .border(1.dp, if (isSaved) Color(0xFFFB7185).copy(alpha = 0.45f) else glassBorder, CircleShape)
-                        .clickable { onSave() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        contentDescription = if (isSaved) "Saved" else "Save ${track.title}",
-                        tint = if (isSaved) Color(0xFFFB7185) else colors.secondaryText,
-                        modifier = Modifier.size(16.dp)
-                    )
+                onSave?.let { save ->
+                    ChatMenuItem(if (isSaved) "Saved" else "Save song", enabled = !isSaved) { close(); save() }
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(primaryAccent)
-                    .clickable { onPlay() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Play ${track.title}",
-                    tint = onPrimaryAccent,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(glassFill)
-                    .border(1.dp, glassBorder, CircleShape)
-                    .clickable { onChoosePlayer() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = "Switch player for ${track.title}",
-                    tint = colors.secondaryText,
-                    modifier = Modifier.size(16.dp)
-                )
+                ChatMenuItem("Choose player") { close(); onChoosePlayer() }
+                onAsk?.let { ask -> ChatMenuItem("Ask about this song") { close(); ask() } }
+                additionalActions(close)
             }
         }
     }

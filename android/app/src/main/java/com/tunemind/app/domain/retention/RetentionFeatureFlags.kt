@@ -40,7 +40,7 @@ object RetentionFeatureFlags {
         KEY_FRESH_RESTING_WIDGET to true,
         KEY_SUNDAY_WRAP_WIDGET to true,
         KEY_TIME_MACHINE to true,
-        KEY_MUSICAL_COMPATIBILITY to true,
+        KEY_MUSICAL_COMPATIBILITY to false,
         KEY_PRIVATE_MUSIC_CIRCLES to false, // Ready foundation; opt-in toggle for beta/launch
         KEY_ARTIST_JOURNEY to true,
         KEY_ARTIST_COMMUNITY_FOUNDATIONS to true,

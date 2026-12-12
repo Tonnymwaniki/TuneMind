@@ -3,6 +3,7 @@ package com.tunemind.app.ui.components
 import android.graphics.drawable.ColorDrawable
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,11 +29,13 @@ import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 /**
  * True edge-to-edge full-screen feature window for Sunday Wrap, Listening Studio, and Listening Health.
- * Configures the Android dialog window to MATCH_PARENT with zero margins/dimming so no underlying
- * screen details ever peek through.
+ * Configures the Android dialog window to cover the entire physical screen with an opaque background
+ * so underlying screens (such as Stats) never peek through at the bottom navigation bar.
  */
 @Composable
 fun StudioFeatureWindow(onBack: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    val theme = LocalAdaptiveTheme.current
+    val opaqueBgArgb = theme.primaryBackground.toArgb()
     Dialog(
         onDismissRequest = onBack,
         properties = DialogProperties(
@@ -44,17 +48,28 @@ fun StudioFeatureWindow(onBack: () -> Unit, content: @Composable BoxScope.() -> 
         SideEffect {
             dialogWindow?.let { win ->
                 win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                win.attributes = win.attributes.apply {
+                    width = WindowManager.LayoutParams.MATCH_PARENT
+                    height = WindowManager.LayoutParams.MATCH_PARENT
+                }
+                win.decorView.setPadding(0, 0, 0, 0)
+                win.setBackgroundDrawable(ColorDrawable(opaqueBgArgb))
                 win.setDimAmount(0f)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                win.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                win.addFlags(
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                )
                 win.statusBarColor = android.graphics.Color.TRANSPARENT
-                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                win.navigationBarColor = opaqueBgArgb
                 WindowCompat.setDecorFitsSystemWindows(win, false)
             }
         }
         StudioAmbientBackground(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(theme.primaryBackground),
             content = content
         )
     }

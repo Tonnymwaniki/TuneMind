@@ -40,7 +40,6 @@ import com.tunemind.app.service.TuneMindListenerService
 import com.tunemind.app.ui.AppHolder
 import com.tunemind.app.ui.components.FloatingGlassDock
 import com.tunemind.app.ui.onboarding.OnboardingScreen
-import com.tunemind.app.ui.retention.CompatibilityScreen
 import com.tunemind.app.ui.retention.MusicTimeMachineScreen
 import com.tunemind.app.ui.screens.DopamineVaultScreen
 import com.tunemind.app.ui.screens.FlowOverviewDestination
@@ -1833,10 +1832,11 @@ open class MainActivity : ComponentActivity() {
                                 },
                                 onOrbTapped = toggleRealtimeVoiceOrb,
                                 onLaunchDopamineCapsule = {
-                                    agentVoiceManager.launchDopamineCapsuleBriefing(
-                                        capsule = dopamineCapsule,
-                                        targetPlayer = selectedTargetPlayer
-                                    )
+                                    val lead = dopamineCapsule.tracks.firstOrNull()
+                                    if (lead != null) {
+                                        playAnyTrack(lead.title, lead.artist, lead.spotifyUri, selectedTargetPlayer)
+                                    }
+                                    showNowPlayingScreen = true
                                 },
                                 onCycleAtmospherePalette = {
                                     vm.cycleAtmospherePalette()
@@ -2107,9 +2107,6 @@ open class MainActivity : ComponentActivity() {
                 when (flowDestination) {
                     FlowOverviewDestination.TIME_MACHINE -> MusicTimeMachineScreen(
                         onPlayTrack = { title, artist -> playAnyTrack(title, artist, null, "") },
-                        onBack = { flowDestination = null }
-                    )
-                    FlowOverviewDestination.COMPATIBILITY -> CompatibilityScreen(
                         onBack = { flowDestination = null }
                     )
                     FlowOverviewDestination.PLAYBACK_OUTPUT -> FlowPlaybackOutputScreen(

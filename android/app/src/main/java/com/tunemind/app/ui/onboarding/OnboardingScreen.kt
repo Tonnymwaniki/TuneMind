@@ -41,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -63,6 +65,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tunemind.app.R
+import com.tunemind.app.ui.theme.TuneMindRadii
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.auth.TuneMindUserSession
 import com.tunemind.app.ui.components.SoftGlassCard
@@ -316,12 +319,9 @@ private fun AuthLoginStep(
     var isSwitchingSavedAccount by remember { mutableStateOf(false) }
 
     var showEmailSheet by remember { mutableStateOf(false) }
-    var showGoogleConfirmSheet by remember { mutableStateOf(false) }
     var isNativeGoogleSigningIn by remember { mutableStateOf(false) }
     var awaitingGoogleOAuthCallback by remember { mutableStateOf(false) }
     var googleLaunchStartedAtMs by remember { mutableStateOf(0L) }
-    var selectedGoogleEmail by remember { mutableStateOf("") }
-    var selectedGoogleName by remember { mutableStateOf("") }
 
     LaunchedEffect(session.lastAuthCompletedAtMs, awaitingGoogleOAuthCallback) {
         if (awaitingGoogleOAuthCallback && session.lastAuthCompletedAtMs > googleLaunchStartedAtMs) {
@@ -358,46 +358,6 @@ private fun AuthLoginStep(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val googleAccountPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val pickedEmail = result.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)?.trim()
-        if (!pickedEmail.isNullOrBlank()) {
-            selectedGoogleEmail = pickedEmail
-            val derivedName = pickedEmail.substringBefore("@")
-                .replace(".", " ")
-                .replace("_", " ")
-                .split(" ")
-                .filter { it.isNotBlank() }
-                .joinToString(" ") { part ->
-                    part.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-                }
-            selectedGoogleName = derivedName.ifBlank { "TuneMind Listener" }
-            showGoogleConfirmSheet = true
-        }
-    }
-
-    fun launchGoogleAccountPicker() {
-        authError = null
-        authInfoNotice = null
-        authManager.clearLastAuthError()
-        try {
-            @Suppress("DEPRECATION")
-            val chooseIntent = android.accounts.AccountManager.newChooseAccountIntent(
-                null,
-                null,
-                arrayOf("com.google"),
-                null,
-                null,
-                null,
-                null
-            )
-            googleAccountPickerLauncher.launch(chooseIntent)
-        } catch (_: Exception) {
-            showGoogleConfirmSheet = true
-        }
     }
 
     fun submitEmailAuth() {
@@ -508,14 +468,14 @@ private fun AuthLoginStep(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Real Product Preview Container (#120A24 elevated surface, zero 1dp outer border)
+            // Real Product Preview Container (elevated surface, concentric inner geometry)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(TuneMindRadii.lg))
                     .background(Color(0xFF120A24))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -551,7 +511,7 @@ private fun AuthLoginStep(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(TuneMindRadii.concentricInnerShape(TuneMindRadii.lg, 12.dp))
                         .background(Color(0xFF1A1033))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -666,9 +626,16 @@ private fun AuthLoginStep(
                             .clickable(enabled = !isSwitchingSavedAccount) {
                                 isSwitchingSavedAccount = true
                                 scope.launch {
-                                    authManager.switchToAccount(primarySaved)
+                                    val result = authManager.switchToAccount(primarySaved)
                                     isSwitchingSavedAccount = false
-                                    onContinue()
+                                    if (result.isSuccess) onContinue() else {
+                                        authError = result.exceptionOrNull()?.message
+                                        if (primarySaved.provider == "EMAIL") {
+                                            emailInput = primarySaved.email
+                                            isSignUpMode = false
+                                            showEmailSheet = true
+                                        }
+                                    }
                                 }
                             }
                     ) {
@@ -734,7 +701,7 @@ private fun AuthLoginStep(
                                         if (launched) {
                                             awaitingGoogleOAuthCallback = true
                                         } else {
-                                            launchGoogleAccountPicker()
+                                            authError = "Unable to open Google sign-in. Try again or use email."
                                         }
                                     }
                                     is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.Failed -> {
@@ -743,7 +710,7 @@ private fun AuthLoginStep(
                                 }
                             }
                         } else {
-                            launchGoogleAccountPicker()
+                            authError = "Google sign-in is unavailable. Use email to continue."
                         }
                     },
                     interactionSource = googleBtnInteraction,
@@ -795,12 +762,12 @@ private fun AuthLoginStep(
                     TextButton(
                         onClick = {
                             awaitingGoogleOAuthCallback = false
-                            launchGoogleAccountPicker()
+                            authInfoNotice = "Choose Continue with Google to try again."
                         },
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) {
                         Text(
-                            text = "Browser didn't return? Pick Google account on device",
+                            text = "Cancel browser sign-in",
                             color = Color(0xFF38BDF8),
                             fontSize = 12.sp
                         )
@@ -812,6 +779,19 @@ private fun AuthLoginStep(
                         text = authError!!,
                         color = Color(0xFFFF6B81),
                         fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
+                    )
+                }
+
+                if (!showEmailSheet && !authInfoNotice.isNullOrBlank()) {
+                    Text(
+                        text = authInfoNotice!!,
+                        color = Color(0xFF34D399),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -929,6 +909,8 @@ private fun AuthLoginStep(
 
     if (showEmailSheet) {
         val emailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val nameFocusRequester = remember { FocusRequester() }
+        val passwordFocusRequester = remember { FocusRequester() }
         ModalBottomSheet(
             onDismissRequest = { showEmailSheet = false },
             sheetState = emailSheetState,
@@ -977,6 +959,12 @@ private fun AuthLoginStep(
                         keyboardType = KeyboardType.Email,
                         imeAction = ImeAction.Next
                     ),
+                    keyboardActions = KeyboardActions(
+                        onNext = {
+                            if (isSignUpMode) nameFocusRequester.requestFocus()
+                            else passwordFocusRequester.requestFocus()
+                        }
+                    ),
                     shape = RoundedCornerShape(16.dp),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
@@ -993,9 +981,14 @@ private fun AuthLoginStep(
                         label = { Text("Display name (optional)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(
+                            onNext = { passwordFocusRequester.requestFocus() }
+                        ),
                         shape = RoundedCornerShape(16.dp),
                         colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(nameFocusRequester)
                     )
                 }
 
@@ -1031,7 +1024,9 @@ private fun AuthLoginStep(
                     ),
                     shape = RoundedCornerShape(16.dp),
                     colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(passwordFocusRequester)
                 )
 
                 if (!isSignUpMode) {
@@ -1105,6 +1100,32 @@ private fun AuthLoginStep(
                                 fontSize = 12.5.sp,
                                 lineHeight = 17.sp,
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.padding(start = 48.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Read Terms",
+                                color = Color(0xFF38BDF8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onOpenLegal(1) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                            Text(
+                                text = "Read Privacy Policy",
+                                color = Color(0xFF38BDF8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onOpenLegal(0) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -1193,124 +1214,7 @@ private fun AuthLoginStep(
         }
     }
 
-    if (showGoogleConfirmSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showGoogleConfirmSheet = false },
-            sheetState = sheetState,
-            containerColor = theme.cardSurface,
-            contentColor = Color(0xFFF8FAFC),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.22f)) }
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                Text(
-                    text = "Continue with Google",
-                    color = Color(0xFFF8FAFC),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF10B981).copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = selectedGoogleEmail.firstOrNull()?.uppercase() ?: "G",
-                            color = Color(0xFF10B981),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selectedGoogleName.ifBlank { selectedGoogleEmail.substringBefore("@").ifBlank { "Google Account" } },
-                            color = Color(0xFFF8FAFC),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (selectedGoogleEmail.isNotBlank()) {
-                            Text(
-                                text = selectedGoogleEmail,
-                                color = Color.White.copy(alpha = 0.62f),
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-                }
-
-                if (selectedGoogleEmail.isBlank()) {
-                    OutlinedTextField(
-                        value = selectedGoogleEmail,
-                        onValueChange = { selectedGoogleEmail = it },
-                        label = { Text("Google email") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email,
-                            imeAction = ImeAction.Done
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                StudioHairlineDivider()
-
-                Button(
-                    onClick = {
-                        val finalEmail = selectedGoogleEmail.trim().ifBlank { "listener@gmail.com" }
-                        val finalName = selectedGoogleName.trim().ifBlank { finalEmail.substringBefore("@") }
-                        authManager.completeOnDeviceGoogleSignIn(finalEmail, finalName)
-                        showGoogleConfirmSheet = false
-                        onContinue()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFF8FAFC),
-                        contentColor = Color(0xFF07090E)
-                    ),
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                ) {
-                    Text(
-                        text = if (selectedGoogleName.isNotBlank()) "Continue as $selectedGoogleName" else "Sign in with Google",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp
-                    )
-                }
-
-                TextButton(
-                    onClick = {
-                        showGoogleConfirmSheet = false
-                        launchGoogleAccountPicker()
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Text(
-                        text = "Use a different account",
-                        color = Color.White.copy(alpha = 0.64f),
-                        fontSize = 14.sp
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -63,10 +63,7 @@ import com.tunemind.app.domain.wrap.WrapPublicShareClient
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.domain.wrap.WrapShareExporter
 import com.tunemind.app.domain.wrap.WrapSharePrivacyConfig
-import com.tunemind.app.domain.wrap.WrapVideoStatusExporter
 import com.tunemind.app.domain.wrap.WrapVisualType
-import com.tunemind.app.ui.components.MagicalSegmentedTabs
-import com.tunemind.app.ui.components.MagicalTabItem
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.launch
 
@@ -93,7 +90,6 @@ fun WrapDropsStudioPanel() {
     var loading by remember { mutableStateOf(true) }
     var snapshot by remember { mutableStateOf<LoadedWrapSnapshot?>(null) }
     var isExporting by remember { mutableStateOf(false) }
-    var isExportingVideo by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var showFullStory by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
@@ -127,17 +123,42 @@ fun WrapDropsStudioPanel() {
     val amber = theme.primaryAccent
     val whatsAppGreen = theme.success
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Sunday · Monthly · Yearly switcher right at the top
-        MagicalSegmentedTabs(
-            tabs = listOf(
-                MagicalTabItem("Sunday", amber),
-                MagicalTabItem("Monthly", theme.primaryAccent),
-                MagicalTabItem("Yearly", theme.secondaryAccent),
-            ),
-            selectedIndex = selectedTabIndex,
-            onSelectTab = { selectedTabIndex = it },
-        )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Minimal editorial period selector (Sunday · Monthly · Yearly) — avoids double tab bar clutter
+        val periodLabels = listOf("Sunday", "Monthly", "Yearly")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            periodLabels.forEachIndexed { idx, label ->
+                val selected = selectedTabIndex == idx
+                Surface(
+                    shape = CircleShape,
+                    color = if (selected) amber.copy(alpha = 0.18f) else theme.cardSurface,
+                    border = if (selected) BorderStroke(1.dp, amber.copy(alpha = 0.65f)) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .clickable { selectedTabIndex = idx },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) amber else theme.secondaryText,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
 
         // Period summary + Play Full Story / Refresh row
         snapshot?.let { snap ->
@@ -208,15 +229,19 @@ fun WrapDropsStudioPanel() {
                     com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveNextDropCountdown(selectedType)
                 }
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = theme.border,
-                    border = BorderStroke(1.dp, amber.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = theme.cardSurface,
+                    border = BorderStroke(1.dp, amber.copy(alpha = 0.28f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 380.dp),
                 ) {
                     Column(
-                        modifier = Modifier.padding(22.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = amber, modifier = Modifier.size(30.dp))
                         Surface(
@@ -305,65 +330,15 @@ fun WrapDropsStudioPanel() {
                     }
                 }
 
-                // Viral Share Dock (WhatsApp + Customize/Privacy/Public Link + IG/All Apps + Save PNG)
+                // Photo Card Share Dock (WhatsApp Photo + Customize/Privacy + All Apps + Save PNG)
                 val currentCard = activeCard ?: cards.first()
                 val currentSnap = snapshot!!
                 val defaultPrivacy = remember { WrapSharePrivacyConfig() }
-                val anthemLine = currentSnap.payload.topSongTitle?.let { t ->
-                    val artistPart = currentSnap.payload.topSongArtist?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
-                    "My #1 track: $t$artistPart 🎵\n"
-                }.orEmpty()
-                val shareCaption = "${anthemLine}My ${currentSnap.payload.period.label} on TuneMind — Your music. Your story. https://tunemind.co"
+                val shareCaption = "My ${currentSnap.payload.period.label} on TuneMind — Your music. Your story. https://tunemind.co"
 
                 Button(
                     onClick = {
-                        if (isExporting || isExportingVideo) return@Button
-                        isExportingVideo = true
-                        feedback = "Rendering 15s MP4 Status with your #1 track…"
-                        scope.launch {
-                            val result = WrapVideoStatusExporter.exportStatusVideoToCacheUri(
-                                context = context,
-                                card = currentCard,
-                                period = currentSnap.payload.period,
-                                dna = currentSnap.payload.dna,
-                                topSongTitle = currentSnap.payload.topSongTitle,
-                                topSongArtist = currentSnap.payload.topSongArtist,
-                                topSongPreviewUrl = currentSnap.payload.topSongPreviewUrl,
-                                config = defaultPrivacy,
-                            )
-                            isExportingVideo = false
-                            if (result != null) {
-                                feedback = if (result.includesAudio) {
-                                    "15s MP4 Status ready with #1 track audio!"
-                                } else {
-                                    "15s MP4 Status ready (preview audio unavailable for this track)."
-                                }
-                                WrapPublicShareClient.trackGrowthEvent(context, "video_status_exported", currentSnap.payload.period.type, currentCard.category)
-                                WrapShareExporter.shareVideoToWhatsApp(context, result.uri, shareCaption)
-                            } else {
-                                feedback = "Could not render MP4 video — try the PNG card below."
-                            }
-                        }
-                    },
-                    enabled = !isExporting && !isExportingVideo,
-                    colors = ButtonDefaults.buttonColors(containerColor = whatsAppGreen),
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Movie, contentDescription = null, tint = theme.primaryBackground, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (isExportingVideo) "Rendering 15s MP4 with Sound…" else "Share Video Status (MP4 + #1 Song)",
-                        color = theme.primaryBackground,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        if (isExporting || isExportingVideo) return@OutlinedButton
+                        if (isExporting) return@Button
                         isExporting = true
                         feedback = null
                         scope.launch {
@@ -380,23 +355,23 @@ fun WrapDropsStudioPanel() {
                                 WrapPublicShareClient.trackGrowthEvent(context, "sharesheet_opened", currentSnap.payload.period.type, currentCard.category)
                                 WrapShareExporter.shareToWhatsApp(context, uri, shareCaption)
                             } else {
-                                feedback = "Could not render card image — please try again."
+                                feedback = "Could not render card photo — please try again."
                             }
                         }
                     },
-                    enabled = !isExporting && !isExportingVideo,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, whatsAppGreen.copy(alpha = 0.55f)),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    enabled = !isExporting,
+                    colors = ButtonDefaults.buttonColors(containerColor = whatsAppGreen),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, tint = whatsAppGreen, modifier = Modifier.size(17.dp))
+                    Icon(Icons.Rounded.Share, contentDescription = null, tint = theme.primaryBackground, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isExporting) "Rendering 9:16 PNG…" else "Share Image Card (PNG) to WhatsApp",
-                        color = theme.primaryText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = if (isExporting) "Preparing Card Photo…" else "Share Card Photo to WhatsApp",
+                        color = theme.primaryBackground,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
                     )
                 }
 
@@ -527,12 +502,15 @@ private fun WrapDropCarouselCard(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = theme.cardSurface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
-        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.36f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 390.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 390.dp)
                 .background(
                     Brush.verticalGradient(
                         listOf(
@@ -541,8 +519,8 @@ private fun WrapDropCarouselCard(
                         )
                     )
                 )
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(22.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

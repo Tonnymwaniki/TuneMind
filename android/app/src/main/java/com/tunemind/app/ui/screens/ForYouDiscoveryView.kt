@@ -11,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +48,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,10 +96,10 @@ fun LazyListScope.forYouDiscoveryItems(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 14.dp)
-                    .clickable(onClick = onUpgrade)
+                    .clickable(onClick = onUpgrade),
+                contentPadding = PaddingValues(18.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
@@ -164,12 +169,15 @@ fun LazyListScope.forYouDiscoveryItems(
                 if (loading) {
                     com.tunemind.app.ui.components.TuneMindShimmerTrackSkeletonList(
                         count = 5,
-                        modifier = Modifier.padding(vertical = 6.dp)
+                        modifier = Modifier.padding(vertical = 6.dp).semantics {
+                            contentDescription = "Loading today's picks"
+                            liveRegion = LiveRegionMode.Polite
+                        }
                     )
                 } else if (!isOnline) {
                     com.tunemind.app.ui.components.TuneMindInlineStateCard(
                         title = "You're offline",
-                        message = "Daily AI picks need an internet connection to sync. Your Fresh, Resting & local history still work offline.",
+                        message = "Connect to the internet to sync your daily picks.",
                         isOffline = true,
                         actionLabel = "Try again",
                         onAction = onSync,
@@ -178,7 +186,7 @@ fun LazyListScope.forYouDiscoveryItems(
                 } else if (syncError != null) {
                     com.tunemind.app.ui.components.TuneMindInlineStateCard(
                         title = "Couldn't load today's picks",
-                        message = "Something interrupted the sync. Tap below to refresh your ${mode.name.lowercase()} drop.",
+                        message = "Try syncing again to load the ${mode.name.lowercase()} drop.",
                         isOffline = false,
                         actionLabel = "Retry",
                         onAction = onSync,
@@ -186,8 +194,8 @@ fun LazyListScope.forYouDiscoveryItems(
                     )
                 } else {
                     com.tunemind.app.ui.components.TuneMindInlineStateCard(
-                        title = "No picks in this mode yet",
-                        message = "Tap sync to fetch your 5 ${mode.name.lowercase()} recommendations for today.",
+                        title = "No ${mode.name.lowercase()} picks yet",
+                        message = "New picks are available to sync from midnight.",
                         isOffline = false,
                         actionLabel = "Sync picks",
                         onAction = onSync,
@@ -305,8 +313,11 @@ private fun WildcardCard(onPlay: (String, String) -> Unit) {
         delay((next.toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(1_000))
         load(false, selectedRegion)
     }
-    SoftGlassCard(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    SoftGlassCard(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, null, tint = theme.secondaryAccent, modifier = Modifier.size(20.dp))
                 Text("Wildcard", color = theme.primaryText, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)

@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.tunemind.app.ui.theme.rememberReducedMotion
 
 object TuneMindSprings {
     fun <T> snappy() = spring<T>(
@@ -29,11 +30,14 @@ object TuneMindSprings {
 /**
  * Adds a tactile 0.96f spring press-down scale driven by [interactionSource]
  * without interfering with Material 3 Button ripples or accessibility touch targets.
+ * Respects reduced-motion preferences.
  */
 fun Modifier.tactilePressScale(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.96f
 ): Modifier = composed {
+    val reducedMotion = rememberReducedMotion()
+    if (reducedMotion) return@composed this
     val isPressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
@@ -52,16 +56,17 @@ fun Modifier.bouncyClickable(
     onClick: () -> Unit
 ): Modifier = composed {
     val haptics = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotion()
     var isPressed by remember { mutableStateOf(false) }
     val scaleState = animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else 1f,
+        targetValue = if (!reducedMotion && isPressed) 0.95f else 1f,
         animationSpec = TuneMindSprings.expressive(),
         label = "BouncySquish"
     )
 
     this
         .graphicsLayer {
-            val s = scaleState.value
+            val s = if (reducedMotion) 1f else scaleState.value
             scaleX = s
             scaleY = s
         }

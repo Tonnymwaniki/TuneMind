@@ -78,16 +78,21 @@ class WeeklyShareDropWorker(
             runCatching { wrapRepo.getOrGenerateWrap(sundayPeriod) }.getOrNull()
         } else null
 
-        // Pre-generate Monthly (days 1..3) and Yearly (Jan 1..5) right after midnight too
+        // Pre-generate Monthly (end-of-month evening or days 1..3 catch-up)
+        // and Yearly (Dec 31 evening or Jan 1..7 catch-up)
+        val lastDayOfMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val isMonthEndWindow = (dayOfMonth == lastDayOfMonth && hour >= 18) || dayOfMonth in 1..3
+        val isYearEndWindow = (month == 12 && dayOfMonth == 31 && hour >= 18) || (month == 1 && dayOfMonth in 1..7)
+
         val monthlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedMonthlyWrap()
         val monthKey = monthlyPeriod.periodKey
-        val generatedMonthly = if (dayOfMonth in 1..3 && prefs.getString(KEY_LAST_MONTHLY_KEY, "") != monthKey) {
+        val generatedMonthly = if (isMonthEndWindow && prefs.getString(KEY_LAST_MONTHLY_KEY, "") != monthKey) {
             runCatching { wrapRepo.getOrGenerateWrap(monthlyPeriod) }.getOrNull()
         } else null
 
         val yearlyPeriod = com.tunemind.app.domain.wrap.WrapPeriodResolver.resolveLatestCompletedYearlyWrap()
         val yearKey = yearlyPeriod.periodKey
-        val generatedYearly = if (month == Calendar.JANUARY && dayOfMonth in 1..5 && prefs.getString(KEY_LAST_YEARLY_KEY, "") != yearKey) {
+        val generatedYearly = if (isYearEndWindow && prefs.getString(KEY_LAST_YEARLY_KEY, "") != yearKey) {
             runCatching { wrapRepo.getOrGenerateWrap(yearlyPeriod) }.getOrNull()
         } else null
 
@@ -111,8 +116,8 @@ class WeeklyShareDropWorker(
         }
 
         if (generatedMonthly != null &&
-            dayOfMonth in 1..3 &&
-            hour >= 9 &&
+            isMonthEndWindow &&
+            (dayOfMonth == lastDayOfMonth || hour >= 9) &&
             AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx)
         ) {
             postDropNotification(
@@ -125,10 +130,9 @@ class WeeklyShareDropWorker(
         }
 
         if (generatedYearly != null &&
-            month == Calendar.JANUARY &&
-            dayOfMonth in 1..5 &&
-            hour >= 10 &&
-            AgentSettingsStore.isMonthlyRecapAlertsEnabled(ctx)
+            isYearEndWindow &&
+            (month == 12 || hour >= 9) &&
+            AgentSettingsStore.isYearlyRecapAlertsEnabled(ctx)
         ) {
             postDropNotification(
                 context = ctx,
@@ -154,7 +158,7 @@ class WeeklyShareDropWorker(
         private const val NOTIF_ID_SUNDAY_DROP = 4201
         private const val NOTIF_ID_MONTHLY_DROP = 4202
         private const val NOTIF_ID_TEST_DROP = 4203
-        private const val NOTIF_ID_YEARLY_DROP = 4204
+        private const val NOTIF_ID_YEARLY_DROP = 4205
         private const val KEY_MILESTONES_ENABLED = "listening_milestones_enabled"
         private const val KEY_MILESTONE_REACHED = "listening_milestone_reached"
         private val milestones = listOf(10, 25, 75, 200, 500, 1_500, 5_000, 12_000, 30_000)
@@ -209,10 +213,10 @@ class WeeklyShareDropWorker(
             if (existing != null) return
             val channel = NotificationChannel(
                 CHANNEL_ID_SHARE_DROPS,
-                "Sunday & Monthly Recap Drops",
+                "Sunday, Monthly & Yearly Wrap Drops",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Alerts you every Sunday and monthly when your viral share cards are ready to post."
+                description = "Notifies you every Sunday, at the end of each month, and at year-end when your Wrap cards are ready."
                 enableVibration(true)
             }
             nm.createNotificationChannel(channel)

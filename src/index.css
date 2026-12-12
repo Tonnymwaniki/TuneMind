@@ -2,19 +2,20 @@
 
 @layer base {
   :root {
-    --tm-bg: #06050A;
+    --tm-bg: #120C0B;
     --tm-card: rgba(255, 255, 255, 0.04);
-    --tm-border: rgba(255, 255, 255, 0.08);
+    --tm-border: rgba(255, 189, 145, 0.12);
+    --tm-accent: #FFB17B;
     --tm-cyan: #00E5FF;
     --tm-violet: #7000FF;
-    --tm-amber: #FFB000;
+    --tm-amber: #F59E0B;
     --tm-crimson: #FF2A55;
     --tm-emerald: #10B981;
   }
 
   body {
-    background-color: #06050A;
-    color: #FFFFFF;
+    background-color: var(--tm-bg);
+    color: #FAF0E7;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     overflow-x: hidden;
   }
@@ -27,7 +28,7 @@
   button:focus-visible,
   input:focus-visible,
   [tabindex]:focus-visible {
-    outline: 2px solid #00F0FF;
+    outline: 2px solid var(--tm-accent);
     outline-offset: 2px;
   }
 }
@@ -103,6 +104,23 @@
 
 .animate-pulse-ring {
   animation: pulse-ring 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-orb-breathe,
+  .animate-orb-active,
+  .animate-pulse-ring {
+    animation: none;
+  }
+
+  .soft-glass-card,
+  .bouncy-btn {
+    transition: none;
+  }
+
+  .bouncy-btn:active {
+    transform: none;
+  }
 }
 
 /* Custom scrollbars */

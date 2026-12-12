@@ -23,7 +23,7 @@ import com.tunemind.app.ui.components.StudioSectionHeader
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 enum class FlowOverviewDestination {
-    TIME_MACHINE, COMPATIBILITY, PLAYBACK_OUTPUT
+    TIME_MACHINE, PLAYBACK_OUTPUT
 }
 
 @Composable

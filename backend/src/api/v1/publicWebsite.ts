@@ -15,17 +15,117 @@ const features = [
 ];
 
 const style = `
-*{box-sizing:border-box}html{color-scheme:dark;scroll-behavior:smooth}body{margin:0;background:#120c0b;color:#f9eee4;font:16px/1.65 "Segoe UI",system-ui,sans-serif}
-a{color:#ffb17b;text-underline-offset:.23em}a:focus-visible,summary:focus-visible{outline:2px solid #ffb17b;outline-offset:5px}h1,h2,h3,p{margin:0}h1,h2,h3{line-height:1.1;letter-spacing:-.04em}h1{font-size:clamp(3.3rem,7.7vw,7.9rem);font-weight:750;max-width:12ch}h2{font-size:clamp(2.2rem,5vw,4rem)}h3{font-size:1.4rem}p{color:#d8c3b6;max-width:65ch}h2+p,h3+p{margin-top:1rem}
-.wrap{width:min(1180px,calc(100% - 3rem));margin:auto}.skip{position:absolute;left:1rem;top:-8rem}.skip:focus{top:1rem;background:#120c0b;z-index:4;padding:.5rem 1rem}
-header{border-bottom:1px solid #3d2a23}header .wrap,footer .wrap,nav,.actions{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap}header .wrap{padding:1.25rem 0;justify-content:space-between}nav a,footer a,.brand{text-decoration:none}nav a,footer a{color:#ecd8cb}.brand{color:#fff0df;font-size:1.35rem;font-weight:750;letter-spacing:-.04em}.brand::before{content:"";display:inline-block;width:.7rem;height:.7rem;background:#f98c53;border-radius:50%;margin-right:.6rem;box-shadow:0 0 15px #bb5625}
-.hero{overflow:hidden;background:radial-gradient(ellipse at 76% 38%,#512617 0%,transparent 51%)}.hero .wrap{min-height:590px;display:grid;grid-template-columns:1.23fr 1fr;align-items:center;gap:1.5rem;padding:5.5rem 0}.hero p{font-size:1.2rem;margin:1.6rem 0 1.9rem;max-width:34ch}.button{display:inline-block;border-radius:2rem;padding:.7rem 1.25rem;background:#ffb17b;color:#251107;font-weight:700;text-decoration:none}.secondary{background:transparent;color:#ffe3d1;border:1px solid #775044}.visual{position:relative;aspect-ratio:1;background:radial-gradient(circle at 35% 25%,#90462733,transparent 60%);display:grid;place-items:center;isolation:isolate}.record{position:absolute;width:98%;aspect-ratio:1;border-radius:50%;border:1px solid #c76f4979;background:repeating-radial-gradient(circle,transparent 0px 10px,#ff956a38 11px 12px,transparent 13px 16px),radial-gradient(circle at 65% 60%,#e87b34 0%,#632d1f 27%,#231411 58%,#150e0d 82%);box-shadow:0 0 70px #eb61262e,inset 0 0 45px #100907;transform:rotate(-24deg) scaleY(.79)}.record::after{content:"";position:absolute;inset:43%;border-radius:50%;background:#180d0a;border:1px solid #ffaf73;box-shadow:0 0 18px #ff9965}.meters{z-index:1;height:30%;display:flex;align-items:center;gap:clamp(3px,.8vw,10px)}.meters i{width:clamp(3px,.6vw,7px);height:var(--size);background:#ffd5b4;border-radius:2rem;box-shadow:0 0 13px #ff9064;animation:pulse 3s ease-in-out infinite alternate;animation-delay:var(--delay)}@keyframes pulse{to{transform:scaleY(.58);opacity:.63}}
-section.block{padding:5rem 0;border-top:1px solid #3d2a23}.strip{background:#1c1210}.steps,.grid,.plans{margin-top:2.25rem;display:grid;gap:1rem}.steps{grid-template-columns:repeat(5,1fr);padding:0;list-style:none;counter-reset:steps}.steps li,.grid article,.plans article{background:#231714;border:1px solid #50362a;border-radius:1.15rem;padding:1.3rem}.steps li::before{counter-increment:steps;content:"0" counter(steps);color:#ffb17b;display:block;font-size:.85rem;margin-bottom:.6rem}.grid{grid-template-columns:repeat(3,1fr)}.plans{grid-template-columns:repeat(3,1fr)}.plans article:nth-child(2){border-color:#c37951;background:#302017}.state{display:inline-block;margin-top:1.1rem;color:#ffbc92;font-weight:650}details{border-bottom:1px solid #50362a;padding:1rem 0}summary{cursor:pointer;color:#f9eee4;font-weight:650}details p{padding:.6rem 0}footer{padding:2rem 0;border-top:1px solid #3d2a23}footer .wrap{justify-content:space-between}
-@media(max-width:830px){.hero .wrap{grid-template-columns:1fr;padding:3.3rem 0;gap:0}.visual{width:min(100%,390px);margin:auto}.grid,.steps{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:540px){.wrap{width:calc(100% - 2rem)}.grid,.plans{grid-template-columns:1fr}section.block{padding:3.2rem 0}header .wrap,nav{gap:.85rem}nav{font-size:.9rem}}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.meters i{animation:none}}
-.meters i{animation-duration:2s;animation-iteration-count:2}.steps li:before{display:none}
-.checkout{max-width:650px}.checkout form:not([hidden]){display:grid;gap:.6rem;margin:1rem 0 1.5rem;max-width:32rem}.checkout input,.checkout select{min-height:44px;padding:.5rem .8rem;border:1px solid #906250;border-radius:.6rem;background:#261814;color:#f9eee4;font:inherit}.checkout button{cursor:pointer;border:0;font:inherit;font-weight:700}.checkout button.secondary{border:1px solid #906250}.checkout button:disabled{opacity:.7;cursor:wait}.checkout :is(input,select,button):focus-visible{outline:2px solid #ffb17b;outline-offset:4px}.checkout [role=status]{margin:1rem 0}.checkout p:last-child{margin-top:1.25rem}
+:root{
+  --bg-canvas:#120c0b;
+  --bg-band:#19100e;
+  --bg-surface:#211512;
+  --bg-surface-raised:#2a1b16;
+  --bg-accent-tint:#2e1d15;
+  --text-primary:#faf0e7;
+  --text-secondary:#d9c4b7;
+  --text-muted:#b59c8e;
+  --accent:#ffb17b;
+  --accent-strong:#f5884f;
+  --accent-ink:#241006;
+  --border-subtle:rgba(255,189,145,.12);
+  --border-interactive:rgba(255,177,123,.34);
+  --border-strong:rgba(245,136,79,.55);
+  --radius-card:1.25rem;
+  --radius-inner:.75rem;
+  --radius-field:.65rem;
+  --radius-action:999px;
+  --space-section:clamp(3.5rem,6vw,5.5rem);
+  --motion-fast:160ms;
+  --motion-med:260ms;
+  --ease-out:cubic-bezier(.22,1,.36,1);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{color-scheme:dark;scroll-behavior:smooth}
+body{margin:0;background:var(--bg-canvas);color:var(--text-primary);font:16px/1.65 "Segoe UI",system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-underline-offset:.24em;transition:color var(--motion-fast) var(--ease-out)}
+a:hover{color:#ffd0ae}
+a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+h1,h2,h3,p,ul,ol{margin:0}
+h1,h2,h3{line-height:1.12;font-weight:700}
+h1{font-size:clamp(2.35rem,6.4vw,5.2rem);letter-spacing:-.025em;max-width:12ch}
+h2{font-size:clamp(1.95rem,4.2vw,3.1rem);letter-spacing:-.018em;max-width:18ch}
+h3{font-size:1.2rem;letter-spacing:-.01em;line-height:1.25}
+p{color:var(--text-secondary);max-width:62ch}
+h2+p,h3+p{margin-top:.85rem}
+.wrap{width:min(1140px,calc(100% - 3rem));margin:auto}
+.wrap,.wrap :is(h1,h2,h3,p,a,button){overflow-wrap:anywhere}
+.skip{position:absolute;left:1rem;top:-8rem;border-radius:var(--radius-field)}
+.skip:focus{top:1rem;background:var(--bg-surface-raised);color:var(--text-primary);z-index:10;padding:.55rem 1rem;border:1px solid var(--border-interactive)}
+header{background:rgba(18,12,11,.92);border-bottom:1px solid var(--border-subtle)}
+header .wrap,footer .wrap,nav,.actions{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap}
+header .wrap{padding:1.15rem 0;justify-content:space-between}
+nav a,footer a,.brand{text-decoration:none}
+nav a,footer a{color:var(--text-secondary);font-size:.95rem}
+nav a:hover,footer a:hover{color:var(--text-primary)}
+.brand{color:var(--text-primary);font-size:1.25rem;font-weight:700;letter-spacing:-.02em;display:inline-flex;align-items:center;gap:.55rem}
+.brand::before{content:"";display:inline-block;width:.68rem;height:.68rem;background:var(--accent-strong);border-radius:50%;box-shadow:0 0 14px rgba(245,136,79,.6)}
+.hero{overflow:hidden;background:radial-gradient(ellipse 68% 62% at 74% 46%,rgba(122,52,25,.36) 0%,rgba(65,27,16,.14) 48%,transparent 74%)}
+.hero .wrap{min-height:560px;display:grid;grid-template-columns:1.15fr 1fr;align-items:center;gap:2.5rem;padding:4.5rem 0}
+.hero .wrap>*{min-width:0}
+.hero p{font-size:1.12rem;line-height:1.62;margin:1.35rem 0 1.9rem;max-width:min(42ch,100%)}
+.button{display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-action);min-height:44px;padding:.72rem 1.4rem;background:var(--accent);color:var(--accent-ink);font-weight:700;text-decoration:none;transition:transform var(--motion-fast) var(--ease-out),background var(--motion-fast) var(--ease-out),border-color var(--motion-fast) var(--ease-out)}
+.button:hover{background:#ffc397;color:var(--accent-ink);transform:translateY(-1px)}
+.secondary{background:transparent;color:var(--text-primary);border:1px solid var(--border-interactive)}
+.secondary:hover{background:rgba(255,177,123,.08);color:var(--text-primary);border-color:var(--border-strong)}
+.visual{position:relative;aspect-ratio:1;max-width:460px;width:100%;justify-self:center;display:grid;place-items:center;isolation:isolate}
+.record{position:absolute;width:92%;aspect-ratio:1;border-radius:50%;border:1px solid rgba(214,126,82,.38);background:repeating-radial-gradient(circle,transparent 0px 10px,rgba(255,149,106,.16) 11px 12px,transparent 13px 16px),radial-gradient(circle at 64% 58%,#d96f2e 0%,#5f2b1d 28%,#221410 58%,#150e0d 84%);box-shadow:0 18px 64px rgba(218,90,34,.22),inset 0 0 42px #0f0807;transform:rotate(-22deg) scaleY(.8)}
+.record::after{content:"";position:absolute;inset:43%;border-radius:50%;background:#170d0a;border:1px solid var(--accent);box-shadow:0 0 16px rgba(255,153,101,.5)}
+.meters{z-index:1;height:28%;display:flex;align-items:center;gap:clamp(4px,.75vw,9px)}
+.meters i{width:clamp(3px,.55vw,6px);height:var(--size);background:#ffd7b8;border-radius:var(--radius-action);box-shadow:0 0 12px rgba(255,144,100,.55);animation:pulse 2.2s ease-in-out 2 alternate;animation-delay:var(--delay)}
+@keyframes pulse{to{transform:scaleY(.6);opacity:.66}}
+section.block{padding:var(--space-section) 0}
+.strip{background:var(--bg-band)}
+.section-head{max-width:62ch}
+.steps{margin-top:2.25rem;padding:0;list-style:none;display:grid;grid-template-columns:repeat(5,1fr);gap:1rem}
+.steps li{background:var(--bg-surface);border-radius:var(--radius-card);padding:1.25rem;display:flex;flex-direction:column;gap:.45rem}
+.step-k{color:var(--accent);font-size:.82rem;font-weight:700;font-variant-numeric:tabular-nums}
+.steps strong{color:var(--text-primary);font-size:1rem;line-height:1.3}
+.steps span{color:var(--text-muted);font-size:.9rem;line-height:1.45}
+.grid{margin-top:2.25rem;display:grid;grid-template-columns:repeat(3,1fr);gap:1.15rem}
+.feature-card{background:var(--bg-surface);border-radius:var(--radius-card);padding:1.4rem;transition:background var(--motion-fast) var(--ease-out)}
+.feature-card:hover{background:var(--bg-surface-raised)}
+.feature-card p{margin-top:.55rem;font-size:.95rem;line-height:1.58}
+.ai-grid{margin-top:2.25rem;display:grid;grid-template-columns:repeat(3,1fr);gap:1.25rem}
+.ai-card{background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-card);padding:1.6rem}
+.ai-card p{margin-top:.65rem;font-size:.96rem}
+.plans{margin-top:2.25rem;display:grid;grid-template-columns:repeat(3,1fr);gap:1.25rem;align-items:stretch}
+.plan-card{background:var(--bg-surface);border-radius:var(--radius-card);padding:1.65rem;display:flex;flex-direction:column;justify-content:space-between;gap:1.25rem}
+.plan-card.featured{background:var(--bg-accent-tint);border:1px solid var(--border-interactive)}
+.plan-list{margin-top:1rem;padding:0;list-style:none;display:grid;gap:.5rem;color:var(--text-secondary);font-size:.93rem}
+.plan-list li{padding-left:1rem;position:relative}
+.plan-list li::before{content:"";position:absolute;left:0;top:.62em;width:.36rem;height:.36rem;border-radius:50%;background:var(--accent)}
+.state{display:inline-block;color:var(--accent);font-weight:650;font-size:.95rem}
+.faq{margin-top:1.75rem;max-width:68ch}
+details{border-top:1px solid var(--border-subtle);padding:1.05rem 0}
+details:last-of-type{border-bottom:1px solid var(--border-subtle)}
+summary{cursor:pointer;color:var(--text-primary);font-weight:650;list-style-position:outside}
+details p{padding:.65rem 0 .2rem;font-size:.96rem}
+footer{padding:2.25rem 0;border-top:1px solid var(--border-subtle)}
+footer .wrap{justify-content:space-between}
+.checkout{max-width:640px}
+.checkout section.block{padding:clamp(2.5rem,5vw,4rem) 0}
+.checkout-panel{margin-top:1.5rem;background:var(--bg-surface);border-radius:var(--radius-card);padding:1.5rem}
+.checkout form:not([hidden]){display:grid;gap:.85rem;margin-top:1.15rem;max-width:30rem}
+.checkout .field{display:grid;gap:.4rem}
+.checkout label{color:var(--text-primary);font-size:.93rem;font-weight:600}
+.checkout input,.checkout select{min-height:46px;padding:.55rem .85rem;border:1px solid var(--border-interactive);border-radius:var(--radius-field);background:var(--bg-canvas);color:var(--text-primary);font:inherit;min-width:0;max-width:100%}
+.checkout input:focus,.checkout select:focus{border-color:var(--accent)}
+.checkout button{cursor:pointer;border:0;font:inherit;font-weight:700;justify-self:start}
+.checkout button.secondary{border:1px solid var(--border-interactive)}
+.checkout button:disabled{opacity:.68;cursor:wait}
+.checkout [role=status]{margin:0;color:var(--text-secondary)}
+.checkout [data-state=verified]{border:1px solid #547153;border-radius:var(--radius-inner);background:#1c261c;color:#d7eacc;padding:.9rem 1rem}
+.checkout .checkout-actions{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.15rem}
+.checkout .support-link{margin-top:1.5rem;font-size:.95rem}
+@media(max-width:900px){.hero .wrap{grid-template-columns:1fr;padding:3rem 0;gap:1.5rem;min-height:0}.visual{max-width:340px}.steps{grid-template-columns:repeat(2,1fr)}.grid,.ai-grid,.plans{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:540px){.wrap{width:calc(100% - 2rem)}.grid,.ai-grid,.plans,.steps{grid-template-columns:1fr}section.block{padding:3rem 0}header .wrap,nav{gap:.85rem}nav a{font-size:.9rem}.checkout-panel{padding:1.25rem}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.meters i{animation:none}a,.button,.feature-card{transition:none}.button:hover{transform:none}}
 `;
 
 export function renderPublicWebsite(): string {
@@ -35,24 +135,37 @@ export function renderPublicWebsite(): string {
   const planAction = checkoutOpen
     ? '<a class="state" href="/subscribe">See KES prices and subscribe</a>'
     : '<span class="state">Subscriptions are not yet available</span>';
+  const pipeline = [
+    ['01', 'Your music players', 'Keep listening in your preferred Android apps.'],
+    ['02', 'Playback observations', 'With your permission, TuneMind notes what plays.'],
+    ['03', 'Personal music memory', 'Every track builds a unified Song Card and history.'],
+    ['04', 'Listening patterns', 'Stats, Fresh and Resting, Vault and stories update locally.'],
+    ['05', 'Optional TuneMind AI', 'Layer Voice, Research Chat and For You when you want them.'],
+  ];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TuneMind — Music that understands you</title>
 <meta name="description" content="Bring your listening across supported Android players together with TuneMind. Explore your listening history, music discoveries and personal stats.">
-<meta property="og:title" content="TuneMind — Music that understands you"><meta property="og:description" content="Your listening history, discoveries and personal music intelligence in one place."><meta property="og:type" content="website"><meta property="og:url" content="https://tunemind.co/"><meta name="theme-color" content="#120c0b"><link rel="canonical" href="https://tunemind.co/"><link rel="stylesheet" href="/launch.css"></head>
+<meta property="og:title" content="TuneMind — Music that understands you"><meta property="og:description" content="Your listening history, discoveries and personal music intelligence in one place."><meta property="og:type" content="website"><meta property="og:url" content="https://tunemind.co/"><meta name="theme-color" content="#120c0b"><link rel="canonical" href="https://tunemind.co/"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/launch.css"></head>
 <body><a class="skip" href="#main">Skip to content</a>
 <header><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Main"><a href="#how">How it works</a><a href="#features">Features</a><a href="#ai">TuneMind AI</a><a href="#pricing">Pricing</a><a href="#support">Support</a></nav></div></header>
-<main id="main"><section class="hero"><div class="wrap"><div><h1>Music that understands you.</h1><p>Your music lives across different players. TuneMind brings your listening together so you can remember what you loved and discover where to go next.</p><div class="actions"><a class="button" href="${playUrl || '#features'}">${playUrl ? 'Get it on Google Play' : 'Explore TuneMind'}</a><a class="button secondary" href="#how">How it works</a></div></div>
+<main id="main"><section class="hero"><div class="wrap"><div><h1>Music that understands you</h1><p>Your music lives across different players. TuneMind brings your listening together so you can remember what you loved, spot your patterns and discover where to go next.</p><div class="actions"><a class="button" href="${playUrl || '#features'}">${playUrl ? 'Get it on Google Play' : 'Explore TuneMind'}</a><a class="button secondary" href="#how">How it works</a></div></div>
 <div class="visual" aria-hidden="true"><div class="record"></div><div class="meters">${[16,30,48,22,57,85,63,96,79,45,68,38,57,23,39,14].map((size, i) => `<i style="--size:${size}%;--delay:-${i * .13}s"></i>`).join('')}</div></div></div></section>
-<section class="block strip" id="how"><div class="wrap"><h2>From listening to insight</h2><p>Keep using your preferred player. TuneMind observes playback from supported Android apps with your permission and uses those observations to build your listening history. Music plays through your chosen player or supported local audio.</p><ol class="steps"><li>Your music players</li><li>Playback observations</li><li>Personal music memory</li><li>Listening patterns</li><li>Optional TuneMind AI</li></ol></div></section>
-<section class="block" id="features"><div class="wrap"><h2>Your listening life</h2><p>Your history and core music intelligence are part of TuneMind Free.</p><div class="grid">${features.map(([name, desc]) => `<article><h3>${name}</h3><p>${desc}</p></article>`).join('')}</div></div></section>
-<section class="block strip" id="ai"><div class="wrap"><h2>TuneMind AI</h2><p>Three optional AI features, included in both paid plans when subscriptions open.</p><div class="grid"><article><h3>Autonomous AI Voice</h3><p>Talk through a saved listening journey and play matching audio files on your phone hands-free.</p></article><article><h3>Music Research Chat</h3><p>Investigate a half-remembered song, trace music connections, or turn your findings into a listening journey.</p></article><article><h3>For You</h3><p>Explore daily song picks across Familiar, Balanced and Explore, and reveal a chart pair in Wildcard.</p></article></div></div></section>
-<section class="block" id="pricing"><div class="wrap"><h2>Plans</h2><div class="plans"><article><h3>Free</h3><p>Your listening history, stats, stories, music memory and core discovery tools.</p></article><article><h3>Pro</h3><p>Voice, Music Research Chat and For You for everyday use.</p>${planAction}</article><article><h3>Ultra</h3><p>The same three AI features with higher usage capacity.</p>${planAction}</article></div></div></section>
-<section class="block strip" id="download"><div class="wrap"><h2>TuneMind for Android</h2>${playUrl ? `<p><a class="button" href="${playUrl}">Get it on Google Play</a></p>` : '<p>Closed testing is complete. The public Google Play listing is pending confirmation.</p>'}</div></section>
-<section class="block" id="support"><div class="wrap"><h2>Support</h2><p>Email <a href="mailto:support@tunemind.co">support@tunemind.co</a> for help.</p><details><summary>Will TuneMind replace my music player?</summary><p>Keep listening in your preferred player. Playback control and detection depend on the player and your Android permissions.</p></details><details><summary>How do subscriptions and payments work?</summary><p>${checkoutOpen ? 'Kenyan subscriptions use M-Pesa and renew when you authorise a new payment.' : 'Subscriptions are currently closed.'} For billing help, contact support with your order reference.</p></details><details><summary>How do I manage my account and listening data?</summary><p>Use your TuneMind account on Android. See our <a href="/privacy">Privacy Policy</a> or visit <a href="/delete-account">Delete your account</a>.</p></details></div></section></main>
+<section class="block strip" id="how"><div class="wrap"><div class="section-head"><h2>From listening to insight</h2><p>Keep using your preferred player. TuneMind observes playback from supported Android apps with your permission and builds a single personal music memory. Music stays in your chosen player or supported local audio.</p></div><ol class="steps">${pipeline.map(([num, title, desc]) => `<li><span class="step-k">${num}</span><strong>${title}</strong><span>${desc}</span></li>`).join('')}</ol></div></section>
+<section class="block" id="features"><div class="wrap"><div class="section-head"><h2>Your listening life</h2><p>Your full listening history, statistics, stories and music memory are included in TuneMind Free.</p></div><div class="grid">${features.map(([name, desc]) => `<article class="feature-card"><h3>${name}</h3><p>${desc}</p></article>`).join('')}</div></div></section>
+<section class="block strip" id="ai"><div class="wrap"><div class="section-head"><h2>TuneMind AI</h2><p>Three focused intelligence features built on your listening memory, included in both paid tiers when subscriptions open.</p></div><div class="ai-grid"><article class="ai-card"><h3>Autonomous AI Voice</h3><p>Talk through a saved listening journey hands-free and play matching audio files on your phone.</p></article><article class="ai-card"><h3>Music Research Chat</h3><p>Track down a half-remembered song, follow artist and sample connections, or save your findings as a listening journey.</p></article><article class="ai-card"><h3>For You</h3><p>Get daily song picks calibrated to Familiar, Balanced or Explore, plus a chart pairing in Wildcard.</p></article></div></div></section>
+<section class="block" id="pricing"><div class="wrap"><div class="section-head"><h2>Plans</h2><p>Core listening intelligence stays free. Both paid tiers include all three AI capabilities, distinguished by usage capacity.</p></div><div class="plans"><article class="plan-card"><div><h3>Free</h3><p>Complete personal listening intelligence with no paywall on your history.</p><ul class="plan-list"><li>Lifetime stats and cross-app history</li><li>Song Cards, Fresh &amp; Resting and Dopamine Vault</li><li>Weekly, monthly and yearly stories &amp; Musical DNA</li><li>Listening Health, Artist Journeys and Music Circles</li></ul></div><span class="state">Included on Android</span></article><article class="plan-card featured"><div><h3>Pro</h3><p>All three TuneMind AI features sized for everyday listening.</p><ul class="plan-list"><li>Autonomous AI Voice</li><li>Music Research Chat</li><li>For You recommendations and Wildcard</li></ul></div>${planAction}</article><article class="plan-card"><div><h3>Ultra</h3><p>The same three TuneMind AI features with higher usage capacity.</p><ul class="plan-list"><li>Autonomous AI Voice with higher capacity</li><li>Music Research Chat with higher capacity</li><li>For You recommendations with higher capacity</li></ul></div>${planAction}</article></div></div></section>
+<section class="block strip" id="download"><div class="wrap"><div class="section-head"><h2>TuneMind for Android</h2>${playUrl ? `<p>Ready to install from Google Play.</p><div class="actions" style="margin-top:1.4rem"><a class="button" href="${playUrl}">Get it on Google Play</a></div>` : '<p>Closed testing is complete. The public Google Play listing is pending confirmation.</p>'}</div></div></section>
+<section class="block" id="support"><div class="wrap"><div class="section-head"><h2>Support</h2><p>Email <a href="mailto:support@tunemind.co">support@tunemind.co</a> for help.</p></div><div class="faq"><details><summary>Will TuneMind replace my music player?</summary><p>Keep listening in your preferred player. Playback control and detection depend on the player and your Android permissions.</p></details><details><summary>How do subscriptions and payments work?</summary><p>${checkoutOpen ? 'Kenyan subscriptions use M-Pesa and renew when you authorise a new payment.' : 'Subscriptions are currently closed.'} For billing help, contact support with your order reference.</p></details><details><summary>How do I manage my account and listening data?</summary><p>Use your TuneMind account on Android. See our <a href="/privacy">Privacy Policy</a> or visit <a href="/delete-account">Delete your account</a>.</p></details></div></div></section></main>
 <footer><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/delete-account">Delete account</a><a href="#support">Support</a></nav></div></footer>
 </body></html>`;
 }
+
+router.get('/favicon.svg', (_req, res) => {
+  res.type('image/svg+xml').set('Cache-Control', 'public, max-age=86400').send(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#120c0b"/><circle cx="16" cy="16" r="9" fill="#f5884f"/><circle cx="16" cy="16" r="3.5" fill="#120c0b"/></svg>'
+  );
+});
 
 router.get('/launch.css', (_req, res) => {
   res.type('css').set('Cache-Control', 'public, max-age=300').send(style);
@@ -60,19 +173,18 @@ router.get('/launch.css', (_req, res) => {
 
 router.get('/subscribe', (_req, res) => {
   const config = publicCheckoutConfig();
-  res.set('Content-Security-Policy', `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'${config.enabled ? ' ' + config.authUrl : ''}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
+  res.set('Content-Security-Policy', `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'${config.enabled ? ' ' + config.authUrl : ''}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
   res.set('Cache-Control', 'private, no-store').set('Referrer-Policy', 'no-referrer').type('html').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>Subscriptions — TuneMind</title><link rel="stylesheet" href="/launch.css"></head>
-<body><header><div class="wrap"><a class="brand" href="/">TuneMind</a></div></header>
-<main class="wrap checkout"><section class="block"><h1>Subscriptions</h1>
-<p id="status" role="status" aria-live="polite">Checking availability…</p>
-<form id="sign-in" hidden><p><label for="email">TuneMind account email</label></p><input id="email" type="email" autocomplete="email" required><button class="button">Send sign-in link</button></form>
-<form id="order" hidden><p><label for="plan">Plan</label></p><select id="plan" required></select>
-<p><label for="phone">Kenyan M-Pesa number</label></p><input id="phone" type="tel" autocomplete="tel" required><button class="button">Send M-Pesa prompt</button></form>
-<button class="button secondary" id="check" hidden>Check payment</button>
-<button class="button secondary" id="renew" hidden>Renew</button>
-<p><a href="/#support">Contact support</a></p></section></main><script src="/checkout.js" defer></script></body></html>`);
+<meta name="robots" content="noindex"><title>Subscriptions — TuneMind</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/launch.css"></head>
+<body><a class="skip" href="#main">Skip to content</a><header><div class="wrap"><a class="brand" href="/">TuneMind</a></div></header>
+<main class="wrap checkout" id="main"><section class="block"><h1>Subscriptions</h1>
+<div class="checkout-panel"><p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Checking availability…</p>
+<form id="sign-in" hidden><div class="field"><label for="email">TuneMind account email</label><input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></div><button class="button">Send sign-in link</button></form>
+<form id="order" hidden><div class="field"><label for="plan">Plan</label><select id="plan" required></select></div>
+<div class="field"><label for="phone">Kenyan M-Pesa number</label><input id="phone" type="tel" autocomplete="tel" placeholder="07XX XXX XXX" required></div><button class="button">Send M-Pesa prompt</button></form>
+<div class="checkout-actions"><button class="button" id="check" hidden>Check payment</button><button class="button secondary" id="renew" hidden>Renew</button></div></div>
+<p class="support-link"><a href="/#support">Contact support</a></p></section></main><script src="/checkout.js" defer></script></body></html>`);
 });
 
 router.get('/checkout.js', (_req, res) => {
@@ -89,8 +201,10 @@ let orderId = sessionStorage.getItem('tunemind_order');
 let requestId = sessionStorage.getItem('tunemind_checkout_request');
 let config;
 let checks = 0;
+let pollTimer;
 let busy = false;
 const orderButton = orderForm.querySelector('button');
+const signInButton = signIn.querySelector('button');
 const planField = document.querySelector('#plan');
 
 async function api(path, body) {
@@ -102,23 +216,31 @@ async function api(path, body) {
 }
 
 function showOrder(order) {
+  clearTimeout(pollTimer);
   orderId = order.id;
   sessionStorage.setItem('tunemind_order', orderId);
+  const wasFocused = orderForm.contains(document.activeElement) || document.activeElement === check;
   orderForm.hidden = true;
   const waiting = ['pending', 'dispatching'].includes(order.state);
   check.hidden = !waiting;
   renew.hidden = order.state !== 'paid';
-  if (order.state === 'paid') status.textContent = 'Payment verified. Open TuneMind on Android using the same account.';
+  if (order.state === 'paid') {
+    status.dataset.state = 'verified';
+    status.textContent = 'Payment verified. Open TuneMind on Android using the same account.';
+  }
   else if (order.state === 'failed') {
     status.textContent = 'Payment did not complete. You can submit a new request.';
     resetOrder();
   } else if (waiting) {
     status.textContent = 'Waiting for M-Pesa confirmation.';
-    if (++checks < 20) setTimeout(refreshOrder, 15000);
+    if (++checks < 20) pollTimer = setTimeout(refreshOrder, 15000);
   } else status.textContent = 'Payment needs reconciliation. Contact support with order ' + order.id + '.';
+  if (wasFocused && document.activeElement === document.body) status.focus();
 }
 
 function resetOrder() {
+  clearTimeout(pollTimer);
+  delete status.dataset.state;
   sessionStorage.removeItem('tunemind_order');
   sessionStorage.removeItem('tunemind_checkout_request');
   orderId = requestId = null;
@@ -130,11 +252,13 @@ function resetOrder() {
 renew.addEventListener('click', () => {
   status.textContent = 'Confirm your plan and phone number to renew for another month.';
   resetOrder();
+  planField.focus();
 });
 
 async function refreshOrder() {
   if (!orderId || busy) return;
   busy = true;
+  check.setAttribute('aria-busy', 'true');
   try {
     const result = await api('orders/' + encodeURIComponent(orderId));
     if (result.order) showOrder(result.order);
@@ -145,12 +269,16 @@ async function refreshOrder() {
   } catch {
     status.textContent = 'Could not check payment. Try checking again.';
     check.hidden = false;
-  } finally { busy = false; }
+  } finally { busy = false; check.removeAttribute('aria-busy'); }
 }
 check.addEventListener('click', refreshOrder);
 
 signIn.addEventListener('submit', async event => {
   event.preventDefault();
+  if (signInButton.disabled) return;
+  signInButton.disabled = true;
+  signIn.setAttribute('aria-busy', 'true');
+  status.textContent = 'Requesting a sign-in link…';
   try {
     const url = new URL(config.authUrl + '/auth/v1/otp');
     url.searchParams.set('redirect_to', location.origin + '/subscribe');
@@ -158,14 +286,19 @@ signIn.addEventListener('submit', async event => {
       method: 'POST', headers: { apikey: config.publicKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: document.querySelector('#email').value, create_user: false })
     });
-    status.textContent = response.ok ? 'Check your email for a sign-in link.' : 'Could not send a sign-in link. Check the email used in TuneMind.';
+    status.textContent = response.status === 429 ? 'Try again in a minute.'
+      : response.status >= 500 ? 'Sign-in is temporarily unavailable.'
+      : 'If the address belongs to a TuneMind account, check your email for a sign-in link.';
   } catch { status.textContent = 'Sign-in is temporarily unavailable.'; }
+  finally { signInButton.disabled = false; signIn.removeAttribute('aria-busy'); }
 });
 
 orderForm.addEventListener('submit', async event => {
   event.preventDefault();
   if (busy) return;
   busy = orderButton.disabled = true;
+  orderForm.setAttribute('aria-busy', 'true');
+  status.textContent = 'Requesting your M-Pesa prompt…';
   requestId ||= crypto.randomUUID();
   sessionStorage.setItem('tunemind_checkout_request', requestId);
   try {
@@ -174,7 +307,7 @@ orderForm.addEventListener('submit', async event => {
     if (result.order) showOrder(result.order);
     else status.textContent = result.error || 'Checkout is temporarily unavailable.';
   } catch { status.textContent = 'Request unconfirmed. Retrying will check the same order.'; }
-  finally { busy = orderButton.disabled = false; }
+  finally { busy = orderButton.disabled = false; orderForm.removeAttribute('aria-busy'); }
 });
 
 async function initialize() {

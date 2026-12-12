@@ -45,12 +45,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tunemind.app.domain.voice.AgentState
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
+import com.tunemind.app.ui.theme.TuneMindRadii
+import com.tunemind.app.ui.theme.rememberReducedMotion
 
 /**
  * Floating translucent glass capsule dock with fluid spring-gliding active pill,
@@ -97,6 +101,9 @@ fun FloatingGlassDock(
     val dockShape = RoundedCornerShape(30.dp)
     val dockSurfaceTop = Color(0xFF141419).copy(alpha = 0.97f)
     val dockSurfaceBottom = Color(0xFF0C0C10).copy(alpha = 0.98f)
+    val fontScale = LocalDensity.current.fontScale
+    val dockHeight = if (fontScale > 1.2f) 74.dp else 64.dp
+    val reducedMotion = rememberReducedMotion()
 
     Box(
         modifier = modifier
@@ -108,7 +115,7 @@ fun FloatingGlassDock(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(dockHeight)
                 .shadow(
                     elevation = 12.dp,
                     shape = dockShape,
@@ -139,14 +146,18 @@ fun FloatingGlassDock(
 
             val sliderOffset by animateDpAsState(
                 targetValue = targetOffset,
-                animationSpec = spring(
-                    dampingRatio = 0.72f,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
+                animationSpec = if (reducedMotion) {
+                    tween(durationMillis = 0)
+                } else {
+                    spring(
+                        dampingRatio = 0.72f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                },
                 label = "dock_slider_offset"
             )
 
-            val pillShape = RoundedCornerShape(24.dp)
+            val pillShape = TuneMindRadii.concentricInnerShape(30.dp, 5.dp)
 
             // Fluid sliding glowing capsule behind active tab
             Box(
@@ -230,9 +241,10 @@ private fun BottomDockTab(
         animationSpec = TuneMindSprings.snappy(),
         label = "iconColor"
     )
+    val reducedMotion = rememberReducedMotion()
     val iconScaleState = animateFloatAsState(
-        targetValue = if (isSelected) 1.12f else 0.96f,
-        animationSpec = TuneMindSprings.expressive(),
+        targetValue = if (!reducedMotion && isSelected) 1.12f else if (reducedMotion) 1f else 0.96f,
+        animationSpec = if (reducedMotion) tween(0) else TuneMindSprings.expressive(),
         label = "iconScale"
     )
 
@@ -240,7 +252,7 @@ private fun BottomDockTab(
         modifier = modifier
             .fillMaxHeight()
             .tactilePressScale(interactionSource, pressedScale = 0.94f)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(TuneMindRadii.concentricInnerShape(30.dp, 5.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -270,7 +282,8 @@ private fun BottomDockTab(
             color = contentColor,
             fontSize = 11.sp,
             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

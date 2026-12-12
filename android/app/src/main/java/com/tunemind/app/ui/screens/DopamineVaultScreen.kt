@@ -736,7 +736,7 @@ fun DopamineVaultScreen(
                         color = Color(0xFFF8FAFC),
                         fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp
+                        letterSpacing = (-0.15).sp
                     )
                 }
                 Row(
@@ -749,7 +749,7 @@ fun DopamineVaultScreen(
                     }
                     IconButton(
                         onClick = onOpenGuide,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.HelpOutline,

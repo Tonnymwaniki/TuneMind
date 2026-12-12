@@ -127,6 +127,9 @@ export default function App() {
 
   // Live harmonic animation loop for the 36-petal Studio Mascot & Equalizer
   useEffect(() => {
+    if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
     const id = setInterval(() => {
       setWaveTick(t => (t + 1) % 360);
     }, 65);
@@ -303,7 +306,7 @@ export default function App() {
     <div
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className={`h-screen bg-gradient-to-b ${theme.bgGradient} text-white flex flex-col justify-between relative overflow-hidden select-none font-sans transition-colors duration-700`}
+      className={`min-h-screen bg-gradient-to-b ${theme.bgGradient} text-white flex flex-col justify-between relative overflow-x-hidden select-none font-sans transition-colors duration-700`}
     >
       {/* Studio Spotlights */}
       <div
@@ -1082,10 +1085,10 @@ export default function App() {
       )}
 
       {/* LEGAL & BUSINESS FOOTER */}
-      <footer className="max-w-5xl mx-auto px-5 pt-8 pb-28 border-t border-white/10 text-xs text-[#B8B2CC] flex flex-col sm:flex-row items-center justify-between gap-4">
+      <footer className="max-w-5xl mx-auto px-5 pt-8 pb-28 border-t border-white/10 text-xs text-[#D9C4B7] flex flex-col sm:flex-row items-center justify-between gap-4">
         <div>
-          <span className="font-semibold text-[#F5F3FF]">TuneMind Labs</span> ·{' '}
-          <a href="mailto:support@tunemind.co" className="text-[#00F0FF] hover:underline">
+          <span className="font-semibold text-[#FAF0E7]">TuneMind Labs</span> ·{' '}
+          <a href="mailto:support@tunemind.co" className="text-[#FFB17B] hover:underline">
             support@tunemind.co
           </a>
         </div>

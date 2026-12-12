@@ -382,27 +382,27 @@ fun PulseAgentScreen(
                         val hour = java.time.LocalTime.now().hour
                         val dayIndex = (today.year * 366 + today.dayOfYear)
                         val dailyHeadlines = listOf(
-                            "A fresh day, a fresh soundtrack." to "Explore your listening memory, catch half-remembered songs, or speak live.",
+                            "A fresh day, a fresh soundtrack" to "Explore your listening memory, catch half-remembered songs, or speak live.",
                             "What's the mood today?" to "Every play shapes your musical story. Ask TuneMind anything or tap the orb.",
-                            "New day. New frequencies." to "Rediscover forgotten favorites, track your rotation, or find what fits right now.",
-                            "Your sound, remembered." to "From late-night repeats to brand-new gems — your listening memory is live.",
-                            "Let the music lead today." to "Ask about any song in your head, build a playlist, or start a live voice session.",
-                            "Every day has a rhythm." to "TuneMind is quietly capturing your plays across every music app you love.",
+                            "New day, new frequencies" to "Rediscover forgotten favorites, track your rotation, or find what fits right now.",
+                            "Your sound, remembered" to "From late-night repeats to brand-new gems — your listening memory is live.",
+                            "Let the music lead today" to "Ask about any song in your head, build a playlist, or start a live voice session.",
+                            "Every day has a rhythm" to "TuneMind is quietly capturing your plays across every music app you love.",
                             "Ready for today's rotation?" to "Check what's Fresh, revisit Resting classics, or talk live with your companion.",
-                            "Welcome back to your sound." to "Pick up where yesterday's soundtrack left off, or explore somewhere new.",
-                            "Press play on today." to "Your listening timeline, vault, and AI music companion are all tuned in.",
-                            "Discover what moves you." to "Describe a melody, a lyric, or a feeling — TuneMind helps you track it down.",
-                            "Your daily musical pulse." to "See how your taste evolves each day and unlock deeper stories every Sunday.",
-                            "Music hits different today." to "Tap the orb to talk music live, or dive into your personal listening memory.",
-                            "Curated by your own ears." to "Every song you love leaves a trace. Ask TuneMind to surface the best ones.",
-                            "Good to hear you today." to "Whether you want focus, nostalgia, or something brand new — just ask."
+                            "Welcome back to your sound" to "Pick up where yesterday's soundtrack left off, or explore somewhere new.",
+                            "Press play on today" to "Your listening timeline, vault, and AI music companion are all tuned in.",
+                            "Discover what moves you" to "Describe a melody, a lyric, or a feeling — TuneMind helps you track it down.",
+                            "Your daily musical pulse" to "See how your taste evolves each day and unlock deeper stories every Sunday.",
+                            "Music hits different today" to "Tap the orb to talk music live, or dive into your personal listening memory.",
+                            "Curated by your own ears" to "Every song you love leaves a trace. Ask TuneMind to surface the best ones.",
+                            "Good to hear you today" to "Whether you want focus, nostalgia, or something brand new — just ask."
                         )
                         if (isMusicPlaying && !currentTrackName.isNullOrBlank()) {
                             val playingLines = listOf(
-                                "Tuned into your vibe.",
-                                "Locked into this track.",
-                                "Feeling the frequency.",
-                                "Right in the groove."
+                                "Tuned into your vibe",
+                                "Locked into this track",
+                                "Feeling the frequency",
+                                "Right in the groove"
                             )
                             playingLines[dayIndex % playingLines.size] to
                                 "Now observing \"$currentTrackName\" — ask about this track or queue what's next."
@@ -423,11 +423,11 @@ fun PulseAgentScreen(
                     ) {
                         Text(
                             text = dailyGreeting.first,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 36.sp,
-                            letterSpacing = (-0.4).sp,
+                            fontFamily = FontFamily.Default,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 34.sp,
+                            letterSpacing = (-0.15).sp,
                             color = colors.primaryText,
                             textAlign = TextAlign.Center
                         )
@@ -455,11 +455,6 @@ fun PulseAgentScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .tactilePressScale(askChatInteraction, pressedScale = 0.98f)
-                            .border(
-                                width = 0.8.dp,
-                                color = colors.border.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(24.dp)
-                            )
                             .clickable(
                                 interactionSource = askChatInteraction,
                                 indication = null

@@ -151,6 +151,7 @@ fun NotificationsScreen(
     val vaultQuietHoursEnabled by AgentSettingsStore.vaultQuietHoursEnabled.collectAsState()
     val weeklyRecapEnabled by AgentSettingsStore.weeklyRecapAlertsEnabled.collectAsState()
     val monthlyRecapEnabled by AgentSettingsStore.monthlyRecapAlertsEnabled.collectAsState()
+    val yearlyRecapEnabled by AgentSettingsStore.yearlyRecapAlertsEnabled.collectAsState()
     val hearingAlertsEnabled by AgentSettingsStore.hearingAlertsEnabled.collectAsState()
     val syncAlertsEnabled by AgentSettingsStore.syncStatusAlertsEnabled.collectAsState()
 
@@ -373,7 +374,7 @@ fun NotificationsScreen(
                 .verticalScroll(scrollState)
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            // Top Bar
+            // Refined Top Bar — replaces the casual double-tab-bar arrangement with clean contextual actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -381,9 +382,14 @@ fun NotificationsScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = {
+                            if (selectedSectionTab != 0) selectedSectionTab = 0 else onBack()
+                        }
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
@@ -392,46 +398,96 @@ fun NotificationsScreen(
                     }
                     Column {
                         Text(
-                            text = "Drops & Alerts",
-                            fontSize = 20.sp,
+                            text = when (selectedSectionTab) {
+                                1 -> "Alerts"
+                                2 -> "Drop Schedule"
+                                else -> "Drops & Alerts"
+                            },
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.15).sp,
                             color = Color(0xFFF8FAFC)
                         )
                         Text(
-                            text = if (isSundayToday) "Sunday Drop Live · Ready to share" else "Sunday Roasts · Monthly Receipts · Alerts",
-                            fontSize = 11.5.sp,
-                            color = if (isSundayToday) whatsAppGreen else Color.White.copy(alpha = 0.56f),
-                            fontWeight = if (isSundayToday) FontWeight.SemiBold else FontWeight.Normal
+                            text = when (selectedSectionTab) {
+                                1 -> if (liveAlerts.isEmpty()) "All caught up" else "${liveAlerts.size} active ${if (liveAlerts.size == 1) "alert" else "alerts"}"
+                                2 -> "Sunday · Month-end · Year-end"
+                                else -> if (isSundayToday) "Sunday Drop Live · Ready to share" else "Sunday · Monthly · Yearly Cards"
+                            },
+                            fontSize = 12.sp,
+                            color = if (selectedSectionTab == 0 && isSundayToday) whatsAppGreen else Color.White.copy(alpha = 0.58f),
+                            fontWeight = if (selectedSectionTab == 0 && isSundayToday) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
                 }
-                if (selectedSectionTab == 1 && liveAlerts.isNotEmpty()) {
-                    TextButton(
-                        onClick = { dismissedIds = dismissedIds + liveAlerts.map { it.id } }
-                    ) {
-                        Text("Clear All", color = neonCyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (selectedSectionTab == 1 && liveAlerts.isNotEmpty()) {
+                        TextButton(
+                            onClick = { dismissedIds = dismissedIds + liveAlerts.map { it.id } }
+                        ) {
+                            Text("Clear", color = neonCyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Box {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selectedSectionTab == 1) neonCyan.copy(alpha = 0.20f) else theme.cardSurface,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .clickable { selectedSectionTab = if (selectedSectionTab == 1) 0 else 1 }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.NotificationsNone,
+                                        contentDescription = "Alerts",
+                                        tint = if (selectedSectionTab == 1) neonCyan else Color(0xFFF8FAFC),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            if (liveAlerts.isNotEmpty() && selectedSectionTab != 1) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(neonCyan)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = if (selectedSectionTab == 2) neonCyan.copy(alpha = 0.20f) else theme.cardSurface,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .clickable { selectedSectionTab = if (selectedSectionTab == 2) 0 else 2 }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "Drop Schedule",
+                                    tint = if (selectedSectionTab == 2) neonCyan else Color(0xFFF8FAFC),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            val alertsTabTitle = if (liveAlerts.isNotEmpty()) "Alerts (${liveAlerts.size})" else "Alerts"
-            MagicalSegmentedTabs(
-                tabs = listOf(
-                    MagicalTabItem("Share Drops", whatsAppGreen),
-                    MagicalTabItem(alertsTabTitle, neonCyan),
-                    MagicalTabItem("Schedule", electricPurple)
-                ),
-                selectedIndex = selectedSectionTab,
-                onSelectTab = { selectedSectionTab = it }
-            )
 
             Spacer(modifier = Modifier.height(14.dp))
 
             when (selectedSectionTab) {
                 0 -> {
-                    // 1. UPGRADED TUNEMIND VIRAL WRAP & SHAREABLE CARDS ENGINE (Sunday · Monthly · Yearly)
+                    // Full-screen Wrap & Photo Share Cards Studio (Sunday · Monthly · Yearly)
                     com.tunemind.app.ui.wrap.WrapDropsStudioPanel()
                 }
 
@@ -561,7 +617,7 @@ fun NotificationsScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "7-Day Roasts drop every Sunday · 30-Day Receipts drop on the 1st of each month.",
+                                        text = "Sunday Wraps drop every Sunday · Monthly Wraps drop at month-end · Yearly Wraps drop at year-end.",
                                         color = Color.White.copy(alpha = 0.64f),
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp
@@ -625,11 +681,20 @@ fun NotificationsScreen(
                                 StudioHairlineDivider()
 
                                 AlertPrefSwitchRow(
-                                    title = "Monthly Recap Drop",
-                                    description = "Notify on the 1st of each month when your 30-day Music DNA Receipt is ready.",
+                                    title = "End-of-Month Wrap Drop",
+                                    description = "Notify at the end of each month when your monthly listening story and cards are ready.",
                                     checked = monthlyRecapEnabled,
                                     accent = electricPurple,
                                     onCheckedChange = { AgentSettingsStore.setMonthlyRecapAlertsEnabled(context, it) }
+                                )
+                                StudioHairlineDivider()
+
+                                AlertPrefSwitchRow(
+                                    title = "End-of-Year Wrap Drop",
+                                    description = "Notify at year-end when your full Yearly Wrap story and cards are ready.",
+                                    checked = yearlyRecapEnabled,
+                                    accent = neonCyan,
+                                    onCheckedChange = { AgentSettingsStore.setYearlyRecapAlertsEnabled(context, it) }
                                 )
                                 StudioHairlineDivider()
 

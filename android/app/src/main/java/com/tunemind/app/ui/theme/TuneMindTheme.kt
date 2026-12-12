@@ -36,6 +36,18 @@ object TuneMindTheme {
         @Composable
         @ReadOnlyComposable
         get() = TuneMindShapes
+
+    val spacing: TuneMindSpacing
+        get() = TuneMindSpacing
+
+    val radii: TuneMindRadii
+        get() = TuneMindRadii
+
+    val borders: TuneMindBorders
+        get() = TuneMindBorders
+
+    val motion: TuneMindMotion
+        get() = TuneMindMotion
 }
 
 // ─────────────────────────────────────────────────────────────

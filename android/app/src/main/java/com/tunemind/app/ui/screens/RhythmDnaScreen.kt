@@ -1042,11 +1042,6 @@ fun RhythmDnaScreen(
                                         icon = Icons.Rounded.History,
                                         onClick = { onOpenOverviewDestination(FlowOverviewDestination.TIME_MACHINE) }
                                     )
-                                    if (compatibilityEnabled) StudioDestinationRow(
-                                        title = "Compatibility", subtitle = "Compare music tastes with a friend",
-                                        icon = Icons.Rounded.Group,
-                                        onClick = { onOpenOverviewDestination(FlowOverviewDestination.COMPATIBILITY) }
-                                    )
                                     StudioDestinationRow(
                                         title = "Playback Output", subtitle = audioRouteLabel,
                                         icon = Icons.Rounded.Speaker,

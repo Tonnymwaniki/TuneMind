@@ -124,10 +124,9 @@ fun TuneMindGuideSheet(
                 title = "Wraps, Musical DNA & Time Machine",
                 summary = "Your personal music intelligence — completely free, every day, every Sunday, every month, and every year.",
                 bullets = listOf(
-                    "TuneMind Sundays: Every Sunday at midnight, receive a dynamic story Wrap with your top track playing as the soundtrack and 15-second MP4 Video Status export.",
+                    "TuneMind Sundays: Every Sunday at midnight, receive a dynamic story Wrap with your #1 track playing in the story and shareable photo cards.",
                     "Monthly & Yearly Wraps: Deeper full-screen stories generated at the real end of every calendar month and year.",
-                    "Daily Updates & Time Machine: Swipe through live daily listening shifts on Overview, or revisit On This Day, Forgotten Favorites, and Comebacks.",
-                    "Musical Compatibility: Create an explicit-consent invite code to mathematically compare your 30-day Musical DNA and shared artists with a friend."
+                    "Daily Updates & Time Machine: Swipe through live daily listening shifts on Overview, or revisit On This Day, Forgotten Favorites, and Comebacks."
                 ),
                 icon = Icons.Rounded.AutoAwesome,
                 samplePrompts = listOf(
@@ -140,7 +139,7 @@ fun TuneMindGuideSheet(
                 title = "Free Core, AI Plans & Safe Listening",
                 summary = "Personal listening stats and Wraps are free forever. Paid plans fund live AI compute.",
                 bullets = listOf(
-                    "100% Free Forever: Listening tracking, Universal Song Cards, Fresh & Resting Vault, Sunday/Monthly/Yearly Wraps, Musical DNA, Time Machine, Compatibility, Universal Links, Widgets, and Listening Health.",
+                    "100% Free Forever: Listening tracking, Universal Song Cards, Fresh & Resting Vault, Sunday/Monthly/Yearly Wraps, Musical DNA, Time Machine, Universal Links, Widgets, and Listening Health.",
                     "TuneMind Pro & Ultra: Both unlock Autonomous Voice AI, Music Research Chat, and For You Midnight Drops + Wildcards. Pro ($4.99 / KSh 649) and Ultra ($14.99 / KSh 1,951) differ only by daily capacity — never intelligence quality.",
                     "90-Day Boost Top-Ups: If you hit a daily AI limit, optional one-time Boost packs add extra chats or voice minutes valid for 90 days.",
                     "Safe Listening Alerts: Estimates listening headroom across headphones and speakers and warns before extended high-volume sessions."

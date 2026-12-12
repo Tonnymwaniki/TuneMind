@@ -502,28 +502,6 @@ object WrapShareExporter {
         }
     }
 
-    fun shareVideoToWhatsApp(context: Context, videoUri: Uri, caption: String) {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
-            putExtra(Intent.EXTRA_STREAM, videoUri)
-            putExtra(Intent.EXTRA_TEXT, caption)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            setPackage("com.whatsapp")
-        }
-        val pm = context.packageManager
-        if (intent.resolveActivity(pm) != null) {
-            context.startActivity(intent)
-        } else {
-            val fallback = Intent(Intent.ACTION_SEND).apply {
-                type = "video/mp4"
-                putExtra(Intent.EXTRA_STREAM, videoUri)
-                putExtra(Intent.EXTRA_TEXT, caption)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(fallback, "Share Wrap Video Status"))
-        }
-    }
-
     fun shareToInstagramStory(context: Context, imageUri: Uri, caption: String) {
         val storyIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
             setDataAndType(imageUri, "image/png")

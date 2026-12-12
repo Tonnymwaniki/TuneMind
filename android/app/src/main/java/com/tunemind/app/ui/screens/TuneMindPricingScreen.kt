@@ -184,25 +184,12 @@ fun TuneMindPricingScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(cyan.copy(alpha = 0.16f), violet.copy(alpha = 0.20f))
-                            )
-                        )
-                        .border(1.dp, cyan.copy(alpha = 0.30f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = if (selectedSectionTab == 0) "TUNEMIND INTELLIGENCE" else "AI BOOST TOP-UPS",
-                        color = cyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
-                    )
-                }
+                Text(
+                    text = if (selectedSectionTab == 0) "TuneMind AI" else "AI Boosts",
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
 
                 TextButton(
                     onClick = onRestorePurchases,
@@ -499,14 +486,14 @@ fun TuneMindPricingScreen(
             }
 
             // Sticky Frosted Bottom Action Deck
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = Color.White.copy(alpha = 0.10f)
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF0E081B).copy(alpha = 0.96f))
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = 0.08f)
-                    )
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {

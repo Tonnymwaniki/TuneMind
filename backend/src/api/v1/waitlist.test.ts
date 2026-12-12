@@ -13,7 +13,7 @@ describe('Waitlist routes & API', () => {
   it('serves the public website on GET / for HTML clients', async () => {
     const resp = await request(app).get('/').set('Accept', 'text/html');
     expect(resp.status).toBe(200);
-    expect(resp.text).toContain('Music that understands you.');
+    expect(resp.text).toContain('Music that understands you');
     expect(resp.text).toContain('id="pricing"');
     expect(resp.text).not.toContain('id="waitlist-form"');
   });
