@@ -25,7 +25,8 @@ data class UnifiedPlayEvent(
     val durationMs: Long,
     val listenedMs: Long,
     val isNowPlaying: Boolean = false,
-    val trackId: String = ""
+    val trackId: String = "",
+    val isProvisional: Boolean = false
 )
 
 data class UnifiedTrackStats(
@@ -720,7 +721,8 @@ object ListeningPlayDeduplicator {
                         durationMs = resolvedDur,
                         listenedMs = resolvedListened,
                         isNowPlaying = true,
-                        trackId = resolvedLiveIdentity.trackId
+                        trackId = resolvedLiveIdentity.trackId,
+                        isProvisional = true
                     )
                 )
             }

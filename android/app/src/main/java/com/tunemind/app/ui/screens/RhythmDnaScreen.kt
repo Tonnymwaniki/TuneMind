@@ -142,11 +142,9 @@ fun RhythmDnaScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var clockEpochMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var openListeningHistory by remember { mutableStateOf(false) }
-    var localHistoryDate by remember { mutableStateOf<LocalDate?>(null) }
     if (openListeningHistory) {
         ListeningStudio(
-            ListeningStudioTab.HISTORY, onClose = { openListeningHistory = false }, onPlay = onPlayTrack,
-            initialDate = localHistoryDate
+            ListeningStudioTab.HISTORY, onClose = { openListeningHistory = false }, onPlay = onPlayTrack
         )
     }
     LaunchedEffect(lifecycle) {
@@ -268,7 +266,7 @@ fun RhythmDnaScreen(
         activeRhythmSubDeck = requestedSubDeck
     }
     // 0 = Recently Played, 1 = Most Played, 2 = Top Artists, 3 = Daily Replay
-    var historyFilterMode by rememberSaveable { mutableStateOf(0) }
+    var historyFilterMode by rememberSaveable { mutableIntStateOf(HISTORY_DAILY_REPLAY) }
     var selectedHistoryArtist by remember { mutableStateOf<ArtistListeningStats?>(null) }
     val dailyInsightsEnabled = RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_DAILY_INTELLIGENCE)
     val timeMachineEnabled = RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_TIME_MACHINE)
@@ -419,12 +417,9 @@ fun RhythmDnaScreen(
                         stats = listeningStats,
                         library = crossAppLibraryTracks,
                         nowMs = clockEpochMs,
-                        onOpenArchive = { date ->
-                            if (onOpenListeningHistory != null) onOpenListeningHistory(date)
-                            else {
-                                localHistoryDate = date
-                                openListeningHistory = true
-                            }
+                        onOpenArchive = {
+                            if (onOpenListeningHistory != null) onOpenListeningHistory(null)
+                            else openListeningHistory = true
                         },
                         onRefresh = onRefreshStats,
                         onPlay = onPlayTrack,
