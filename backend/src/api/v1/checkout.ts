@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { getSupabaseAdminClient } from '../../config/supabase';
+import { isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { PayHero, normalizeKenyanMobile } from '../../domain/billing/PayHero';
 import { approvedWebsitePlans } from '../../domain/billing/WebsitePlans';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
@@ -29,7 +30,12 @@ function provider() {
 function canInitiate(owner: string) {
   const mode = process.env.TUNEMIND_PAYHERO_MODE;
   return mode === 'test' ? owner === process.env.TUNEMIND_PAYHERO_TEST_USER_ID
-    : mode === 'live' && process.env.TUNEMIND_PAYHERO_LIVE_APPROVED === 'true';
+    : liveCheckoutEnabled();
+}
+
+function liveCheckoutEnabled(): boolean {
+  return isPremiumAiEnabled() && process.env.TUNEMIND_PAYHERO_MODE === 'live'
+    && process.env.TUNEMIND_PAYHERO_LIVE_APPROVED === 'true';
 }
 
 export function publicCheckoutConfig() {
@@ -44,8 +50,7 @@ export function publicCheckoutConfig() {
   const publicKey = process.env.SUPABASE_ANON_KEY || '';
   let publicAuth = /^sb_publishable_[\w-]+$/.test(publicKey);
   try { publicAuth ||= JSON.parse(Buffer.from(publicKey.split('.')[1], 'base64url').toString()).role === 'anon'; } catch { /* Invalid key */ }
-  const allowedMode = process.env.TUNEMIND_PAYHERO_MODE === 'test'
-    || (process.env.TUNEMIND_PAYHERO_MODE === 'live' && process.env.TUNEMIND_PAYHERO_LIVE_APPROVED === 'true');
+  const allowedMode = process.env.TUNEMIND_PAYHERO_MODE === 'test' || liveCheckoutEnabled();
   if (!allowedMode || !approvedWebsitePlans() || !provider() || !publicAuth || !getSupabaseAdminClient()) {
     return { enabled: false } as const;
   }

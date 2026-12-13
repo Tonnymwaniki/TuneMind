@@ -4407,6 +4407,7 @@ class AgentVoiceManager(
 
     private fun chatFailureMessage(error: JSONObject?, httpStatus: Int = 0): String =
         when (error?.optString("code")) {
+            "PREMIUM_AI_COMING_SOON" -> "Research Chat is coming soon with TuneMind Pro and Ultra."
             "AI_PROVIDER_BUSY" -> "Chat is at capacity right now. Try again in a moment."
             "CHAT_TIMEOUT" -> "This reply took too long. Retry when you’re ready."
             "AI_PROVIDER_UNAVAILABLE" -> "Chat is temporarily unavailable. Your conversation is saved."

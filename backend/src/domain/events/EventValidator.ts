@@ -70,8 +70,13 @@ export interface ValidationResult {
 }
 
 const measurement = z.number().int().nonnegative().nullable().optional();
-const optionalText = z.string().nullable().optional();
-const requiredText = z.string().refine(value => value.trim().length > 0, 'Required non-empty string');
+const observationText = z.string().refine(value => !/[\u0000\uD800-\uDFFF]/u.test(value), 'Invalid Unicode text');
+const optionalText = observationText.nullable().optional();
+const requiredText = observationText.refine(value => value.trim().length > 0, 'Required non-empty string');
+const observationDate = z.iso.datetime({ offset: true }).refine(value => {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.getUTCFullYear() > 0 && date.getUTCFullYear() < 10_000;
+}, 'Date is outside the storage range');
 const eventSchema = z.object({
   eventId: z.string().regex(UUID_RE, 'Must be a UUID'),
   userId: requiredText,
@@ -79,8 +84,8 @@ const eventSchema = z.object({
   deviceId: requiredText,
   schemaVersion: z.literal('1.0'),
   eventType: z.enum(eventTypes),
-  occurredAt: z.iso.datetime({ offset: true }),
-  receivedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  occurredAt: observationDate,
+  receivedAt: observationDate.nullable().optional(),
   mediaSource: requiredText,
   track: z.object({
     trackId: optionalText,

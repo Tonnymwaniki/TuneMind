@@ -8,6 +8,7 @@ import {
 } from '../../api/v1/musicProfiles';
 import { supabase } from '../../config/supabase';
 import { EventStore } from '../events/EventStore';
+import { listeningObservations } from '../events/ListeningObservationStorage';
 import { SelfLearningDiscoveryEngine } from '../recommendation/SelfLearningDiscoveryEngine';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { StoredTrackCardRecord, TrackCardStore } from '../storage/TrackCardStore';
@@ -1537,7 +1538,7 @@ Always finish by calling \`submit_agent_turn\`.`;
   }
 
   public async evaluateSatiety(context: TuneMindTelemetryContext): Promise<TuneMindReasoningResponse> {
-    const eventStore = new EventStore();
+    const eventStore = EventStore;
     const userCommandRaw = (context.user_command || '').trim();
     if (detectCrisisRisk(userCommandRaw)) {
       const supportMessage = buildCrisisSupportMessage();
@@ -1695,7 +1696,7 @@ Always finish by calling \`submit_agent_turn\`.`;
     }
 
     try {
-      const storedTracks = eventStore.getRecentObservedTracks(50, userId);
+      const storedTracks = await listeningObservations.getRecentObservedTracks(50, userId);
       for (const t of storedTracks) {
         if (t.title) {
           const cleanTitle = t.title.trim();
@@ -3643,7 +3644,7 @@ Respond ONLY with a single valid JSON object:
     compactedCapsule: Array<{ title: string; artist: string; trackId?: string; freshness_percent: number; reason: string }>,
     explicitlyNamedQuery: string | null,
     matchedExplicitLibraryTrack: any | null,
-    eventStore: EventStore,
+    eventStore: typeof EventStore,
     strictDiscoveryExclusionSet?: Set<string>
   ): Promise<TuneMindReasoningResponse> {
     const userCommandRaw = (context.user_command || '').trim();

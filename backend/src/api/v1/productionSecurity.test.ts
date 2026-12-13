@@ -1,6 +1,9 @@
 import { createHmac } from 'node:crypto';
+import fs from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createApp } from '../../app';
@@ -18,6 +21,12 @@ import { SelfLearningDiscoveryEngine } from '../../domain/recommendation/SelfLea
 const secret = 'local-ephemeral-production-audit-fixture';
 const origin = 'https://qa.tunemind.invalid';
 const originalEnv = process.env;
+const testDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'tunemind-production-security-'));
+const testObservations = path.join(testDirectory, 'observations.json');
+const paidEntitlement = {
+  tier: 'PRO', hasProAccess: true, isTrial: false,
+  currentPeriodEndMs: Date.now() + 600_000, verificationMode: 'payhero_verified'
+} as Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>;
 
 function token(claims: Record<string, unknown> = {}): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
@@ -31,9 +40,45 @@ function token(claims: Record<string, unknown> = {}): string {
 beforeEach(() => {
   process.env = {
     ...originalEnv, NODE_ENV: 'production', SUPABASE_JWT_SECRET: secret, CORS_ALLOWED_ORIGIN: origin,
-    ENFORCE_PRO_PAYWALL: 'false'
+    ENFORCE_PRO_PAYWALL: 'false', TUNEMIND_PREMIUM_AI_ENABLED: 'true',
+    TUNEMIND_OBSERVATION_STORE: 'file', TUNEMIND_OBSERVATION_FILE: testObservations
   };
   clearAuthCacheForTests();
+});
+
+afterAll(() => {
+  fs.rmSync(testObservations, { force: true });
+  fs.rmdirSync(testDirectory);
+});
+
+test('all premium entry points stay closed before launch and reject free accounts after launch', async () => {
+  const api = request(createApp());
+  const entitlement = jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement')
+    .mockResolvedValue({ ...paidEntitlement, tier: 'FREE', hasProAccess: false, currentPeriodEndMs: null });
+  const quota = jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota');
+  const provider = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('Provider calls are disabled'));
+  const routes = [
+    '/api/chat', '/api/v1/reasoning/chat-stream', '/api/v1/reasoning/agent-chat',
+    '/api/v1/realtime/admission', '/api/v1/realtime/session',
+    '/api/v1/discovery/daily-drop', '/api/v1/discovery/wildcard'
+  ];
+  const post = (route: string) => api.post(route).set('Authorization', 'Bearer ' + token()).send({});
+  delete process.env.TUNEMIND_PREMIUM_AI_ENABLED;
+  process.env.TUNEMIND_PLAY_PURCHASES_APPROVED = 'true';
+  for (const route of routes) {
+    await post(route).expect(503).expect(reply => expect(reply.body.code).toBe('PREMIUM_AI_COMING_SOON'));
+  }
+  await api.get('/api/v1/billing/plans').expect(200).expect(reply => {
+    expect(reply.body).toMatchObject({ premiumAiEnabled: false, playPurchasesEnabled: false, plans: [] });
+  });
+  expect(entitlement).not.toHaveBeenCalled();
+  process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'true';
+  for (const route of routes) {
+    await post(route).expect(402).expect(reply => expect(reply.body.code).toBe('PRO_TRIAL_REQUIRED'));
+  }
+  expect(quota).not.toHaveBeenCalled();
+  expect(provider).not.toHaveBeenCalled();
+  await api.get('/api/v1/discovery/insights').set('Authorization', 'Bearer ' + token()).expect(200);
 });
 
 test('production keeps replay backpressure enabled and accounts use separate buckets', async () => {
@@ -63,7 +108,7 @@ test('a concurrent daily refresh for one account shares its pending slot without
     from: () => ({ select: () => query }),
     rpc: async () => ({ data: { recommendations: [], _newDrop: true }, error: null })
   } as any);
-  jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue({ hasProAccess: true } as any);
+  jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(paidEntitlement);
   jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota').mockResolvedValue({ allowed: true } as any);
   const api = request(createApp());
   const drop = (owner: string) => api.post('/api/v1/discovery/daily-drop')
@@ -92,6 +137,10 @@ test('Voice admission checks access before minting and selects Gemini 4 Live eve
   process.env.GEMINI_API_KEY = 'fixture-provider-key';
   process.env.REALTIME_PROVIDER = 'openai';
   process.env.GEMINI_LIVE_MODEL = 'models/legacy-model';
+  jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(paidEntitlement);
+  jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota').mockResolvedValue({
+    allowed: true, entitlement: paidEntitlement
+  });
   const provider = jest.spyOn(global, 'fetch')
     .mockResolvedValueOnce(Response.json({ error: 'private fixture provider details' }, { status: 429 }))
     .mockResolvedValueOnce(Response.json({ name: 'fixture-ephemeral-token' }));
@@ -217,6 +266,7 @@ test('caller chat replay cannot create system instructions or forged tool result
 });
 
 test('legacy voice authenticates before connecting and admits only one socket per account', async () => {
+  jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(paidEntitlement);
   const quota = jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota')
     .mockResolvedValue({ allowed: true } as any);
   const connect = jest.fn();
@@ -234,7 +284,10 @@ test('legacy voice authenticates before connecting and admits only one socket pe
   });
   try {
     await expect(dial()).resolves.toBe(401);
+    process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'false';
+    await expect(dial(token())).resolves.toBe(503);
     expect(quota).not.toHaveBeenCalled();
+    process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'true';
     await expect(dial(token())).resolves.toBe(101);
     expect(connect).toHaveBeenCalledWith(expect.any(WebSocket), expect.objectContaining({ id: 'owner-a' }));
     await expect(dial(token())).resolves.toBe(429);

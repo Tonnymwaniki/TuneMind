@@ -14,7 +14,8 @@ const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'tunemind-v4-load-'));
 const localJwt = 'loopback-refinement-fixture-only';
 process.chdir(fixture);
 Object.assign(process.env, {
-  NODE_ENV: 'test', DISABLE_RATE_LIMIT: 'false', SUPABASE_URL: 'https://placeholder.supabase.co',
+  NODE_ENV: 'test', TUNEMIND_OBSERVATION_STORE: 'file', TUNEMIND_OBSERVATION_FILE: path.join(fixture, 'events.json'),
+  DISABLE_RATE_LIMIT: 'false', SUPABASE_URL: 'https://placeholder.supabase.co',
   SUPABASE_SERVICE_ROLE_KEY: '', SUPABASE_ANON_KEY: '', SUPABASE_JWT_SECRET: localJwt,
   GEMINI_API_KEY: '', GOOGLE_API_KEY: '', ANTHROPIC_API_KEY: '', TUNEMIND_PAYHERO_MODE: 'off'
 });
@@ -22,7 +23,7 @@ global.fetch = async () => { throw new Error('Provider calls are disabled in the
 const log = console.log.bind(console);
 console.log = () => {};
 const { createApp } = require('../src/app.ts');
-const { ingestionService } = require('../src/api/v1/events.ts');
+const { EventStore } = require('../src/domain/events/EventStore.ts');
 const agent = new http.Agent({ keepAlive: true, maxSockets: 1000 });
 const server = createApp().listen(0, '127.0.0.1');
 
@@ -88,7 +89,7 @@ function events(clientId) {
 async function main() {
   await once(server, 'listening');
   for (const n of [20, 100]) {
-    ingestionService.getStore().clear();
+    new EventStore().clear();
     const clients = Array.from({ length: n }, (_, i) => ({ auth: token('fixture-' + i), body: events('fixture-' + i) }));
     const result = await measure('listening replay burst', clients, client => ({ route: '/api/v1/events', ...client }));
     assert.equal(result.accepted, n * 12);

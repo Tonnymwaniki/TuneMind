@@ -4,9 +4,6 @@ import { EpisodeReconstructor } from '../../domain/reconstruction/EpisodeReconst
 import { ListeningTimeline } from '../../domain/reconstruction/ListeningTimeline';
 
 const router = Router();
-const analyticsService = new AnalyticsService();
-const episodeReconstructor = new EpisodeReconstructor();
-const listeningTimeline = new ListeningTimeline(episodeReconstructor);
 
 /**
  * GET /api/v1/analytics/summary
@@ -37,7 +34,7 @@ router.get('/summary', (req: Request, res: Response) => {
   const effectiveUserId = userId === 'all' ? null : userId;
 
   try {
-    const summary = analyticsService.getSummary(effectiveUserId);
+    const summary = new AnalyticsService().getSummary(effectiveUserId);
     res.json(summary);
   } catch (err) {
     console.error('[GET /api/v1/analytics/summary] Error:', err);
@@ -71,7 +68,7 @@ router.get('/sessions', (req: Request, res: Response) => {
   const effectiveUserId = userId === 'all' ? null : userId;
 
   try {
-    const sessions = analyticsService.getSessions(effectiveUserId);
+    const sessions = new AnalyticsService().getSessions(effectiveUserId);
     res.json(sessions);
   } catch (err) {
     console.error('[GET /api/v1/analytics/sessions] Error:', err);
@@ -107,7 +104,7 @@ router.get('/episodes', (req: Request, res: Response) => {
   const effectiveUserId = userId === 'all' ? null : userId;
 
   try {
-    const reconstruction = episodeReconstructor.reconstruct(effectiveUserId);
+    const reconstruction = new EpisodeReconstructor().reconstruct(effectiveUserId);
     res.json(reconstruction);
   } catch (err) {
     console.error('[GET /api/v1/analytics/episodes] Error:', err);
@@ -141,7 +138,7 @@ router.get('/timeline', (req: Request, res: Response) => {
   const effectiveUserId = userId === 'all' ? null : userId;
 
   try {
-    const timeline = listeningTimeline.build(effectiveUserId);
+    const timeline = new ListeningTimeline().build(effectiveUserId);
     res.json(timeline);
   } catch (err) {
     console.error('[GET /api/v1/analytics/timeline] Error:', err);

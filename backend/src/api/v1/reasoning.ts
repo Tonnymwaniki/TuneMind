@@ -1,4 +1,4 @@
-import { hasActivePremiumAccess, requirePremium } from '../../middleware/requirePremium';
+import { hasActivePremiumAccess, requirePremium, requirePremiumLaunch } from '../../middleware/requirePremium';
 import { Router, Request, Response } from 'express';
 import { TelemetryReasoningPoller } from '../../domain/reasoning/TelemetryReasoningPoller';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
@@ -115,7 +115,7 @@ router.get('/reports', requireAuthInProduction, (req: Request, res: Response) =>
  * Manually prompts the poller to fetch current telemetry events from the database
  * and run a Claude reasoning synthesis immediately.
  */
-router.post('/trigger', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/trigger', requireAuthInProduction, requirePremiumLaunch, async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store');
   try {
     if (process.env.NODE_ENV === 'production') {
@@ -474,7 +474,7 @@ router.post('/agent-chat', requireAuth, requirePremium, async (req: Request, res
  * POST /api/v1/reasoning/tag-tracks
  * Examines and tags mobile user's timeline library with Genre, Language, and Vibes using Claude.
  */
-router.post('/tag-tracks', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/tag-tracks', requireAuthInProduction, requirePremiumLaunch, async (req: Request, res: Response) => {
   try {
     const quota = await enforceAiQuota(req, res, 'agent');
     if (!quota) return;
@@ -501,7 +501,7 @@ router.post('/tag-tracks', requireAuthInProduction, async (req: Request, res: Re
  * (with timestamps and skip durations) and runs the Claude 3.5 Haiku / Sonnet
  * Satiety Reasoning Tree with Agentic Tool Calling (CrossAppPlaybackTool & NotificationTool).
  */
-router.post('/satiety-decision', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/satiety-decision', requireAuthInProduction, requirePremiumLaunch, async (req: Request, res: Response) => {
   try {
     const quota = await enforceAiQuota(req, res, 'agent');
     if (!quota) return;

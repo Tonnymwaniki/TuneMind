@@ -1,9 +1,15 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { EventIngestionService } from '../../domain/events/EventIngestionService';
-import { requireAuthInProduction } from '../../middleware/authMiddleware';
+import { listeningObservations } from '../../domain/events/ListeningObservationStorage';
+import { requireAuth, requireAuthInProduction } from '../../middleware/authMiddleware';
 
 const router = Router();
 const ingestionService = new EventIngestionService();
+
+export function requireObservationAccess(req: Request, res: Response, next: NextFunction) {
+  const auth = listeningObservations.usesSupabase() ? requireAuth : requireAuthInProduction;
+  return auth(req, res, next);
+}
 
 /**
  * POST /api/v1/events
@@ -15,7 +21,7 @@ const ingestionService = new EventIngestionService();
  *   - [ ListeningEvent, ... ]
  *   - { eventId: "...", mediaSource: "...", ... } (single event)
  */
-router.post('/', requireAuthInProduction, async (req: Request, res: Response) => {
+router.post('/', requireObservationAccess, async (req: Request, res: Response) => {
   let eventBatch: unknown[];
 
   const body = req.body as any;
@@ -62,27 +68,19 @@ router.post('/', requireAuthInProduction, async (req: Request, res: Response) =>
  *
  * Returns stored raw events (most recent first) for live stream visualization and debugging.
  */
-router.get('/', requireAuthInProduction, (req: Request, res: Response) => {
+router.get('/', requireObservationAccess, async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store');
-  const store = ingestionService.getStore();
   const limit = Math.min(200, Math.max(1, parseInt(req.query['limit'] as string, 10) || 100));
-  const offset = Math.max(0, parseInt(req.query['offset'] as string, 10) || 0);
+  const offset = Math.min(Number.MAX_SAFE_INTEGER - limit, Math.max(0, parseInt(req.query['offset'] as string, 10) || 0));
   const userId = req.authUser?.id || (req.query['userId'] as string | undefined);
-
   const owner = userId && (req.authUser?.id || userId !== 'all') ? userId : undefined;
-  const filtered = store.listAll(owner);
-
-  // Reverse so newest events appear first, with strict offset + limit pagination
-  const end = Math.max(0, filtered.length - offset);
-  const reversed = filtered.slice(Math.max(0, end - limit), end).reverse();
-
-  res.json({
-    total: filtered.length,
-    returned: reversed.length,
-    has_more: offset + reversed.length < filtered.length,
-    next_offset: offset + reversed.length,
-    events: reversed
-  });
+  try {
+    const { total, events } = await listeningObservations.page(owner, limit, offset);
+    const nextOffset = offset + events.length;
+    res.json({ total, returned: events.length, has_more: nextOffset < total, next_offset: nextOffset, events });
+  } catch {
+    res.status(503).json({ error: 'Listening history is temporarily unavailable.' });
+  }
 });
 
 /**
@@ -90,9 +88,8 @@ router.get('/', requireAuthInProduction, (req: Request, res: Response) => {
  *
  * Clears the caller's events. The unauthenticated development reset is for local tests.
  */
-router.delete('/', (req: Request, res: Response) => {
-  const isDev = process.env['NODE_ENV'] === 'development';
-  if (!isDev && !req.authUser) {
+router.delete('/', async (req: Request, res: Response) => {
+  if (!req.authUser && (process.env.NODE_ENV !== 'development' || listeningObservations.usesSupabase())) {
     res.status(403).json({
       error: 'Forbidden',
       message: 'Purging telemetry events requires authentication or development mode.'
@@ -101,9 +98,8 @@ router.delete('/', (req: Request, res: Response) => {
   }
 
   try {
-    const store = ingestionService.getStore();
-    if (req.authUser) store.deleteByUserIds([req.authUser.id]);
-    else store.clear();
+    if (req.authUser) await listeningObservations.deleteForOwner(req.authUser.id);
+    else listeningObservations.clearDevelopmentFile();
     res.json({ status: 'ok', message: 'Telemetry events deleted.' });
   } catch {
     res.status(503).json({ error: 'Could not delete telemetry events.' });
@@ -111,4 +107,3 @@ router.delete('/', (req: Request, res: Response) => {
 });
 
 export default router;
-export { ingestionService };

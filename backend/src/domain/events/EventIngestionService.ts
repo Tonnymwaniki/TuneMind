@@ -1,4 +1,5 @@
 import { EventStore, StoredEvent } from './EventStore';
+import { ListeningObservationStorage, listeningObservations } from './ListeningObservationStorage';
 import { validateEvent } from './EventValidator';
 import { isPlaybackAdvertisement } from './playbackAdvertisement';
 
@@ -15,10 +16,10 @@ import { isPlaybackAdvertisement } from './playbackAdvertisement';
  * - Does NOT call the AI reasoning layer
  */
 export class EventIngestionService {
-  private store: EventStore;
+  private readonly storage: ListeningObservationStorage;
 
   constructor(store?: EventStore) {
-    this.store = store ?? new EventStore();
+    this.storage = store ? new ListeningObservationStorage(store) : listeningObservations;
   }
 
   /**
@@ -63,7 +64,7 @@ export class EventIngestionService {
     }
 
     try {
-      this.store.insertBatch(pending);
+      await this.storage.commitBatch(pending);
       return { accepted: pending.map(event => event.event_id), rejected };
     } catch {
       console.error('[EventIngestionService] Could not commit the validated event batch');
@@ -74,10 +75,6 @@ export class EventIngestionService {
     }
   }
 
-  /** Expose the store for testing / debug inspection. */
-  getStore(): EventStore {
-    return this.store;
-  }
 }
 
 export interface RejectedEvent {

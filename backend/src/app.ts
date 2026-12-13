@@ -4,7 +4,7 @@ import { requestLogger } from './middleware/requestLogger';
 import { securityHeaders } from './middleware/securityHeaders';
 import { createRateLimiter } from './middleware/rateLimiter';
 import { optionalAuth, requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from './middleware/authMiddleware';
-import eventsRouter from './api/v1/events';
+import eventsRouter, { requireObservationAccess } from './api/v1/events';
 import analyticsRouter from './api/v1/analytics';
 import reasoningRouter, { chatPerIpRateLimiter, enforceAiQuota } from './api/v1/reasoning';
 import realtimeRouter from './api/v1/realtime';
@@ -159,7 +159,7 @@ export function createApp(): express.Express {
   app.use('/api/v1/billing', billingRouter);
 
   // ─── Live Supabase Intelligence Sync & Long-Term Growth Endpoints ──────────
-  app.post('/api/v1/intelligence/sync', requireAuthInProduction, async (req: Request, res: Response) => {
+  app.post('/api/v1/intelligence/sync', requireObservationAccess, async (req: Request, res: Response) => {
     try {
       const body = req.body || {};
       const identity = resolveEffectiveUserIdentity(req, body.user_id, body.user_email);

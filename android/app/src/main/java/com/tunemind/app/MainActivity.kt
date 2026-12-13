@@ -386,14 +386,14 @@ open class MainActivity : ComponentActivity() {
             premiumExpired = true
         }
         val hasAiFeatureAccess = authSession.isSupabaseAuthenticated &&
-            (!billingState.hasConfirmedPaywall || (!premiumExpired && billingState.hasActivePremiumAccess))
+            billingState.hasAiFeatureAccess && (!premiumExpired || (BuildConfig.DEBUG && !billingState.paywallEnforced))
         val requireAiFeatureAccess: () -> Boolean = {
             if (!authSession.isSupabaseAuthenticated) {
                 com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Sign in", "Sign in to use this feature.")
                 false
             } else {
-                val allowed = billingState.hasAiFeatureAccess
-                if (!allowed) vm.openPaywall("For You, Chat and Voice are included with TuneMind Pro & Ultra.", focusTopUps = false)
+                val allowed = hasAiFeatureAccess && billingState.hasAiFeatureAccess
+                if (!allowed) vm.openPaywall()
                 allowed
             }
         }
@@ -1734,6 +1734,7 @@ open class MainActivity : ComponentActivity() {
                                     vm.ensureTodayForYouLoaded()
                                 },
                                 hasProAccess = hasAiFeatureAccess,
+                                premiumAiEnabled = billingState.premiumAiEnabled,
                                 onOpenProUpgrade = { reason ->
                                     vm.openPaywall(reason)
                                 },
@@ -2614,24 +2615,14 @@ open class MainActivity : ComponentActivity() {
                 }
 
                 if (showPaywallSheet) {
-                    com.tunemind.app.ui.components.StudioActionPage(
-                        onDismissRequest = vm::dismissPaywall,
-                        title = { Text("TuneMind AI plans") },
-                        text = {
-                            Text(
-                                listOfNotNull(
-                                    paywallTriggerReason,
-                                    "Pro and Ultra include For You, Research Chat and Voice. Where available, payments on the TuneMind website use PayHero and apply to the same TuneMind account."
-                                ).joinToString("\n\n")
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                vm.refreshBillingEntitlement(context)
-                                vm.dismissPaywall()
-                            }) { Text("Refresh access") }
-                        },
-                        dismissButton = { TextButton(onClick = vm::dismissPaywall) { Text("Close") } }
+                    com.tunemind.app.ui.components.PremiumAccessPage(
+                        billingState = billingState,
+                        signedIn = authSession.isSupabaseAuthenticated,
+                        reason = paywallTriggerReason,
+                        onBack = vm::dismissPaywall,
+                        onCheckAccess = {
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).refreshEntitlementFromBackend()
+                        }
                     )
                 }
 

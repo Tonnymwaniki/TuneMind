@@ -148,7 +148,7 @@ router.delete('/', requireAuth, async (req: Request, res: Response) => {
       }
     }
 
-    // Also delete local EventStore rows for this user
+    // Remove any legacy file rows. Supabase observations cascade when the Auth user is deleted.
     let removedLocalEvents = 0;
     try {
       const store = new EventStore();

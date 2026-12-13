@@ -1,20 +1,16 @@
 /**
- * EventStore — Persistent In-memory + File Storage for accepted ListeningEvents.
- *
- * Implements the full EventStore contract without requiring native C++ SQLite binaries.
- * Writes durably to disk so that real music played on the phone is saved across server restarts.
- * Preserves idempotency, event ordering, and development analytics queries.
+ * File adapter for local development, development analytics and mounted persistent disks.
+ * Hosted APIs select their storage through ListeningObservationStorage.
  */
 
 import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'node:crypto';
-import { isPlaybackAdvertisement } from './playbackAdvertisement';
+import { coerceNonNegativePlayCount } from '../identity/trackIdentity';
 import {
-  buildNormalizedMatchKey,
-  coerceNonNegativePlayCount,
-  resolveCanonicalTrackIdentity
-} from '../identity/trackIdentity';
+  addObservedTrack, buildClientTrackSnapshots, sanitizeStoredEvent,
+  type ClientTrackSnapshot, type ObservedTrack
+} from './ListeningEventProjection';
 
 export interface StoredEvent {
   event_id: string;
@@ -46,7 +42,7 @@ export class EventStore {
   private readonly bucket: StoreBucket;
 
   constructor(dbPath?: string) {
-    this.dbPath = path.resolve(dbPath ?? DATA_FILE);
+    this.dbPath = path.resolve(dbPath ?? (process.env.TUNEMIND_OBSERVATION_FILE?.trim() || DATA_FILE));
     let existing = EventStore.stores.get(this.dbPath);
     if (!existing) {
       existing = {
@@ -65,10 +61,6 @@ export class EventStore {
 
   private eventKey(userId: string, eventId: string): string {
     return JSON.stringify([userId, eventId.toLowerCase()]);
-  }
-
-  private static isLegacySeedEvent(eventId: string): boolean {
-    return ['evt-play-', 'evt-meta-', 'evt-sc-', 'evt-stop-'].some(prefix => eventId.startsWith(prefix));
   }
 
   private initStorage(): void {
@@ -188,7 +180,7 @@ export class EventStore {
 
   private static recentAgentTracks = new Map<string, string[]>();
 
-  recordAgentTrackAction(title: string, owner: string): void {
+  static recordAgentTrackAction(title: string, owner: string): void {
     const clean = (title || '').trim().toLowerCase();
     if (!clean || !owner) return;
     const previous = EventStore.recentAgentTracks.get(owner) || [];
@@ -203,85 +195,38 @@ export class EventStore {
     ].slice(0, 25));
   }
 
-  getRecentAgentTracks(owner: string): string[] {
+  static getRecentAgentTracks(owner: string): string[] {
     return [...(EventStore.recentAgentTracks.get(owner) || [])];
   }
 
-  syncClientTracks(
-    tracks: Array<{
-      title: string;
-      artist: string;
-      source?: string;
-      trackId?: string;
-      spotifyUri?: string;
-      playCount?: number;
-    }>,
-    userId: string = 'tunemind-default-user'
-  ): void {
-    const cleanUserId = (userId || '').trim() || 'tunemind-default-user';
-    const userSlug = cleanUserId.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 32) || 'default';
+  syncClientTracks(tracks: ClientTrackSnapshot[], userId = 'tunemind-default-user'): void {
     let changed = 0;
-    for (const t of tracks) {
-      if (!t.title || isPlaybackAdvertisement(t) || t.title === 'Standing By' || t.title === 'Active Session' || t.title === 'Deep Flow State') continue;
-      const cleanTitle = t.title.trim();
-      const cleanArtist = (t.artist || 'Unknown Artist').trim();
-      const identity = resolveCanonicalTrackIdentity({
-        trackId: t.trackId,
-        spotifyUri: t.spotifyUri,
-        title: cleanTitle,
-        artist: cleanArtist
-      });
-      const playCount = coerceNonNegativePlayCount(t.playCount);
-      const normMatch = buildNormalizedMatchKey(cleanTitle, cleanArtist) || `${cleanTitle.toLowerCase()}-${cleanArtist.toLowerCase()}`;
-      const safeKey = normMatch.replace(/[^a-z0-9-]/g, '_');
-      const eventId = `client-sync-${userSlug}-${safeKey}`;
-      const now = new Date().toISOString();
-      const payloadJson = JSON.stringify({
-        track: {
-          trackId: identity.trackId,
-          spotifyUri: identity.spotifyUri,
-          title: cleanTitle,
-          artist: cleanArtist,
-          playCount
-        }
-      });
-
-      const key = this.eventKey(cleanUserId, eventId);
+    for (const snapshot of buildClientTrackSnapshots(tracks, userId)) {
+      const key = this.eventKey(snapshot.user_id, snapshot.event_id);
       if (!this.bucket.eventIdSet.has(key)) {
         this.bucket.eventIdSet.add(key);
-        this.bucket.events.push({
-          event_id: eventId,
-          user_id: cleanUserId,
-          session_id: 'live-phone-sync',
-          device_id: 'android-client',
-          schema_version: '1.0',
-          event_type: 'METADATA_CHANGED',
-          occurred_at: now,
-          received_at: now,
-          media_source: t.source || 'com.spotify.music',
-          payload_json: payloadJson,
-          ingested_at: now
-        });
+        this.bucket.events.push(snapshot);
         changed++;
       } else {
-        const existingEvt = this.bucket.events.find(e => e.user_id === cleanUserId && e.event_id === eventId);
+        const existingEvt = this.bucket.events.find(e => e.user_id === snapshot.user_id && e.event_id === snapshot.event_id);
         if (existingEvt) {
           try {
             const parsed = JSON.parse(existingEvt.payload_json);
+            const track = JSON.parse(snapshot.payload_json).track;
             const prevCount = coerceNonNegativePlayCount(parsed?.track?.playCount);
             const prevTrackId = parsed?.track?.trackId;
             const prevUri = parsed?.track?.spotifyUri;
-            if (playCount > prevCount || (!prevTrackId && identity.trackId) || (!prevUri && identity.spotifyUri)) {
+            if (track.playCount > prevCount || (!prevTrackId && track.trackId) || (!prevUri && track.spotifyUri)) {
               existingEvt.payload_json = JSON.stringify({
                 track: {
-                  trackId: identity.trackId || prevTrackId,
-                  spotifyUri: identity.spotifyUri || prevUri,
-                  title: cleanTitle,
-                  artist: cleanArtist,
-                  playCount: Math.max(prevCount, playCount)
+                  trackId: track.trackId || prevTrackId,
+                  spotifyUri: track.spotifyUri || prevUri,
+                  title: track.title,
+                  artist: track.artist,
+                  playCount: Math.max(prevCount, track.playCount)
                 }
               });
-              existingEvt.received_at = now;
+              existingEvt.received_at = snapshot.received_at;
               changed++;
             }
           } catch {
@@ -295,99 +240,16 @@ export class EventStore {
     }
   }
 
-  getRecentObservedTracks(
-    limit: number = 50,
-    userId?: string
-  ): Array<{
-    title: string;
-    artist: string;
-    album?: string;
-    trackId: string;
-    spotifyUri?: string;
-    source: string;
-    playCount: number;
-  }> {
+  getRecentObservedTracks(limit = 50, userId?: string): ObservedTrack[] {
     const targetUser = userId?.trim();
-    const tracksMap = new Map<
-      string,
-      {
-        title: string;
-        artist: string;
-        album?: string;
-        trackId: string;
-        spotifyUri?: string;
-        source: string;
-        playCount: number;
-      }
-    >();
-
-    const sorted = [...this.bucket.events].reverse();
-    for (const evt of sorted) {
-      if (EventStore.isLegacySeedEvent(evt.event_id)) continue;
-      if (targetUser && evt.user_id !== targetUser) continue;
-      try {
-        const payload = JSON.parse(evt.payload_json);
-        const trk = payload.track || payload.current_track || payload.nowPlaying;
-        if (isPlaybackAdvertisement(payload) || isPlaybackAdvertisement(trk, evt.media_source)) continue;
-        if (trk?.title && trk.title !== 'Active Session' && trk.title !== 'Standing By' && trk.title !== 'Deep Flow State') {
-          const cleanTitle = String(trk.title).trim();
-          const cleanArtist = String(trk.artist || 'Unknown Artist').trim();
-          const art = cleanArtist.toLowerCase();
-          if (
-            art.includes('neon hearts') ||
-            art.includes('solar pulse') ||
-            art.includes('vektor drift') ||
-            art.includes('luna rivers') ||
-            art.includes('komorebi')
-          ) {
-            continue;
-          }
-          const identity = resolveCanonicalTrackIdentity({
-            trackId: trk.trackId,
-            spotifyUri: trk.spotifyUri || trk.spotify_uri,
-            title: cleanTitle,
-            artist: cleanArtist
-          });
-          const isClientSync = evt.event_id.startsWith('client-sync-');
-          const hasExplicitPlayCount = trk.playCount !== undefined && trk.playCount !== null;
-          const eventPlayCount = hasExplicitPlayCount
-            ? coerceNonNegativePlayCount(trk.playCount)
-            : isClientSync
-            ? 0
-            : evt.event_type === 'PLAYBACK_STATE_CHANGED' || evt.event_type === 'METADATA_CHANGED'
-            ? 1
-            : 0;
-
-          const key = buildNormalizedMatchKey(cleanTitle, cleanArtist) || `${cleanTitle.toLowerCase()} - ${cleanArtist.toLowerCase()}`;
-          const existing = tracksMap.get(key);
-          if (existing) {
-            if (isClientSync || hasExplicitPlayCount) {
-              existing.playCount = Math.max(existing.playCount, eventPlayCount);
-            } else {
-              existing.playCount += eventPlayCount;
-            }
-            if (!existing.spotifyUri && identity.spotifyUri) {
-              existing.spotifyUri = identity.spotifyUri;
-            }
-            if ((!existing.trackId || existing.trackId.startsWith('trk:')) && identity.trackId && !identity.trackId.startsWith('trk:')) {
-              existing.trackId = identity.trackId;
-            }
-          } else {
-            tracksMap.set(key, {
-              title: cleanTitle,
-              artist: cleanArtist,
-              album: trk.album,
-              trackId: identity.trackId,
-              spotifyUri: identity.spotifyUri,
-              source: evt.media_source || 'com.spotify.music',
-              playCount: eventPlayCount
-            });
-          }
-          if (tracksMap.size >= limit) break;
-        }
-      } catch (_e) {}
+    const tracks = new Map<string, ObservedTrack>();
+    for (let index = this.bucket.events.length - 1; index >= 0; index--) {
+      const event = this.bucket.events[index];
+      if (targetUser && event.user_id !== targetUser) continue;
+      addObservedTrack(tracks, event);
+      if (tracks.size >= limit) break;
     }
-    return Array.from(tracksMap.values());
+    return [...tracks.values()];
   }
 
   count(): number {
@@ -395,20 +257,11 @@ export class EventStore {
   }
 
   private filterEvents(params: unknown[]): StoredEvent[] {
+    const owner = typeof params[0] === 'string' ? params[0] : undefined;
     return this.bucket.events.flatMap(event => {
-      if (typeof params[0] === 'string' && event.user_id !== params[0]) return [];
-      try {
-        const payload = JSON.parse(event.payload_json);
-        if (isPlaybackAdvertisement(payload) || isPlaybackAdvertisement(payload?.track || payload?.current_track || payload?.nowPlaying, event.media_source) ||
-            isPlaybackAdvertisement(payload?.playback, event.media_source)) return [];
-        if (isPlaybackAdvertisement(payload?.previousTrack, event.media_source)) {
-          delete payload.previousTrack;
-          return [{ ...event, payload_json: JSON.stringify(payload) }];
-        }
-      } catch {
-        // Invalid historical JSON was already tolerated by readers.
-      }
-      return [event];
+      if (owner !== undefined && event.user_id !== owner) return [];
+      const visible = sanitizeStoredEvent(event);
+      return visible ? [visible] : [];
     });
   }
 

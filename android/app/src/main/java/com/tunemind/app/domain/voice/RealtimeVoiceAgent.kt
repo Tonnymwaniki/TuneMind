@@ -402,6 +402,7 @@ class RealtimeVoiceAgent(
             val message = when {
                 response.code == 401 -> "Sign in again to continue Voice."
                 response.code == 402 -> "Check your TuneMind plan to use Voice."
+                json?.optString("code") == "PREMIUM_AI_COMING_SOON" -> "Voice is coming soon with TuneMind Pro and Ultra."
                 json?.optString("code") == "AI_PROVIDER_BUSY" -> "Voice is at capacity. Try again in a moment."
                 response.code == 429 -> "You’ve reached your current Voice limit."
                 else -> "Voice is temporarily unavailable. Your chat is still available."

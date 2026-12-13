@@ -1,6 +1,9 @@
 import request from 'supertest';
 import express from 'express';
 import { createHmac, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createApp } from '../../app';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import { clearAuthCacheForTests } from '../../middleware/authMiddleware';
@@ -8,12 +11,30 @@ import * as supabaseConfig from '../../config/supabase';
 
 const ORIGINAL_NODE_ENV = process.env['NODE_ENV'];
 const ORIGINAL_DISABLE_RL = process.env['DISABLE_RATE_LIMIT'];
+const ORIGINAL_OBSERVATION_STORE = process.env.TUNEMIND_OBSERVATION_STORE;
+const ORIGINAL_OBSERVATION_FILE = process.env.TUNEMIND_OBSERVATION_FILE;
+const testDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'tunemind-part-b-'));
+const testObservations = path.join(testDirectory, 'observations.json');
+
+beforeEach(() => {
+  process.env.TUNEMIND_OBSERVATION_STORE = 'file';
+  process.env.TUNEMIND_OBSERVATION_FILE = testObservations;
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
   process.env['NODE_ENV'] = ORIGINAL_NODE_ENV;
   process.env['DISABLE_RATE_LIMIT'] = ORIGINAL_DISABLE_RL;
+  if (ORIGINAL_OBSERVATION_STORE === undefined) delete process.env.TUNEMIND_OBSERVATION_STORE;
+  else process.env.TUNEMIND_OBSERVATION_STORE = ORIGINAL_OBSERVATION_STORE;
+  if (ORIGINAL_OBSERVATION_FILE === undefined) delete process.env.TUNEMIND_OBSERVATION_FILE;
+  else process.env.TUNEMIND_OBSERVATION_FILE = ORIGINAL_OBSERVATION_FILE;
   clearAuthCacheForTests();
+});
+
+afterAll(() => {
+  fs.rmSync(testObservations, { force: true });
+  fs.rmdirSync(testDirectory);
 });
 
 describe('Part B Production Backend Hardening & Public Routes', () => {
@@ -103,11 +124,11 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
 
   test('production chat and voice admission require sign-in and reject Free AI requests', async () => {
     const originalSecret = process.env.SUPABASE_JWT_SECRET;
-    const originalPaywall = process.env.ENFORCE_PRO_PAYWALL;
+    const originalPremiumLaunch = process.env.TUNEMIND_PREMIUM_AI_ENABLED;
     const secret = 'test-ai-admission-key';
     process.env.NODE_ENV = 'production';
     process.env.SUPABASE_JWT_SECRET = secret;
-    process.env.ENFORCE_PRO_PAYWALL = 'true';
+    process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'true';
     try {
       const app = createApp();
       const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
@@ -125,8 +146,8 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
     } finally {
       if (originalSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;
       else process.env.SUPABASE_JWT_SECRET = originalSecret;
-      if (originalPaywall === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
-      else process.env.ENFORCE_PRO_PAYWALL = originalPaywall;
+      if (originalPremiumLaunch === undefined) delete process.env.TUNEMIND_PREMIUM_AI_ENABLED;
+      else process.env.TUNEMIND_PREMIUM_AI_ENABLED = originalPremiumLaunch;
     }
   });
 

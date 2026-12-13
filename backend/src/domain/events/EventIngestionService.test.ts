@@ -55,10 +55,10 @@ describe('EventIngestionService', () => {
 
   // --- Valid events are accepted and persisted ---
   test('keeps agent playback memory and observed tracks scoped to the account', () => {
-    store.recordAgentTrackAction('أغنية 🎵', 'owner-a');
-    store.recordAgentTrackAction('Chanson', 'owner-b');
-    expect(store.getRecentAgentTracks('owner-a')).toEqual(['أغنية 🎵']);
-    expect(store.getRecentAgentTracks('owner-b')).toEqual(['chanson']);
+    EventStore.recordAgentTrackAction('أغنية 🎵', 'owner-a');
+    EventStore.recordAgentTrackAction('Chanson', 'owner-b');
+    expect(EventStore.getRecentAgentTracks('owner-a')).toEqual(['أغنية 🎵']);
+    expect(EventStore.getRecentAgentTracks('owner-b')).toEqual(['chanson']);
     store.syncClientTracks([{ title: 'Visible', artist: 'Artist' }], 'owner-a');
     store.syncClientTracks([{ title: 'Private', artist: 'Artist' }], 'owner-b');
     expect(store.getRecentObservedTracks(50, 'owner-a').map(t => t.title)).toEqual(['Visible']);

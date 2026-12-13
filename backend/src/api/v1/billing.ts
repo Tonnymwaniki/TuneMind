@@ -6,6 +6,7 @@ import {
   USD_TO_KES_RATE
 } from '../../domain/billing/SubscriptionEntitlementStore';
 import { requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
+import { arePlayPurchasesEnabled, isPremiumAiEnabled } from '../../config/premiumLaunch';
 
 const router = Router();
 
@@ -14,10 +15,11 @@ const router = Router();
  * Public plan metadata (localized Play Store prices take precedence on device).
  */
 router.get('/plans', (_req: Request, res: Response) => {
-  const available = process.env.TUNEMIND_PLAY_PURCHASES_APPROVED === 'true';
+  const available = arePlayPurchasesEnabled();
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: 'ok',
+    premiumAiEnabled: isPremiumAiEnabled(),
     playPurchasesEnabled: available,
     usdToKesRate: USD_TO_KES_RATE,
     trialDays: 0,

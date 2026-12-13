@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
+import { arePlayPurchasesEnabled, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { readWebsiteAllowance } from './WebsitePlans';
 
 export type SubscriptionTier = 'FREE' | 'PRO' | 'ULTRA';
@@ -68,6 +69,7 @@ export interface BoostWalletBalance {
 export interface UserEntitlementSnapshot {
   userId: string;
   paywallEnforced: boolean;
+  premiumAiEnabled: boolean;
   tier: SubscriptionTier;
   hasProAccess: boolean;
   hasUltraAccess: boolean;
@@ -385,6 +387,7 @@ export class SubscriptionEntitlementStore {
   }
 
   public static isPaywallEnforced(): boolean {
+    if (process.env.NODE_ENV === 'production') return true;
     const flag = (process.env.ENFORCE_PRO_PAYWALL || '').trim().toLowerCase();
     return flag === 'true' || flag === '1';
   }
@@ -645,13 +648,14 @@ export class SubscriptionEntitlementStore {
     return {
       userId: cleanId,
       paywallEnforced: this.isPaywallEnforced(),
+      premiumAiEnabled: isPremiumAiEnabled(),
       tier: effectiveTier,
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'ULTRA',
       hasUltraAccess: effectiveTier === 'ULTRA',
       isTrial: false,
       planId: useWebsite ? (website.tier === 'PRO' ? 'tunemind_pro_monthly' : 'tunemind_ultra_monthly') : effectiveTier === 'FREE' ? null : rec.planId,
       billingSource: useWebsite ? 'payhero' : effectiveTier === 'FREE' ? 'none' : rec.billingSource,
-      playPurchasesEnabled: process.env.TUNEMIND_PLAY_PURCHASES_APPROVED === 'true',
+      playPurchasesEnabled: arePlayPurchasesEnabled(),
       trialEndsAtMs: null,
       currentPeriodEndMs: useWebsite ? website.expiry : effectiveTier === 'FREE' ? null : rec.currentPeriodEndMs,
       trialDaysRemaining: 0,

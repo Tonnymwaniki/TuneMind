@@ -77,6 +77,7 @@ data class TopUpPackUiModel(
 
 data class BillingUiState(
     val playPurchasesEnabled: Boolean = false,
+    val premiumAiEnabled: Boolean = false,
     val tier: TuneMindTier = TuneMindTier.FREE,
     val paywallEnforced: Boolean = true,
     val entitlementConfirmed: Boolean = false,
@@ -117,14 +118,15 @@ data class BillingUiState(
     val topUpPacks: List<TopUpPackUiModel> = defaultFallbackTopUpPacks()
 ) {
     val hasActivePremiumAccess: Boolean
-        get() = (hasProAccess || tier == TuneMindTier.PRO || tier == TuneMindTier.ULTRA) &&
+        get() = hasProAccess && tier != TuneMindTier.FREE &&
             premiumAccessUntilMs > System.currentTimeMillis()
 
     val hasConfirmedPaywall: Boolean
         get() = entitlementConfirmed && paywallEnforced
 
     val hasAiFeatureAccess: Boolean
-        get() = !hasConfirmedPaywall || hasActivePremiumAccess
+        get() = entitlementConfirmed && premiumAiEnabled &&
+            (hasActivePremiumAccess || (com.tunemind.app.BuildConfig.DEBUG && !paywallEnforced))
 
     val hasAnyBoostBalance: Boolean
         get() = boostVoiceMinutesRemaining > 0 ||
@@ -753,9 +755,11 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val next = _state.value.copy(
             tier = tier,
             playPurchasesEnabled = false,
+            premiumAiEnabled = entJson.optBoolean("premiumAiEnabled", false),
             paywallEnforced = entJson.optBoolean("paywallEnforced", true),
             entitlementConfirmed = true,
-            hasProAccess = entJson.optBoolean("hasProAccess", tier != TuneMindTier.FREE),
+            hasProAccess = entJson.optBoolean("hasProAccess", false) &&
+                entJson.optString("verificationMode") != "play_token_recorded_pending_service_account",
             hasUltraAccess = entJson.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
             isTrial = false,
             activePlanId = entJson.optString("planId", "").takeIf { it.isNotBlank() && it != "null" },

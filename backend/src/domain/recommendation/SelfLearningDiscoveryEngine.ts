@@ -9,7 +9,7 @@ import { callGeminiHydrogen } from '../reasoning/GeminiHydrogen';
 import { getLiveSupabaseClient, getSupabaseAdminClient, isSupabaseLive } from '../../config/supabase';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { TrackCardStore } from '../storage/TrackCardStore';
-import { EventStore } from '../events/EventStore';
+import { listeningObservations } from '../events/ListeningObservationStorage';
 import { SpotifyUserApiClient } from '../spotify/SpotifyUserApiClient';
 import {
   isStrictTitleArtistMatch,
@@ -1889,8 +1889,7 @@ export class SelfLearningDiscoveryEngine {
       }
     }
     try {
-      const eventStore = new EventStore();
-      for (const ev of eventStore.getRecentObservedTracks(500, userId)) {
+      for (const ev of await listeningObservations.getRecentObservedTracks(500, userId)) {
         addExclusionEntry(ev.title, ev.artist, ev.spotifyUri, ev.trackId, true);
       }
     } catch {

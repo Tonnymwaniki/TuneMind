@@ -141,7 +141,7 @@ describe('website checkout using simulated provider responses only', () => {
       SUPABASE_JWT_SECRET: signingSecret, PAYHERO_BASIC_AUTH_TOKEN: 'fake-payhero-token', PAYHERO_CHANNEL_ID: '3',
       PAYHERO_CALLBACK_SECRET: callbackSecret, TUNEMIND_CHECKOUT_PUBLIC_ORIGIN: merchantOrigin,
       TUNEMIND_PAYHERO_MODE: 'test', TUNEMIND_PAYHERO_TEST_USER_ID: founder, TUNEMIND_PAYHERO_LIVE_APPROVED: 'false',
-      TUNEMIND_PLAY_PURCHASES_APPROVED: 'false', TUNEMIND_WEBSITE_PLANS_APPROVED: 'true', ENFORCE_PRO_PAYWALL: 'true',
+      TUNEMIND_PLAY_PURCHASES_APPROVED: 'false', TUNEMIND_WEBSITE_PLANS_APPROVED: 'true', TUNEMIND_PREMIUM_AI_ENABLED: 'true',
       TUNEMIND_WEBSITE_PLANS_JSON: JSON.stringify({
         PRO: { amountKes: paidAmount, allowance: proAllowance },
         ULTRA: { amountKes: 20, allowance: { ...proAllowance, dailyAgentLimit: 3 } },
@@ -258,6 +258,17 @@ describe('website checkout using simulated provider responses only', () => {
 
   it('checks manual renewals, receipt uniqueness, and database permissions with migration 009', async () => {
     await db.exec(await readFile(path.resolve(__dirname, '../../../supabase/tests/website_checkout.sql'), 'utf8'));
+  });
+
+  it('keeps new live purchases closed while premium AI is coming soon', async () => {
+    process.env.TUNEMIND_PAYHERO_MODE = 'live';
+    process.env.TUNEMIND_PAYHERO_LIVE_APPROVED = 'true';
+    process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'false';
+    await request(app).get(`${checkout}/config`).expect(200, { enabled: false });
+    await request(app).get(`${checkout}/plans`).set('Authorization', bearer(founder))
+      .expect(200, { enabled: false, plans: [] });
+    await order().expect(503);
+    expect(dispatches).toBe(0);
   });
 
   it('blocks checkout in off mode and avoids re-dispatch after an unknown result', async () => {

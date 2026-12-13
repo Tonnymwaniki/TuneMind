@@ -34,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,6 +77,7 @@ fun LazyListScope.forYouDiscoveryItems(
     recommendations: List<AiRecommendationEntity>,
     mode: DiscoveryMode,
     hasPremium: Boolean,
+    premiumAiEnabled: Boolean,
     enabled: Boolean,
     loading: Boolean,
     syncError: String? = null,
@@ -92,61 +94,22 @@ fun LazyListScope.forYouDiscoveryItems(
     if (!hasPremium) {
         item("for_you_pro") {
             val theme = LocalAdaptiveTheme.current
-            SoftGlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 14.dp)
-                    .clickable(onClick = onUpgrade),
-                contentPadding = PaddingValues(18.dp)
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = theme.primaryAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            "For You AI Curation",
-                            color = theme.primaryText,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        "Daily 15-song Midnight Drops (Familiar, Balanced & Explore) and World Chart Wildcards are unlocked with TuneMind Pro & Ultra.",
-                        color = theme.secondaryText,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    )
-                    Text(
-                        "Pro from KSh 399 · Ultra from KSh 1,299",
-                        color = theme.primaryAccent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(theme.primaryAccent.copy(alpha = 0.16f))
-                            .clickable(onClick = onUpgrade)
-                            .padding(vertical = 11.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "See Pro & Ultra Plans",
-                            color = theme.primaryAccent,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp
-                        )
-                    }
+                Text(
+                    if (premiumAiEnabled) "For You is a premium feature" else "For You is coming soon",
+                    color = theme.primaryText,
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    "Daily picks and World Chart Wildcards are included with TuneMind Pro and Ultra.",
+                    color = theme.secondaryText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                TextButton(onClick = onUpgrade) {
+                    Text(if (premiumAiEnabled) "Upgrade & check access" else "Check premium access", color = theme.primaryAccent)
                 }
             }
         }

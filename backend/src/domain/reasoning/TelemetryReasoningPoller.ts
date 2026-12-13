@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { EventStore, StoredEvent } from '../events/EventStore';
+import { ListeningObservationStorage, listeningObservations } from '../events/ListeningObservationStorage';
 import { ClaudeMusicReasoningProvider } from './ClaudeMusicReasoningProvider';
 import {
   ReasoningReport,
@@ -31,7 +32,7 @@ const REPORTS_FILE = path.join(DATA_DIR, 'tunemind_reasoning_reports_scoped.json
  */
 export class TelemetryReasoningPoller {
   private static instance: TelemetryReasoningPoller | null = null;
-  private readonly store: EventStore;
+  private readonly store: ListeningObservationStorage;
   private readonly reasoningProvider: ClaudeMusicReasoningProvider;
   private timer: NodeJS.Timeout | null = null;
   private isPolling = false;
@@ -49,7 +50,7 @@ export class TelemetryReasoningPoller {
   private reportHistory: ReasoningReport[] = [];
 
   constructor(store?: EventStore, reasoningProvider?: ClaudeMusicReasoningProvider) {
-    this.store = store ?? new EventStore();
+    this.store = store ? new ListeningObservationStorage(store) : listeningObservations;
     this.reasoningProvider = reasoningProvider ?? new ClaudeMusicReasoningProvider();
     this.loadPersistedReports();
   }
@@ -138,7 +139,8 @@ export class TelemetryReasoningPoller {
 
     this.isPolling = true;
     try {
-      const allEvents = this.store.listAll();
+      const allEvents: StoredEvent[] = [];
+      for await (const event of this.store.scan(targetUserId)) allEvents.push(event);
       this.lastPolledAt = new Date().toISOString();
 
       if (allEvents.length === 0) {

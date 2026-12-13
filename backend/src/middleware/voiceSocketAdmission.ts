@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
 import type { WebSocket, WebSocketServer } from 'ws';
 import { SubscriptionEntitlementStore } from '../domain/billing/SubscriptionEntitlementStore';
+import { isPremiumAiEnabled } from '../config/premiumLaunch';
 import { parseBearerAuthorization, verifySupabaseJwt, type AuthenticatedUser } from './authMiddleware';
 import { hasActivePremiumAccess } from './requirePremium';
 
@@ -27,6 +28,7 @@ export function createVoiceSocketUpgrade(
       const user = token ? (await verifySupabaseJwt(token)).user : null;
       if (socket.destroyed) return;
       if (!user) { reject('401 Unauthorized'); return; }
+      if (!isPremiumAiEnabled()) { reject('503 Service Unavailable'); return; }
       if (activeUsers.has(user.id)) { reject('429 Too Many Requests'); return; }
       reservedUser = user.id;
       activeUsers.add(user.id);

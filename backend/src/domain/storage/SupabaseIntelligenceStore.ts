@@ -1,5 +1,5 @@
 import { getLiveSupabaseClient, isSupabaseLive } from '../../config/supabase';
-import { EventStore } from '../events/EventStore';
+import { listeningObservations } from '../events/ListeningObservationStorage';
 import { isPlaybackAdvertisement } from '../events/playbackAdvertisement';
 import {
   buildNormalizedMatchKey,
@@ -150,7 +150,7 @@ export class SupabaseIntelligenceStore {
   /**
    * Syncs a batch of Spotify / OS listening history tracks from the Android phone into:
    * 1. Live Supabase (`listening_events`, `user_taste_genome`, and `agent_interventions` snapshot)
-   * 2. Local persistent `EventStore`
+   * 2. The configured observation store for legacy library snapshots
    */
   public static async syncTracksAndTelemetryToSupabase(
     userId: string,
@@ -193,10 +193,9 @@ export class SupabaseIntelligenceStore {
       });
     }
 
-    // Mirror into persistent EventStore
+    // Keep legacy library snapshots in the observation store used by recommendation history.
     try {
-      const eventStore = new EventStore();
-      eventStore.syncClientTracks(
+      await listeningObservations.syncClientTracks(
         validTracks.map(t => {
           const identity = resolveCanonicalTrackIdentity({
             trackId: t.trackId,
@@ -215,8 +214,8 @@ export class SupabaseIntelligenceStore {
         }),
         cleanUserId
       );
-    } catch (e) {
-      console.warn('[SupabaseIntelligenceStore] Local EventStore mirror notice:', e);
+    } catch {
+      console.warn('[SupabaseIntelligenceStore] Could not update the listening track snapshot');
     }
 
     // Reconcile Vault mathematically on server using live recovery curve & graduation rules
