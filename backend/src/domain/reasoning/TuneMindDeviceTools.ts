@@ -3,11 +3,39 @@ const description = (name: string, text: string, properties: Record<string, unkn
   parameters: { type: 'object', properties, ...(required ? { required } : {}), additionalProperties: false }
 });
 
+const playlistTrackItem = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', maxLength: 180 },
+    artist: { type: 'string', maxLength: 120 }
+  },
+  required: ['title']
+};
+
 export const tuneMindDeviceTools = [
   description('read_device_status',
     'Read current native Phone Audio playback (title, artist, state, position, duration), preferred music player, permissions, and current local time/date.'),
   description('read_now_playing',
     'Read whatever song is currently playing or paused on the phone across Phone Audio, Spotify, YouTube Music, or any active music app.'),
+  description('read_local_listening_stats',
+    'Read the listener’s complete on-device listening records directly from this phone’s TuneMind database: all-time or recent most-played songs, top artists, total verified plays, and listening minutes across Spotify, YouTube Music, Phone Audio, Boomplay, and Audiomack.', {
+      scope: { type: 'string', enum: ['all_time', 'today', 'last_7_days', 'last_30_days'] }
+    }),
+  description('read_playlists',
+    'List all TuneMind playlists saved on this phone, or pass name to inspect the tracks inside a specific playlist.', {
+      name: { type: 'string', maxLength: 120 }
+    }),
+  description('create_playlist',
+    'Create a new TuneMind playlist on this phone with a name, optional description, and optional list of songs ({title, artist}).', {
+      name: { type: 'string', maxLength: 120 },
+      description: { type: 'string', maxLength: 240 },
+      tracks: { type: 'array', items: playlistTrackItem, maxItems: 25 }
+    }, ['name']),
+  description('add_to_playlist',
+    'Add one or more songs ({title, artist}) to an existing TuneMind playlist by name (creates the playlist if it does not exist).', {
+      playlist_name: { type: 'string', maxLength: 120 },
+      tracks: { type: 'array', items: playlistTrackItem, maxItems: 25 }
+    }, ['playlist_name', 'tracks']),
   description('control_phone_audio',
     'Pause, resume, stop, or seek within the current native Phone Audio song.', {
       action: { type: 'string', enum: ['pause', 'resume', 'stop', 'seek'] },
@@ -40,7 +68,8 @@ const factFields = [
   'position_seconds', 'duration_seconds', 'action', 'label', 'period', 'type', 'plays', 'minutes',
   'unique_songs', 'unique_artists', 'top_song', 'top_artist', 'headline', 'value', 'unit', 'name',
   'query', 'opened', 'time', 'date', 'timeZone',
-  'resting_count', 'fresh_count', 'streak_days', 'plays_today', 'minutes_today', 'unique_artists_today', 'plays_last_7_days'
+  'resting_count', 'fresh_count', 'streak_days', 'plays_today', 'minutes_today', 'unique_artists_today', 'plays_last_7_days',
+  'playlist_name', 'track_count', 'playlist_count', 'description'
 ] as const;
 
 export function projectDeviceFacts(input: unknown): object {

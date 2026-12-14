@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.tunemind.app.data.local.TuneMindDatabase
+import com.tunemind.app.data.local.TuneMindPlaylistEntity
+import com.tunemind.app.data.local.TuneMindPlaylistTrackEntity
 import com.tunemind.app.domain.wrap.WrapPeriodType
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.provider.MusicProviderRegistry
@@ -18,6 +20,7 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.UUID
 
 internal class TuneMindDeviceVoiceTools(private val context: Context) {
     data class Result(val status: String, val facts: JSONObject = JSONObject())
@@ -25,6 +28,10 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
     suspend fun execute(name: String, args: JSONObject): Result = when (name) {
         "read_device_status" -> readDeviceStatus()
         "read_now_playing" -> withContext(Dispatchers.Main.immediate) { readNowPlaying() }
+        "read_local_listening_stats" -> readLocalListeningStats(args)
+        "read_playlists" -> readPlaylists(args)
+        "create_playlist" -> createPlaylist(args)
+        "add_to_playlist" -> addToPlaylist(args)
         "read_device_context" -> readDeviceContext()
         "read_phone_playback" -> withContext(Dispatchers.Main.immediate) { readPlayback() }
         "control_phone_audio" -> withContext(Dispatchers.Main.immediate) { controlPlayback(args) }
@@ -57,6 +64,203 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
             facts.put("state", "idle")
         }
         return Result("found", facts)
+    }
+
+    private suspend fun readLocalListeningStats(args: JSONObject): Result = withContext(Dispatchers.IO) {
+        val scope = args.optString("scope", "all_time").trim().lowercase()
+        val dao = TuneMindDatabase.getInstance(context).crossAppLibraryDao()
+        if (scope == "all_time" || scope.isBlank()) {
+            val allTracks = runCatching { dao.getAllLibraryTracksOnce() }.getOrDefault(emptyList())
+                .filter { it.playCount > 0 || it.totalListenedMs > 0L }
+            if (allTracks.isEmpty()) return@withContext Result("missing")
+            val sortedSongs = allTracks.sortedWith(
+                compareByDescending<com.tunemind.app.data.local.CrossAppTrackEntity> { it.playCount }
+                    .thenByDescending { it.totalListenedMs }
+            )
+            val totalPlays = allTracks.sumOf { it.playCount }
+            val totalMinutes = (allTracks.sumOf { it.totalListenedMs.coerceAtLeast(0L) } / 60_000L).toInt()
+            val topArtist = allTracks
+                .filter { it.artist.isNotBlank() && !it.artist.equals("Unknown Artist", true) }
+                .groupBy { it.artist.trim().lowercase() }
+                .maxByOrNull { (_, rows) -> rows.sumOf { it.playCount } }
+                ?.value?.firstOrNull()?.artist.orEmpty()
+            val topSong = sortedSongs.first()
+            val items = JSONArray(sortedSongs.take(8).map { track ->
+                JSONObject()
+                    .put("title", track.title.take(180))
+                    .put("artist", track.artist.take(120))
+                    .put("plays", track.playCount)
+                    .put("minutes", (track.totalListenedMs / 60_000L).toInt())
+            })
+            return@withContext Result("found", JSONObject()
+                .put("period", "all_time")
+                .put("plays", totalPlays)
+                .put("minutes", totalMinutes)
+                .put("unique_songs", allTracks.size)
+                .put("top_song", topSong.title.take(180))
+                .put("top_artist", topArtist.ifBlank { topSong.artist.take(120) })
+                .put("items", items))
+        }
+
+        val logs = runCatching { dao.getPlayLogsOnce(500) }.getOrDefault(emptyList()).filter { !it.wasSkipped }
+        if (logs.isEmpty()) return@withContext Result("missing")
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val cutoff = when (scope) {
+            "today" -> today
+            "last_7_days" -> today.minusDays(6)
+            else -> today.minusDays(29)
+        }
+        val filtered = logs.filter { !Instant.ofEpochMilli(it.playedAtMs).atZone(zone).toLocalDate().isBefore(cutoff) }
+        if (filtered.isEmpty()) return@withContext Result("missing")
+        val grouped = filtered.groupBy { "${it.title.trim().lowercase()}:::${it.artist.trim().lowercase()}" }
+            .values.sortedByDescending { it.size }
+        val topGroup = grouped.first()
+        val topArtist = filtered
+            .filter { it.artist.isNotBlank() && !it.artist.equals("Unknown Artist", true) }
+            .groupBy { it.artist.trim().lowercase() }
+            .maxByOrNull { it.value.size }?.value?.firstOrNull()?.artist.orEmpty()
+        val items = JSONArray(grouped.take(8).map { group ->
+            val first = group.first()
+            JSONObject()
+                .put("title", first.title.take(180))
+                .put("artist", first.artist.take(120))
+                .put("plays", group.size)
+                .put("minutes", (group.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L).toInt())
+        })
+        Result("found", JSONObject()
+            .put("period", scope)
+            .put("plays", filtered.size)
+            .put("minutes", (filtered.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L).toInt())
+            .put("unique_songs", grouped.size)
+            .put("top_song", topGroup.first().title.take(180))
+            .put("top_artist", topArtist.ifBlank { topGroup.first().artist.take(120) })
+            .put("items", items))
+    }
+
+    private suspend fun readPlaylists(args: JSONObject): Result = withContext(Dispatchers.IO) {
+        val dao = TuneMindDatabase.getInstance(context).tuneMindPlaylistDao()
+        val playlists = runCatching { dao.getAllPlaylistsOnce() }.getOrDefault(emptyList())
+        if (playlists.isEmpty()) return@withContext Result("missing", JSONObject().put("playlist_count", 0))
+        val queryName = args.optString("name").trim()
+        if (queryName.isNotBlank()) {
+            val matched = playlists.firstOrNull { it.name.equals(queryName, ignoreCase = true) }
+                ?: playlists.firstOrNull { it.name.contains(queryName, ignoreCase = true) }
+                ?: return@withContext Result("missing", JSONObject().put("playlist_count", playlists.size))
+            val tracks = runCatching { dao.getTracksForPlaylistOnce(matched.playlistId) }.getOrDefault(emptyList())
+            val items = JSONArray(tracks.take(8).map { t ->
+                JSONObject()
+                    .put("title", t.title.take(180))
+                    .put("artist", t.artist.take(120))
+                    .put("source", t.sourcePlayer.take(60))
+            })
+            return@withContext Result("found", JSONObject()
+                .put("playlist_name", matched.name.take(120))
+                .put("description", matched.description.take(180))
+                .put("track_count", tracks.size)
+                .put("items", items))
+        }
+        val allTracks = runCatching { dao.getAllPlaylistTracksOnce() }.getOrDefault(emptyList())
+        val countsById = allTracks.groupingBy { it.playlistId }.eachCount()
+        val items = JSONArray(playlists.take(8).map { p ->
+            JSONObject()
+                .put("name", p.name.take(120))
+                .put("track_count", countsById[p.playlistId] ?: 0)
+                .put("description", p.description.take(120))
+        })
+        Result("found", JSONObject()
+            .put("playlist_count", playlists.size)
+            .put("items", items))
+    }
+
+    private suspend fun createPlaylist(args: JSONObject): Result = withContext(Dispatchers.IO) {
+        val name = args.optString("name").trim().take(120)
+        if (name.isBlank()) return@withContext Result("invalid_request")
+        val description = args.optString("description").trim().take(240)
+        val dao = TuneMindDatabase.getInstance(context).tuneMindPlaylistDao()
+        val now = System.currentTimeMillis()
+        val playlistId = UUID.randomUUID().toString()
+        val entity = TuneMindPlaylistEntity(
+            playlistId = playlistId,
+            name = name,
+            description = description,
+            moodOrAudience = "Voice AI",
+            createdAtMs = now,
+            updatedAtMs = now
+        )
+        dao.upsertPlaylist(entity)
+        val entries = buildPlaylistTrackEntries(playlistId, args.optJSONArray("tracks"), startIndex = 0)
+        if (entries.isNotEmpty()) dao.upsertPlaylistTracks(entries)
+        Result("applied", JSONObject()
+            .put("playlist_name", name)
+            .put("track_count", entries.size))
+    }
+
+    private suspend fun addToPlaylist(args: JSONObject): Result = withContext(Dispatchers.IO) {
+        val targetName = args.optString("playlist_name").trim().take(120)
+        val tracksJson = args.optJSONArray("tracks")
+        if (targetName.isBlank() || tracksJson == null || tracksJson.length() == 0) {
+            return@withContext Result("invalid_request")
+        }
+        val dao = TuneMindDatabase.getInstance(context).tuneMindPlaylistDao()
+        val playlists = runCatching { dao.getAllPlaylistsOnce() }.getOrDefault(emptyList())
+        val now = System.currentTimeMillis()
+        val existing = playlists.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
+            ?: playlists.firstOrNull { it.name.contains(targetName, ignoreCase = true) }
+        val playlist = existing ?: TuneMindPlaylistEntity(
+            playlistId = UUID.randomUUID().toString(),
+            name = targetName,
+            description = "",
+            moodOrAudience = "Voice AI",
+            createdAtMs = now,
+            updatedAtMs = now
+        ).also { dao.upsertPlaylist(it) }
+        val currentTracks = runCatching { dao.getTracksForPlaylistOnce(playlist.playlistId) }.getOrDefault(emptyList())
+        val newEntries = buildPlaylistTrackEntries(playlist.playlistId, tracksJson, startIndex = currentTracks.size)
+        if (newEntries.isEmpty()) return@withContext Result("invalid_request")
+        dao.upsertPlaylistTracks(newEntries)
+        dao.touchPlaylist(playlist.playlistId, now)
+        Result("applied", JSONObject()
+            .put("playlist_name", playlist.name)
+            .put("track_count", currentTracks.size + newEntries.size))
+    }
+
+    private fun buildPlaylistTrackEntries(
+        playlistId: String,
+        tracksJson: JSONArray?,
+        startIndex: Int
+    ): List<TuneMindPlaylistTrackEntity> {
+        if (tracksJson == null || tracksJson.length() == 0) return emptyList()
+        val now = System.currentTimeMillis()
+        val localFiles = if (PermissionUtils.hasAudioStoragePermission(context)) {
+            runCatching { TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 200) }.getOrDefault(emptyList())
+        } else emptyList()
+        val entries = mutableListOf<TuneMindPlaylistTrackEntity>()
+        val cap = minOf(tracksJson.length(), 25)
+        for (i in 0 until cap) {
+            val item = tracksJson.optJSONObject(i) ?: continue
+            val title = item.optString("title").trim().take(180)
+            if (title.isBlank()) continue
+            val artist = item.optString("artist").trim().take(120)
+            val localMatch = localFiles.firstOrNull {
+                it.title.equals(title, ignoreCase = true) &&
+                    (artist.isBlank() || it.artist.contains(artist, ignoreCase = true))
+            }
+            entries.add(
+                TuneMindPlaylistTrackEntity(
+                    entryId = UUID.randomUUID().toString(),
+                    playlistId = playlistId,
+                    title = localMatch?.title ?: title,
+                    artist = localMatch?.artist?.ifBlank { artist } ?: artist,
+                    externalUri = localMatch?.contentUri?.toString().orEmpty(),
+                    trackId = "",
+                    sourcePlayer = if (localMatch != null) "phone_audio" else "tunemind_voice",
+                    positionIndex = startIndex + entries.size,
+                    addedAtMs = now + entries.size
+                )
+            )
+        }
+        return entries
     }
 
     private fun readNowPlaying(): Result {

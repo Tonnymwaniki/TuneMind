@@ -2,7 +2,7 @@ import { getSupabaseAdminClient } from '../../config/supabase';
 import { isPlaybackAdvertisement } from '../events/playbackAdvertisement';
 import { forYouDay } from '../recommendation/ForYouCalendar';
 
-const PERIODS = ['today', 'yesterday', 'last_7_days', 'previous_7_days', 'last_30_days', 'previous_30_days'] as const;
+const PERIODS = ['today', 'yesterday', 'last_7_days', 'previous_7_days', 'last_30_days', 'previous_30_days', 'all_time'] as const;
 const MAX_PLAYS = 500;
 const TIMEOUT_MS = 3500;
 const period = { type: 'string', enum: PERIODS };
@@ -34,7 +34,7 @@ export const pyAiListeningTools = [
     }
   }
   ,
-  readTool('read_top_songs', 'Rank songs by verified plays in the requested local calendar period.', { period }),
+  readTool('read_top_songs', 'Rank songs by verified plays in the requested period (today, yesterday, last_7_days, last_30_days, or all_time). Defaults to all_time for overall most-listened/most-played songs.', { period }),
   readTool('compare_listening_periods', 'Compare verified plays, distinct tracks and listening minutes in two local calendar periods.',
     { period, compare_period: period }, ['period', 'compare_period']),
   readTool('read_listening_patterns', 'Summarize verified plays by local day and hour, optionally for one artist.', { period, artist: artistField }),
@@ -173,14 +173,53 @@ export async function runPyAiListeningTool(
   }
 
   const requested = PERIODS.find(value => value === args.period);
-  const window = requested ?? (['read_top_artists', 'read_artist_journey'].includes(name) ? 'last_30_days' : 'last_7_days');
+  const window = requested ?? (name === 'read_top_songs' ? 'all_time' : ['read_top_artists', 'read_artist_journey'].includes(name) ? 'last_30_days' : 'last_7_days');
+  if (window === 'all_time' && (name === 'read_top_songs' || name === 'read_top_artists')) {
+    const { data, error } = await db.from('track_cards')
+      .select('title,artist,verified_play_count,total_listened_ms,last_played_at')
+      .eq('user_id', owner)
+      .gt('verified_play_count', 0)
+      .order('verified_play_count', { ascending: false })
+      .limit(120)
+      .abortSignal(deadline);
+    if (error) throw new Error('All-time top lookup failed');
+    const cleanRows = (data ?? []).filter(row => !isPlaybackAdvertisement(row));
+    if (name === 'read_top_songs') {
+      return {
+        source: 'synced_song_cards_all_time',
+        period: 'all_time',
+        songs: cleanRows.slice(0, 8).map(row => ({
+          title: field(row.title, 180),
+          artist: field(row.artist, 120),
+          verifiedPlays: Number(row.verified_play_count) || 0,
+          minutes: Math.round((Number(row.total_listened_ms) || 0) / 6000) / 10
+        }))
+      };
+    }
+    const artistTotals = new Map<string, { artist: string; verifiedPlays: number; minutes: number }>();
+    for (const row of cleanRows) {
+      const a = field(row.artist, 120);
+      if (!a) continue;
+      const key = normalized(a);
+      const cur = artistTotals.get(key) ?? { artist: a, verifiedPlays: 0, minutes: 0 };
+      cur.verifiedPlays += Number(row.verified_play_count) || 0;
+      cur.minutes += (Number(row.total_listened_ms) || 0) / 60000;
+      artistTotals.set(key, cur);
+    }
+    const artists = [...artistTotals.values()]
+      .sort((x, y) => y.verifiedPlays - x.verifiedPlays)
+      .slice(0, 8)
+      .map(a => ({ artist: a.artist, verifiedPlays: a.verifiedPlays, minutes: Math.round(a.minutes * 10) / 10 }));
+    return { source: 'synced_song_cards_all_time', period: 'all_time', artists };
+  }
+  const effectiveWindow = window === 'all_time' ? 'last_30_days' : window;
   const now = new Date();
   const today = forYouDay(timeZone, now);
   const range = {
     today: [0, 0], yesterday: [-1, -1], last_7_days: [-6, 0], previous_7_days: [-13, -7],
     last_30_days: [-29, 0], previous_30_days: [-59, -30]
   } as const;
-  async function readWindow(period: typeof PERIODS[number], artist = '') {
+  async function readWindow(period: Exclude<typeof PERIODS[number], 'all_time'>, artist = '') {
   const [from, through] = range[period];
   const startDay = dateOffset(today, from);
   const endDay = dateOffset(today, through);
@@ -214,16 +253,17 @@ export async function runPyAiListeningTool(
 
   if (name === 'read_artist_journey' && !suppliedArtist) return { status: 'artist_required' };
   if (name === 'compare_listening_periods') {
-    const second = PERIODS.find(value => value === args.compare_period);
-    if (!second || second === window) return { status: 'two_distinct_periods_required' };
-    const slices = await Promise.all([readWindow(window), readWindow(second)]);
+    const secondRaw = PERIODS.find(value => value === args.compare_period);
+    const second = secondRaw === 'all_time' ? undefined : secondRaw;
+    if (!second || second === effectiveWindow) return { status: 'two_distinct_periods_required' };
+    const slices = await Promise.all([readWindow(effectiveWindow), readWindow(second)]);
     return { periods: slices.map(({ plays, coverage }, index) => ({
-      period: index === 0 ? window : second, ...coverage,
+      period: index === 0 ? effectiveWindow : second, ...coverage,
       distinctSongs: new Set(plays.map(play => JSON.stringify([normalized(play.title), normalized(play.artist)]))).size,
       listenedMinutes: Math.round(plays.reduce((sum, play) => sum + play.listenedMs, 0) / 6000) / 10
     })) };
   }
-  const { plays, coverage } = await readWindow(window, suppliedArtist);
+  const { plays, coverage } = await readWindow(effectiveWindow, suppliedArtist);
   if (name === 'read_listening_history') return {
     ...coverage,
     listenedMinutes: Math.round(plays.reduce((sum, play) => sum + play.listenedMs, 0) / 6000) / 10,

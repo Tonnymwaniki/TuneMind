@@ -88,7 +88,7 @@ export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string 
 
 export const askTuneMindBrainTool = {
   name: 'lookup_tunemind_music',
-  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library lookup, Spotify lookup, current playback status, Fresh and Resting Vault, listening history, top artists and songs, Song Cards, streaks, daily insights, archived Wraps, global charts, lyrics lookup, music research, and local time/date.',
+  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library lookup, Spotify lookup, TuneMind playlists (view, create, add songs), all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
@@ -182,6 +182,9 @@ export async function askTuneMindBrain(
 
   try {
     for (let round = 0; round < BRAIN_MAX_ROUNDS; round++) {
+      // Round 0 uses Gemini 3.8 Flash for deep reasoning + WAV audio understanding;
+      // Round 1+ uses ultra-fast Gemini 3.5 Flash-Lite (~400ms) to synthesize the spoken answer well inside PyAI's timeout.
+      const roundModels = round === 0 ? GEMINI_BRAIN_MODELS : GEMINI_FAST_ACTION_MODELS;
       const attempt = await postGeminiWithFallback(apiKey, {
         systemInstruction: {
           parts: [{
@@ -192,11 +195,9 @@ export async function askTuneMindBrain(
                 ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
                 : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
               knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
-              'Choose and call whichever tools are needed: listening stats/history/Song Cards, global catalog/charts/lyrics, on-device Fresh/Resting Vault, streaks, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
+              'Choose and call whichever tools are needed: on-device listening records (read_local_listening_stats for most-played songs/artists all-time or recent — prefer this first for personal record questions!), synced stats/Song Cards/For You, TuneMind playlists (read_playlists, create_playlist, add_to_playlist), global catalog/charts/lyrics, Fresh/Resting Vault, streaks, archived Wraps, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
               'For artist-only requests (like "play a Rihanna song on Spotify" or "play a One Direction song from my files"), execute open_spotify or play_phone_audio directly with that artist/query — never stall asking "which song?".',
               'If play_phone_audio finds no match, naturally offer to open it on Spotify.',
-              'If open_spotify returns status="queued_after_speech", keep your spoken reply short and natural (one sentence, e.g. "Opening Spotify for Drake — tap Play there.") because Spotify will open right after you finish speaking.',
-              'If play_phone_audio returns status="playing", reply concisely with the started song (music is already playing).',
               'Synthesize a concise, natural, factually grounded spoken reply (1–2 short sentences) using only real tool results.'
             ].filter(Boolean).join(' ')
           }]
@@ -204,7 +205,7 @@ export async function askTuneMindBrain(
         contents,
         tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
         generationConfig: { maxOutputTokens: 280 }
-      }, deadline, '[TuneMind Voice Brain] Gemini request');
+      }, deadline, '[TuneMind Voice Brain] Gemini request', roundModels);
       if (!attempt) return { status: 'brain_unavailable' };
       const data = await attempt.response.json() as {
         candidates?: Array<{
@@ -251,6 +252,18 @@ export async function askTuneMindBrain(
             const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
             const t = typeof facts.title === 'string' ? facts.title.trim() : '';
             fastActionMessage = t ? `Now playing ${t}.` : 'Switched track.';
+          } else if (name === 'create_playlist' && output.status === 'applied') {
+            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+            const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
+            const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
+            fastActionMessage = count > 0
+              ? `Created playlist ${pName} with ${count} ${count === 1 ? 'song' : 'songs'}.`
+              : `Created playlist ${pName}.`;
+          } else if (name === 'add_to_playlist' && output.status === 'applied') {
+            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+            const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
+            const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
+            fastActionMessage = `Added to ${pName}. It now has ${count} ${count === 1 ? 'song' : 'songs'}.`;
           } else if (name === 'control_phone_audio' && output.status === 'applied') {
             const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
             const act = typeof facts.action === 'string' ? facts.action : 'updated';
