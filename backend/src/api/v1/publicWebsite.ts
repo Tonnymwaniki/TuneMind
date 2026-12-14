@@ -185,7 +185,7 @@ router.get('/subscribe', (_req, res) => {
 <body><a class="skip" href="#main">Skip to content</a><header><div class="wrap"><a class="brand" href="/">TuneMind</a></div></header>
 <main class="wrap checkout" id="main"><section class="block"><h1>Subscriptions</h1>
 <div class="checkout-panel"><p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Checking availability…</p>
-<form id="sign-in" hidden><div class="field"><label for="email">TuneMind account email</label><input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></div><button class="button">Send sign-in link</button></form>
+<form id="sign-in" hidden><div class="field"><label for="email">TuneMind account email</label><input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></div><div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" placeholder="Your TuneMind password" required></div><div class="checkout-actions"><button class="button" type="submit">Sign in</button><button class="button secondary" id="magic-link" type="button">Email sign-in link</button></div></form>
 <form id="order" hidden><div class="field"><label for="plan">Plan</label><select id="plan" required></select></div>
 <div class="field"><label for="phone">Kenyan M-Pesa number</label><input id="phone" type="tel" autocomplete="tel" placeholder="07XX XXX XXX" required></div><button class="button">Send M-Pesa prompt</button></form>
 <div class="checkout-actions"><button class="button" id="check" hidden>Check payment</button><button class="button secondary" id="renew" hidden>Renew</button></div></div>
@@ -203,7 +203,7 @@ const linkedTier = new URLSearchParams(location.search).get('tier');
 if (linkedTier === 'PRO' || linkedTier === 'ULTRA') sessionStorage.setItem('tunemind_checkout_plan', linkedTier);
 const requestedTier = sessionStorage.getItem('tunemind_checkout_plan');
 const fragment = new URLSearchParams(location.hash.slice(1));
-const token = fragment.get('access_token');
+let token = fragment.get('access_token');
 if (location.hash) history.replaceState(null, '', '/subscribe');
 let orderId = sessionStorage.getItem('tunemind_order');
 let requestId = sessionStorage.getItem('tunemind_checkout_request');
@@ -212,7 +212,8 @@ let checks = 0;
 let pollTimer;
 let busy = false;
 const orderButton = orderForm.querySelector('button');
-const signInButton = signIn.querySelector('button');
+const signInButton = signIn.querySelector('button[type="submit"]');
+const magicLinkButton = document.querySelector('#magic-link');
 const planField = document.querySelector('#plan');
 
 async function api(path, body) {
@@ -281,10 +282,67 @@ async function refreshOrder() {
 }
 check.addEventListener('click', refreshOrder);
 
+async function loadAccountAndPlans() {
+  const result = await api('plans');
+  if (!result.enabled) { status.textContent = 'Checkout is unavailable for this account or session.'; return; }
+  planField.textContent = '';
+  for (const plan of result.plans) {
+    const option = document.createElement('option');
+    option.value = plan.tier;
+    option.textContent = 'TuneMind ' + (plan.tier === 'PRO' ? 'Pro' : 'Ultra') + ' — KSh ' + plan.amountKes;
+    planField.append(option);
+  }
+  if (result.plans.some(plan => plan.tier === requestedTier)) {
+    planField.value = requestedTier;
+    sessionStorage.removeItem('tunemind_checkout_plan');
+  }
+  if (orderId) await refreshOrder();
+  else {
+    const open = await api('orders/open');
+    if (open.order) showOrder(open.order);
+    else if (open.error) status.textContent = open.error;
+    else { status.textContent = 'M-Pesa payments renew manually each month.'; orderForm.hidden = false; }
+  }
+}
+
 signIn.addEventListener('submit', async event => {
   event.preventDefault();
   if (signInButton.disabled) return;
-  signInButton.disabled = true;
+  const email = document.querySelector('#email').value.trim();
+  const password = document.querySelector('#password').value;
+  if (!email || !password) { status.textContent = 'Enter your TuneMind email and password.'; return; }
+  signInButton.disabled = magicLinkButton.disabled = true;
+  signIn.setAttribute('aria-busy', 'true');
+  status.textContent = 'Signing in…';
+  try {
+    const response = await fetch(config.authUrl + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { apikey: config.publicKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data.access_token) {
+      token = data.access_token;
+      document.querySelector('#password').value = '';
+      signIn.hidden = true;
+      status.textContent = 'Loading your plans…';
+      await loadAccountAndPlans();
+    } else if (response.status === 400 || response.status === 401) {
+      status.textContent = 'Incorrect email or password. Use the same account you use in TuneMind on Android.';
+    } else if (response.status === 429) {
+      status.textContent = 'Too many attempts. Try again in a minute.';
+    } else {
+      status.textContent = 'Sign-in is temporarily unavailable.';
+    }
+  } catch { status.textContent = 'Sign-in is temporarily unavailable.'; }
+  finally { signInButton.disabled = magicLinkButton.disabled = false; signIn.removeAttribute('aria-busy'); }
+});
+
+magicLinkButton.addEventListener('click', async () => {
+  if (magicLinkButton.disabled) return;
+  const email = document.querySelector('#email').value.trim();
+  if (!email) { status.textContent = 'Enter your TuneMind account email first.'; document.querySelector('#email').focus(); return; }
+  signInButton.disabled = magicLinkButton.disabled = true;
   signIn.setAttribute('aria-busy', 'true');
   status.textContent = 'Requesting a sign-in link…';
   try {
@@ -292,13 +350,13 @@ signIn.addEventListener('submit', async event => {
     url.searchParams.set('redirect_to', location.origin + '/subscribe');
     const response = await fetch(url, {
       method: 'POST', headers: { apikey: config.publicKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: document.querySelector('#email').value, create_user: false })
+      body: JSON.stringify({ email, create_user: false })
     });
     status.textContent = response.status === 429 ? 'Try again in a minute.'
-      : response.status >= 500 ? 'Sign-in is temporarily unavailable.'
+      : response.status >= 500 ? 'Email sign-in link is unavailable right now. Sign in with your password instead.'
       : 'If the address belongs to a TuneMind account, check your email for a sign-in link.';
-  } catch { status.textContent = 'Sign-in is temporarily unavailable.'; }
-  finally { signInButton.disabled = false; signIn.removeAttribute('aria-busy'); }
+  } catch { status.textContent = 'Email sign-in link is unavailable right now. Sign in with your password instead.'; }
+  finally { signInButton.disabled = magicLinkButton.disabled = false; signIn.removeAttribute('aria-busy'); }
 });
 
 orderForm.addEventListener('submit', async event => {
@@ -327,25 +385,7 @@ async function initialize() {
       signIn.hidden = false;
       return;
     }
-    const result = await api('plans');
-    if (!result.enabled) { status.textContent = 'Checkout is unavailable for this account or session.'; return; }
-    for (const plan of result.plans) {
-      const option = document.createElement('option');
-      option.value = plan.tier;
-      option.textContent = 'TuneMind ' + (plan.tier === 'PRO' ? 'Pro' : 'Ultra') + ' — KSh ' + plan.amountKes;
-      planField.append(option);
-    }
-    if (result.plans.some(plan => plan.tier === requestedTier)) {
-      planField.value = requestedTier;
-      sessionStorage.removeItem('tunemind_checkout_plan');
-    }
-    if (orderId) await refreshOrder();
-    else {
-      const open = await api('orders/open');
-      if (open.order) showOrder(open.order);
-      else if (open.error) status.textContent = open.error;
-      else { status.textContent = 'M-Pesa payments renew manually each month.'; orderForm.hidden = false; }
-    }
+    await loadAccountAndPlans();
   } catch { status.textContent = 'Checkout is temporarily unavailable.'; }
 }
 initialize();
