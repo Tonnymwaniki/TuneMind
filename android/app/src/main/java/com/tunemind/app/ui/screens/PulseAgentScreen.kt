@@ -200,7 +200,8 @@ fun PulseAgentScreen(
     val hubStatusText = when {
         hasPendingApproval && canHearVoice -> "Say \"Yes\" to play or tap Skip"
         hasPendingApproval -> "Track queued for your approval"
-        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING -> "Connecting to voice…"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING ->
+            if (isRealtimeMicCapturing) "Mic on · Connecting to TuneMind…" else "Connecting to TuneMind…"
         realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> if (canHearVoice) "Listening…" else "Starting microphone…"
         realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
             activeToolStatus.ifBlank { "Preparing a reply…" }
@@ -900,7 +901,8 @@ fun AgentCompanionOverlay(
                 val stateLabel = when {
                     hasPendingApproval && canHearVoice -> "Say \"Yes\" or \"Skip\""
                     hasPendingApproval -> "Waiting for approval"
-                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING -> "Connecting…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING ->
+                        if (isRealtimeMicCapturing) "Mic on · Connecting to TuneMind…" else "Connecting to TuneMind…"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> if (canHearVoice) "Listening…" else "Starting microphone…"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
                         activeToolStatus.ifBlank { "Preparing a reply…" }

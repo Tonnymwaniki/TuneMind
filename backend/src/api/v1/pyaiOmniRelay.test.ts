@@ -46,7 +46,9 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     name === 'read_song_card' ? { found: true, title: 'Fixture track', artist: 'Fixture artist', verifiedPlays: 4 }
       : { verifiedPlays: 2, recent: [{ title: 'Fixture track', artist: 'Fixture artist' }] });
   const accountContext = { topArtists: { artists: [{ artist: 'Fixture artist', verifiedPlays: 3 }] } };
-  const readContext = jest.fn(async () => accountContext);
+  let releaseContext!: (facts: typeof accountContext) => void;
+  const contextPending = new Promise<typeof accountContext>(resolve => { releaseContext = resolve; });
+  const readContext = jest.fn(() => contextPending);
   const upgrade = createPyAiOmniUpgrade(dial, runTool, readContext);
   server.on('upgrade', (req, socket, head) => { void upgrade(req, socket, head); });
   server.listen(0, '127.0.0.1');
@@ -89,21 +91,31 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     const advertised = new Map(configuration.tools.map(({ name, execution }: { name: string; execution: string }) =>
       [name, execution]));
     for (const name of ['read_listening_history', 'read_top_artists', 'read_song_card', 'play_phone_audio',
-      'search_phone_audio', 'read_archived_wrap', 'read_top_songs', 'describe_tunemind_capabilities']) {
+      'search_phone_audio', 'read_archived_wrap', 'read_top_songs', 'describe_tunemind_capabilities', 'read_local_time']) {
       expect(advertised.get(name)).toBe('client');
     }
-    expect(configuration.persona).toContain(JSON.stringify(accountContext));
+    expect(configuration.persona).toContain('Your name is TuneMind.');
+    expect(configuration.persona).not.toContain('Fixture artist');
     expect(configuration).not.toHaveProperty('greeting');
     expect(readContext).toHaveBeenCalledWith(founder, 'Africa/Nairobi', expect.any(AbortSignal));
     const ready = once(client, 'message');
     provider.send(control({ event: 'configured' }));
     expect((await ready)[0]).toEqual(control({ event: 'configured', phone_audio: true }));
 
+    const clockAnswer = once(provider, 'message');
+    provider.send(control({ event: 'tool_call', call_id: 'clock', name: 'read_local_time' }));
+    const [clockFrame] = await clockAnswer as [Buffer];
+    expect(JSON.parse(clockFrame.toString('utf8', 1))).toMatchObject({
+      type: 'tool_result', call_id: 'clock',
+      result: { success: true, time: expect.any(String), timeZone: 'Africa/Nairobi' }
+    });
+
     const mic = Buffer.of(1, 0x9a, 0x03);
     const sent = once(provider, 'message');
     client.send(control({ type: 'configure', kb_endpoint: 'https://example.invalid' }));
     client.send(mic);
     expect((await sent)[0]).toEqual(mic);
+    releaseContext(accountContext);
 
     // Caller pauses still reach Omni as PCM silence so its turn detector sees real timing.
     const silence = Buffer.alloc(1921);

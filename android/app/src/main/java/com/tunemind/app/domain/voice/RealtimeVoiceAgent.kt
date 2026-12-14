@@ -16,6 +16,7 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import com.tunemind.app.BuildConfig
@@ -29,11 +30,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,6 +87,7 @@ class RealtimeVoiceAgent(context: Context) {
         private const val TAG = "RealtimeVoiceAgent"
         private const val SAMPLE_RATE_HZ = 24_000
         private const val FRAME_BYTES = 1920 // 40ms @ 24kHz 16-bit mono
+        private const val STARTUP_MIC_FRAMES = 200 // At most 8 seconds in memory while connecting.
     }
 
     private val appContext = context.applicationContext
@@ -112,6 +116,8 @@ class RealtimeVoiceAgent(context: Context) {
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private var recordJob: Job? = null
+    private var micSendJob: Job? = null
+    private var micFrames: Channel<ByteString>? = null
     private var playbackJob: Job? = null
     private data class VoiceAudio(val pcm: ByteArray, val epoch: Long)
     private var playbackChannel = Channel<VoiceAudio>(capacity = 64)
@@ -144,12 +150,23 @@ class RealtimeVoiceAgent(context: Context) {
         }
         if (!isConnectingOrActive.compareAndSet(false, true)) return
         val generation = ++sessionGeneration
+        micFrames = Channel(STARTUP_MIC_FRAMES, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         _uiState.value = RealtimeVoiceUiState(
             phase = RealtimePhase.CONNECTING, isSessionActive = true,
-            liveTranscript = "Connecting to TuneMind…", activeToolStatus = "Connecting private voice"
+            liveTranscript = ""
         )
         scope.launch {
             try {
+                synchronized(this@RealtimeVoiceAgent) {
+                    if (generation != sessionGeneration) return@launch
+                    if (auth.sessionFlow.value.userId != owner) {
+                        stopOmniWithError("Sign in again to continue Voice.")
+                        return@launch
+                    }
+                    requestVoiceAudioFocus()
+                    startAudioInputCapture()
+                    if (generation != sessionGeneration) return@launch
+                }
                 val jwt = auth.ensureFreshAccessToken().trim()
                 synchronized(this@RealtimeVoiceAgent) {
                     if (generation != sessionGeneration) return@launch
@@ -157,7 +174,6 @@ class RealtimeVoiceAgent(context: Context) {
                         stopOmniWithError("Sign in again to continue Voice.")
                         return@launch
                     }
-                    requestVoiceAudioFocus()
                     startAudioOutputTrack()
                     openOmniRelay(jwt)
                 }
@@ -222,7 +238,7 @@ class RealtimeVoiceAgent(context: Context) {
                                         liveTranscript = "Listening…",
                                         activeToolStatus = ""
                                     )
-                                    startAudioInputCapture(SAMPLE_RATE_HZ)
+                                    startMicrophoneStream(sock)
                                 }
                                 "flush" -> {
                                     settleOrDrainJob?.cancel()
@@ -434,7 +450,7 @@ class RealtimeVoiceAgent(context: Context) {
                                     outcome = "playing"
                                     val playing = appContext.getString(R.string.voice_phone_audio_started, local.title)
                                     phoneAudioStatus = playing
-                                    stopAudioInputCapture()
+                                    stopMicrophoneStream()
                                     settleOrDrainJob?.cancel()
                                     stopAudioOutputTrack()
                                     restoreMusicVolume = TuneMindInAppPlayer.lowerVolumeForVoiceReply()
@@ -492,6 +508,27 @@ class RealtimeVoiceAgent(context: Context) {
 
     // ─── Step 4: Bidirectional Hardware-AEC AudioRecord & AudioTrack ─────────
 
+    private fun startMicrophoneStream(sock: WebSocket) {
+        val frames = micFrames ?: return
+        if (micSendJob?.isActive == true) return
+        micSendJob = scope.launch {
+            var nextSendAt = SystemClock.elapsedRealtime()
+            for (frame in frames) {
+                val now = SystemClock.elapsedRealtime()
+                if (nextSendAt > now) delay(nextSendAt - now)
+                synchronized(this@RealtimeVoiceAgent) {
+                    if (sock !== webSocket || frames !== micFrames) return@launch
+                    if (sock.queueSize() > 128 * 1024L || !sock.send(frame)) {
+                        stopOmniWithError("Voice connection slowed down. Tap the orb to reconnect.")
+                        return@launch
+                    }
+                }
+                val durationMs = (frame.size - 1) * 1000L / (SAMPLE_RATE_HZ * 2)
+                nextSendAt = maxOf(nextSendAt + durationMs, SystemClock.elapsedRealtime())
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun startAudioInputCapture(
         sampleRateHz: Int = SAMPLE_RATE_HZ,
@@ -499,6 +536,7 @@ class RealtimeVoiceAgent(context: Context) {
         allowFallback: Boolean = true
     ) {
         stopAudioInputCapture()
+        val inputFrames = micFrames ?: return
         val frameBytes = ((sampleRateHz * 2) / 25).coerceAtLeast(640) // 40ms @ 16kHz (1280B) or 24kHz (1920B)
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRateHz,
@@ -580,7 +618,7 @@ class RealtimeVoiceAgent(context: Context) {
             val frame = ByteArray(frameBytes)
             var zeroFrameStreak = 0
             var everHeardNonZero = false
-            while (isActive && isCapturingAudio && webSocket != null) {
+            while (isActive && isCapturingAudio && audioRecord === rec) {
                 val readBytes = runCatching { rec.read(frame, 0, frame.size) }.getOrElse { -1 }
                 if (audioRecord !== rec) break
                 if (readBytes < 0) {
@@ -589,7 +627,7 @@ class RealtimeVoiceAgent(context: Context) {
                 }
                 if (readBytes > 0) {
                     val rms = computeNormalizedEnergy(frame, readBytes)
-                    _uiState.value = _uiState.value.copy(micEnergy = rms)
+                    _uiState.update { state -> if (audioRecord === rec) state.copy(micEnergy = rms) else state }
 
                     if (rms > 0f) {
                         everHeardNonZero = true
@@ -599,30 +637,41 @@ class RealtimeVoiceAgent(context: Context) {
                         if (allowFallback && zeroFrameStreak == 30) {
                             Log.w(TAG, "⚠️ Mic returned 30 all-zero hardware frames at startup on $chosenLabel — reopening on AudioSource.MIC")
                             delay(150L)
-                            if (isActive && isCapturingAudio && webSocket != null) {
-                                startAudioInputCapture(
-                                    sampleRateHz = sampleRateHz,
-                                    preferredSource = MediaRecorder.AudioSource.MIC,
-                                    allowFallback = false
-                                )
+                            synchronized(this@RealtimeVoiceAgent) {
+                                if (isActive && audioRecord === rec && inputFrames === micFrames) {
+                                    startAudioInputCapture(
+                                        sampleRateHz = sampleRateHz,
+                                        preferredSource = MediaRecorder.AudioSource.MIC,
+                                        allowFallback = false
+                                    )
+                                }
                             }
                             return@launch
                         }
                     }
 
                     val pcmBytes = readBytes and -2
-                    val sock = webSocket ?: break
                     if (pcmBytes == 0) continue
                     val tagged = ByteArray(pcmBytes + 1)
                     tagged[0] = 1
                     frame.copyInto(tagged, destinationOffset = 1, endIndex = pcmBytes)
-                    if (sock.queueSize() > 128 * 1024L || !sock.send(tagged.toByteString())) break
+                    if (inputFrames.trySend(tagged.toByteString()).isFailure) break
                 }
             }
-            if (audioRecord === rec && isActive) {
-                stopSessionInternal(RealtimePhase.ERROR, "Microphone disconnected. Tap the orb to reconnect.", "Microphone disconnected")
+            synchronized(this@RealtimeVoiceAgent) {
+                if (audioRecord === rec && isActive) {
+                    stopSessionInternal(RealtimePhase.ERROR, "Microphone disconnected. Tap the orb to reconnect.", "Microphone disconnected")
+                }
             }
         }
+    }
+
+    private fun stopMicrophoneStream() {
+        stopAudioInputCapture()
+        micSendJob?.cancel()
+        micSendJob = null
+        micFrames?.cancel()
+        micFrames = null
     }
 
     private fun stopAudioInputCapture() {
@@ -773,7 +822,7 @@ class RealtimeVoiceAgent(context: Context) {
         restoreMusicVolume = null
         settleOrDrainJob?.cancel()
         settleOrDrainJob = null
-        stopAudioInputCapture()
+        stopMicrophoneStream()
         stopAudioOutputTrack()
         val ws = webSocket
         webSocket = null
