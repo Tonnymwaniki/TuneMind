@@ -26,7 +26,7 @@ class BoomplayMusicProvider : MusicProvider {
 
     override fun isInstalled(context: Context): Boolean = resolveInstalledPackage(context) != null
 
-    private fun resolveInstalledPackage(context: Context): String? {
+    fun resolveInstalledPackage(context: Context): String? {
         for (pkg in BOOMPLAY_PACKAGE_CANDIDATES) {
             val found = runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
             if (found) return pkg

@@ -90,7 +90,9 @@ fun LazyListScope.forYouDiscoveryItems(
     onSave: (AiRecommendationEntity, Boolean) -> Unit,
     onInspect: (AiRecommendationEntity) -> Unit,
     onExport: (List<AiRecommendationEntity>) -> Unit,
-    onPlayWildcard: (String, String) -> Unit
+    onPlayWildcard: (String, String) -> Unit,
+    isWildcardSaved: (String, String) -> Boolean = { _, _ -> false },
+    onSaveWildcard: (title: String, artist: String, chart: String?, year: Int?, save: Boolean) -> Unit = { _, _, _, _, _ -> }
 ) {
     if (!hasPremium) {
         item("for_you_pro") {
@@ -182,7 +184,13 @@ fun LazyListScope.forYouDiscoveryItems(
             }
         }
     }
-    item("for_you_wildcard") { WildcardCard(onPlayWildcard) }
+    item("for_you_wildcard") {
+        WildcardCard(
+            onPlay = onPlayWildcard,
+            isSaved = isWildcardSaved,
+            onToggleSave = onSaveWildcard
+        )
+    }
 }
 
 @Composable
@@ -246,7 +254,11 @@ private fun ForYouTrackRow(
 }
 
 @Composable
-private fun WildcardCard(onPlay: (String, String) -> Unit) {
+private fun WildcardCard(
+    onPlay: (String, String) -> Unit,
+    isSaved: (String, String) -> Boolean = { _, _ -> false },
+    onToggleSave: (title: String, artist: String, chart: String?, year: Int?, save: Boolean) -> Unit = { _, _, _, _, _ -> }
+) {
     val context = LocalContext.current
     val theme = LocalAdaptiveTheme.current
     val uri = LocalUriHandler.current
@@ -342,18 +354,45 @@ private fun WildcardCard(onPlay: (String, String) -> Unit) {
                         "revealed" -> {
                             Text(drop.year.toString() + " · " + drop.chart, color = theme.secondaryText, fontSize = 13.sp)
                             drop.tracks.forEach { track ->
+                                val saved = isSaved(track.title, track.artist)
                                 Row(
-                                    Modifier.fillMaxWidth().clickable(role = Role.Button) { onPlay(track.title, track.artist) }
-                                        .padding(vertical = 6.dp),
+                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text("#" + track.rank, color = theme.secondaryAccent)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(track.title, color = theme.primaryText, fontWeight = FontWeight.SemiBold)
-                                        Text(track.artist, color = theme.secondaryText, fontSize = 13.sp)
+                                    IconButton(
+                                        onClick = { onPlay(track.title, track.artist) },
+                                        modifier = Modifier.size(40.dp).clip(CircleShape).background(theme.secondaryAccent.copy(alpha = 0.14f))
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, "Play " + track.title, tint = theme.secondaryAccent)
                                     }
-                                    Icon(Icons.Rounded.PlayArrow, "Play " + track.title, tint = theme.secondaryAccent)
+                                    Column(
+                                        Modifier.weight(1f)
+                                            .clickable(role = Role.Button) { onPlay(track.title, track.artist) }
+                                            .padding(vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "#${track.rank} · ${track.title}",
+                                            color = theme.primaryText,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = track.artist,
+                                            color = theme.secondaryText,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(onClick = { onToggleSave(track.title, track.artist, drop.chart, drop.year, !saved) }) {
+                                        Icon(
+                                            imageVector = if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                            contentDescription = (if (saved) "Unsave " else "Save ") + track.title,
+                                            tint = if (saved) theme.primaryAccent else theme.secondaryText
+                                        )
+                                    }
                                 }
                             }
                             val next = DateTimeFormatter.ofPattern("EEE, MMM d")

@@ -46,7 +46,10 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         "read_phone_playback" -> withContext(Dispatchers.Main.immediate) { readPlayback() }
         "control_phone_audio" -> withContext(Dispatchers.Main.immediate) { controlPlayback(args) }
         "control_queue" -> controlQueue(args)
-        "open_spotify" -> withContext(Dispatchers.Main.immediate) { openSpotify(args) }
+        "open_music_player" -> openMusicPlayer(args)
+        "open_spotify" -> openMusicPlayer(
+            if (args.has("player")) args else JSONObject(args.toString()).put("player", "Spotify")
+        )
         "read_fresh_and_resting" -> readFreshAndResting(args)
         "read_daily_insights_and_streaks" -> readDailyInsightsAndStreaks()
         "read_archived_wrap" -> readArchivedWrap(args)
@@ -55,12 +58,17 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
 
     private fun readDeviceContext(): Result {
         val providers = MusicProviderRegistry.getInstance(context)
+        val filtered = com.tunemind.app.ui.components.MusicPlayerUiHelper.filterMusicPlayers(
+            context,
+            providers.getInstalledProviders()
+        )
+        val preferred = com.tunemind.app.provider.ListeningJourneyPlayback.preferredProvider(context)
         return Result("found", JSONObject()
-            .put("preferred_provider", providers.getProvider(providers.getPreferredProviderId()).displayName)
+            .put("preferred_provider", com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(preferred))
             .put("phone_audio_permission", PermissionUtils.hasAudioStoragePermission(context))
             .put("tracking_permission", PermissionUtils.hasNotificationListenerPermission(context))
-            .put("items", JSONArray(providers.getInstalledProviders().take(8)
-                .map { JSONObject().put("name", it.displayName) })))
+            .put("items", JSONArray(filtered.take(8)
+                .map { JSONObject().put("name", com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(it)) })))
     }
 
     private suspend fun readDeviceStatus(): Result {
@@ -631,45 +639,59 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         Result("found", facts)
     }
 
-    private fun openSpotify(args: JSONObject): Result {
+    private suspend fun openMusicPlayer(args: JSONObject): Result {
         val query = args.optString("query").trim().take(180)
-        val pkg = SpotifyMusicProvider.SPOTIFY_PACKAGE
+        val requestedPlayer = args.optString("player").trim().take(80)
+        val provider = if (requestedPlayer.isNotBlank()) {
+            com.tunemind.app.provider.ListeningJourneyPlayback.resolveProviderByNameOrPackage(context, requestedPlayer)
+                ?: com.tunemind.app.provider.ListeningJourneyPlayback.preferredProvider(context)
+        } else {
+            com.tunemind.app.provider.ListeningJourneyPlayback.preferredProvider(context)
+        }
+        val playerLabel = com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(provider)
+
         if (query.isBlank()) {
-            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                ?: return Result("unavailable", JSONObject().put("opened", false).put("query", ""))
-            val opened = runCatching {
-                context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.isSuccess
-            return Result(if (opened) "applied" else "unavailable", JSONObject().put("opened", opened).put("query", ""))
+            val pkg = if (provider.providerId == com.tunemind.app.provider.BoomplayMusicProvider.PROVIDER_ID) {
+                com.tunemind.app.provider.BoomplayMusicProvider().resolveInstalledPackage(context) ?: provider.packageName
+            } else {
+                provider.packageName
+            }
+            val opened = withContext(Dispatchers.Main.immediate) {
+                val launch = pkg.takeIf { it.isNotBlank() && it != "*" }
+                    ?.let { context.packageManager.getLaunchIntentForPackage(it) }
+                launch != null && runCatching {
+                    context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.isSuccess
+            }
+            return Result(
+                if (opened) "applied" else "unavailable",
+                JSONObject().put("opened", opened).put("query", "").put("player_name", playerLabel)
+            )
         }
 
-        // 1. Prefer Android's official MEDIA_PLAY_FROM_SEARCH targeted at Spotify (same as MusicPlayerAutoLauncher)
-        // so Spotify plays or opens directly to the requested song/artist instead of stopping on an empty screen.
-        val mediaPlayIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-            putExtra(SearchManager.QUERY, query)
-            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
-            putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
-            setPackage(pkg)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val track = com.tunemind.app.domain.execution.PlaylistTrackInput(
+            title = query,
+            artist = ""
+        )
+        val outcome = com.tunemind.app.provider.ListeningJourneyPlayback.playUserSelected(
+            context = context,
+            track = track,
+            provider = provider,
+            allowExternalFallback = true
+        )
+        val launched = outcome is com.tunemind.app.provider.PlaybackLaunchResult.DirectPlaybackLaunched ||
+            outcome is com.tunemind.app.provider.PlaybackLaunchResult.SearchHandoffLaunched
+        val resolvedName = when (outcome) {
+            is com.tunemind.app.provider.PlaybackLaunchResult.DirectPlaybackLaunched -> outcome.providerDisplayName
+            is com.tunemind.app.provider.PlaybackLaunchResult.SearchHandoffLaunched -> outcome.providerDisplayName
+            else -> playerLabel
         }
-        val startedMediaPlay = runCatching {
-            if (mediaPlayIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(mediaPlayIntent)
-                true
-            } else false
-        }.getOrDefault(false)
-        if (startedMediaPlay) {
-            return Result("applied", JSONObject().put("opened", true).put("query", query))
-        }
-
-        // 2. Fallback: Spotify direct search URI
-        val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(query)}"))
-            .setPackage(pkg)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val opened = runCatching { context.startActivity(searchIntent) }.isSuccess
         return Result(
-            if (opened) "applied" else "unavailable",
-            JSONObject().put("opened", opened).put("query", query)
+            if (launched) "applied" else "unavailable",
+            JSONObject()
+                .put("opened", launched)
+                .put("query", query)
+                .put("player_name", resolvedName)
         )
     }
 

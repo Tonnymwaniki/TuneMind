@@ -103,7 +103,7 @@ export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string 
 
 export const askTuneMindBrainTool = {
   name: 'lookup_tunemind_music',
-  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library, Spotify tracks and artists, TuneMind playlists, all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault songs and recovery progress, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
+  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library, external music players (the listener’s chosen default player or any installed app like Spotify, YouTube Music, Boomplay, Audiomack, Deezer, Apple Music), TuneMind playlists, all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault songs and recovery progress, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
@@ -174,7 +174,9 @@ export async function askTuneMindBrain(
   signal: AbortSignal,
   knownMusicContext = '',
   audioWavBase64?: string,
-  recentSessionContext = ''
+  recentSessionContext = '',
+  preferredPlayer = '',
+  installedPlayers: string[] = []
 ): Promise<
   | { status: 'answered'; answer: string; toolsUsed: string[] }
   | { status: 'data_ready'; data: Record<string, unknown>; toolsUsed: string[] }
@@ -218,12 +220,18 @@ export async function askTuneMindBrain(
               ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
               : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
             knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
-            'Choose and call whichever tools are needed: live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_local_song_card for any song’s live plays/minutes/state; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; manage_vault_song to rest or restore a song; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist, play_playlist for TuneMind playlists), synced For You, global catalog/charts/lyrics (search_global_songs_and_charts), archived Wraps, Now Playing, Phone Audio search/play/local mix/control/queue (search_phone_audio, play_phone_audio, play_local_mix, control_phone_audio, control_queue), or Spotify (open_spotify).',
+            preferredPlayer
+              ? `Listener’s chosen default music player (from Playback Output): ${preferredPlayer}.`
+              : '',
+            installedPlayers.length > 0
+              ? `Detected music players installed on this phone: ${installedPlayers.join(', ')}.`
+              : '',
+            'Choose and call whichever tools are needed: live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_local_song_card for any song’s live plays/minutes/state; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; manage_vault_song to rest or restore a song; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist, play_playlist for TuneMind playlists), synced For You, global catalog/charts/lyrics (search_global_songs_and_charts), archived Wraps, Now Playing, Phone Audio search/play/local mix/control/queue (search_phone_audio, play_phone_audio, play_local_mix, control_phone_audio, control_queue), or the listener’s music player (open_music_player).',
             'MOOD, GENRE & ZERO HALLUCINATION: You understand every music genre and mood naturally (love songs, heartbreak/sad songs, chill, gospel, Afrobeats, Bongo Flava, Amapiano, Kikuyu/East African, R&B, Hip-Hop, Pop, Rock, Jazz, Focus, Workout). NEVER invent fake user stats, fake local files, or fake playback capabilities. When asked for mood/genre songs from local phone files (e.g. "sad songs or love songs in my phone files"), call search_phone_audio to inspect real files on the phone (or play_local_mix when the real local songs are already in recent session context).',
-            'PLAYLISTS & MULTI-SONG SPOTIFY REQUESTS (SINGLE ROUND): You only have ONE tool round per turn. Only use populate_from when the listener specifically asks for their own top songs or Fresh/Resting Vault. For curated mood/genre playlists that ask to save or play songs (like "craft 4 love songs and play them on Spotify"), choose the real well-known songs directly from your music knowledge and immediately call BOTH create_playlist(name, tracks: [{title, artist}, ...]) WITHOUT populate_from AND open_spotify(query: "<Song 1 Title> <Song 1 Artist>") in parallel right now — do NOT spend the round calling search_global_songs_and_charts first! Never claim Spotify queued all 4 automatically — TuneMind saves all 4 to the playlist and starts Song 1 in Spotify.',
-            'SPOTIFY: Whenever calling open_spotify for a song, artist, album, or a track referenced from recent turns (like "play it on Spotify"), ALWAYS populate query with the exact song title and/or artist name — never leave query empty unless the listener explicitly asked to just open the Spotify home screen with no song or artist.',
-            'For artist-only requests (like "play a Rihanna song on Spotify" or "play a One Direction song from my files"), execute open_spotify or play_phone_audio directly with that artist/query — never stall asking "which song?".',
-            'ADVICE & RECOMMEND VS PLAY: ONLY call open_spotify, play_phone_audio, play_local_mix, or play_playlist when the listener actually asks to play, open, or queue music. When they only ask for recommendations, suggestions, or musical advice (e.g. "recommend 3 sad Afrobeats songs" or "why do songs lose their spark?"), do NOT open Spotify — answer warmly, honestly, and concisely in 2–3 short spoken sentences and offer to play or save them.'
+            'PLAYLISTS & MULTI-SONG REQUESTS (SINGLE ROUND): You only have ONE tool round per turn. Only use populate_from when the listener specifically asks for their own top songs or Fresh/Resting Vault. For curated mood/genre playlists that ask to save or play songs (like "craft 4 love songs and play them"), choose the real well-known songs directly from your music knowledge and immediately call BOTH create_playlist(name, tracks: [{title, artist}, ...]) WITHOUT populate_from AND open_music_player(query: "<Song 1 Title> <Song 1 Artist>") in parallel right now — do NOT spend the round calling search_global_songs_and_charts first! Never claim an external player queued all 4 automatically — TuneMind saves all 4 to the playlist and starts Song 1 in their chosen music player.',
+            'PREFERRED MUSIC PLAYER (NO HARDCODING): NEVER default to Spotify when the listener has chosen another player in Playback Output! When calling open_music_player, ALWAYS populate query with the exact song title and/or artist name (including a track referenced from recent turns like "play it"). Leave player empty so Android automatically opens their chosen default player from Playback Output; ONLY pass player when the listener explicitly named a specific app (e.g. "play Drake on Boomplay" -> player: "Boomplay", "on YouTube Music" -> player: "YouTube Music", "on Spotify" -> player: "Spotify").',
+            'For artist-only requests (like "play a Rihanna song" or "play a One Direction song from my files"), execute open_music_player or play_phone_audio directly with that artist/query — never stall asking "which song?".',
+            'ADVICE & RECOMMEND VS PLAY: ONLY call open_music_player, play_phone_audio, play_local_mix, or play_playlist when the listener actually asks to play, open, or queue music. When they only ask for recommendations, suggestions, or musical advice (e.g. "recommend 3 sad Afrobeats songs" or "why do songs lose their spark?"), do NOT open any player — answer warmly, honestly, and concisely in 2–3 short spoken sentences and offer to play or save them.'
           ].filter(Boolean).join(' ')
         }]
       },
@@ -261,11 +269,14 @@ export async function askTuneMindBrain(
       try {
         const output = await executeTool(name, args, deadline) as Record<string, unknown>;
         toolOutputs[name] = output;
-        if (name === 'open_spotify' && output.status === 'queued_after_speech') {
+        if ((name === 'open_music_player' || name === 'open_spotify') && output.status === 'queued_after_speech') {
           const q = typeof output.query === 'string' && output.query.trim() ? output.query.trim() : '';
+          const pName = (typeof output.player_name === 'string' && output.player_name.trim())
+            ? output.player_name.trim()
+            : (preferredPlayer || (name === 'open_spotify' ? 'Spotify' : 'your music player'));
           actionMessages.push(q
-            ? `Opening Spotify for ${q}.`
-            : 'Opening Spotify on your phone.');
+            ? `Opening ${pName} for ${q}.`
+            : `Opening ${pName} on your phone.`);
         } else if (name === 'play_phone_audio' && output.status === 'playing') {
           const t = typeof output.title === 'string' ? output.title.trim() : '';
           const a = typeof output.artist === 'string' ? output.artist.trim() : '';
@@ -317,9 +328,14 @@ export async function askTuneMindBrain(
       }
     }));
     if (actionMessages.length > 0) {
-      const hasBothPlaylistAndSpotify = toolsUsed.includes('create_playlist') && toolsUsed.includes('open_spotify');
-      const combined = hasBothPlaylistAndSpotify
-        ? `${actionMessages.join(' ')} Spotify plays one launched track at a time, so ask for the next song or tap it in your playlist anytime.`
+      const hasBothPlaylistAndExternal = toolsUsed.includes('create_playlist') &&
+        (toolsUsed.includes('open_music_player') || toolsUsed.includes('open_spotify'));
+      const externalOut = (toolOutputs.open_music_player || toolOutputs.open_spotify) as Record<string, unknown> | undefined;
+      const extPlayerLabel = (typeof externalOut?.player_name === 'string' && externalOut.player_name.trim())
+        ? externalOut.player_name.trim()
+        : (preferredPlayer || 'Your music player');
+      const combined = hasBothPlaylistAndExternal
+        ? `${actionMessages.join(' ')} ${extPlayerLabel} plays one launched track at a time, so ask for the next song or tap it in your playlist anytime.`
         : actionMessages.join(' ');
       return { status: 'answered', answer: combined, toolsUsed };
     }
@@ -370,7 +386,7 @@ export async function decideDeviceActionWithGemini(
             'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album, or omit all fields for a random/any song.',
             'If the listener wants to pause, resume, stop, or seek the current song, call control_phone_audio.',
             'If the listener wants to skip to the next song, go to the previous song, or shuffle-play another song, call control_queue.',
-            'If the listener wants Spotify (opening Spotify or playing/searching something on Spotify), call open_spotify.',
+            'If the listener wants to open or play a song in their default music player or a named external streaming player (like Boomplay, YouTube Music, Audiomack, Spotify, Deezer, or Apple Music), call open_music_player (leave player blank for their default player, or set player if they named one).',
             'If the listener is chatting, asking a question, asking for recommendations, or asking to browse/search without playing, do NOT call any playback tool — reply "no_action".',
             hintLine
           ].filter(Boolean).join(' ')

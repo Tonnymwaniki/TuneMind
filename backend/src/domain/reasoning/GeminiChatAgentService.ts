@@ -118,8 +118,11 @@ export interface ChatAgentRequest {
   hearing_telemetry?: Record<string, any>;
   player_preferences?: {
     default_player?: string;
+    default_player_name?: string;
+    default_player_id?: string;
     default_player_package?: string;
     detected_players?: string[];
+    available_players?: Array<{ id?: string; name?: string; package_name?: string }>;
   };
   kids_mode_enabled?: boolean;
   circadian_daypart?: string;
@@ -482,7 +485,11 @@ export class GeminiChatAgentService {
               description: 'Optional OS/App action ONLY if the user explicitly asked to play now or edit a playlist/vault.'
             },
             action_track_title: { type: 'string' },
-            action_track_artist: { type: 'string' }
+            action_track_artist: { type: 'string' },
+            action_target_player: {
+              type: 'string',
+              description: 'Optional player name or package ONLY if the user explicitly requested a specific app (e.g. "Boomplay", "YouTube Music", "Spotify"). Leave empty to automatically use the user’s chosen default player from Playback Output.'
+            }
           },
           required: ['reply_text', 'display_mode']
         }
@@ -527,9 +534,11 @@ CORE REASONING PRINCIPLES:
    - If a song wasn't observed in TuneMind history (\`observedPlayCount === 0\`) or isn't in local phone files, state that honestly and clearly.
    - If a tool finds no matches, be transparent rather than substituting a random unrelated track!
 
-4. HONEST ANDROID PLAYBACK RULES (v1.0):
+4. HONEST ANDROID PLAYBACK RULES (v1.0 — NEVER HARDCODE SPOTIFY):
+   - Always check \`player_preferences.default_player_name\` / \`default_player\` and \`detected_players\` from the user's Playback Output settings.
+   - NEVER assume or mention Spotify as the default unless the user's chosen default player actually is Spotify (or they explicitly asked for Spotify).
    - Songs saved on the user's phone (\`is_local_file: true\`) play natively inside TuneMind without leaving the app.
-   - Songs on external streaming apps (Spotify, YouTube Music, Boomplay, Audiomack, etc.) open cleanly in the user's chosen default player.
+   - Songs on external streaming apps (YouTube Music, Boomplay, Audiomack, Spotify, Deezer, Apple Music, etc.) open cleanly in the user's chosen default player (or the specific installed player they named via \`action_target_player\`).
 
 5. MUSIC GRAPH DETECTIVE & RELATIONSHIPS (WHEN FINDING SONGS FROM LYRICS/VIBE OR EXPLORING SAMPLES/COLLABS):
    - When the user describes lyrics, a vibe, or a half-remembered song, call \`search_lyrics\` and \`semantic_search\` first (and fall back to \`search_global_songs_and_charts\` if Music Graph index returns empty).
@@ -1766,6 +1775,16 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
           .slice(0, 4)
       : [];
 
+    const explicitActionPlayer =
+      typeof decision?.action_target_player === 'string' && decision.action_target_player.trim()
+        ? decision.action_target_player.trim()
+        : undefined;
+    const defaultPrefPlayer =
+      req.player_preferences?.default_player_package ||
+      req.player_preferences?.default_player_id ||
+      req.player_preferences?.default_player ||
+      req.player_preferences?.default_player_name ||
+      undefined;
     const agentToolCall =
       actionRaw !== 'NONE'
         ? {
@@ -1774,7 +1793,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
             track_artist: decision?.action_track_artist ? String(decision.action_track_artist).trim() : undefined,
             playlist_name: resolvedPlaylistName || undefined,
             playlist_tracks: playlistTracks,
-            target_player: req.player_preferences?.default_player_package
+            target_player: explicitActionPlayer || defaultPrefPlayer
           }
         : null;
 

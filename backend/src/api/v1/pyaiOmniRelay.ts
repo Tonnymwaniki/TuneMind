@@ -84,7 +84,8 @@ const VOICE_TOOL_LABELS: Record<string, string> = {
   search_phone_audio: 'Searching phone files…',
   control_phone_audio: 'Updating playback…',
   control_queue: 'Switching track…',
-  open_spotify: 'Preparing Spotify…',
+  open_music_player: 'Opening music player…',
+  open_spotify: 'Opening music player…',
   read_now_playing: 'Checking Now Playing…',
   read_device_status: 'Checking device playback…',
   read_daily_insights_and_streaks: 'Checking daily streak…',
@@ -95,7 +96,11 @@ const VOICE_TOOL_LABELS: Record<string, string> = {
   describe_tunemind_capabilities: 'Checking TuneMind tools…'
 };
 
-function friendlyToolLabel(name: string): string {
+function friendlyToolLabel(name: string, preferredPlayer?: string): string {
+  if (name === 'open_music_player' || name === 'open_spotify') {
+    const clean = cleanText(preferredPlayer, 60);
+    return clean ? `Preparing ${clean}…` : 'Preparing your music player…';
+  }
   return VOICE_TOOL_LABELS[name] ?? 'Working with TuneMind…';
 }
 
@@ -228,6 +233,12 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
           const toolsEnabled = request.headers['x-tunemind-private-session'] !== 'true';
           const phoneAudioVersion = request.headers['x-tunemind-phone-audio'];
           const inputSampleRate = request.headers['x-tunemind-audio-rate'] === '16000' ? 16000 : 24000;
+          const preferredPlayer = cleanText(request.headers['x-tunemind-preferred-player'], 80);
+          const installedPlayers = cleanText(request.headers['x-tunemind-installed-players'], 320)
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean)
+            .slice(0, 12);
           relay(
             client,
             dial(`${OMNI_URL_BASE}${inputSampleRate}`, ['pyai.v1', `pyai-key.${key}`]),
@@ -240,7 +251,9 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             toolsEnabled && phoneAudioVersion === '3',
             request.headers['x-tunemind-voice-lifecycle'] === '1',
             inputSampleRate,
-            request.headers['x-tunemind-voice-ui'] === '1'
+            request.headers['x-tunemind-voice-ui'] === '1',
+            preferredPlayer,
+            installedPlayers
           );
         } catch {
           busy = false;
@@ -268,7 +281,9 @@ function relay(
   deviceToolsEnabled = false,
   deviceManagesIdle = false,
   inputSampleRate = 24000,
-  voiceUiEnabled = false
+  voiceUiEnabled = false,
+  preferredPlayer = '',
+  installedPlayers: string[] = []
 ) {
   const start = performance.now();
   const inputSamplesPerMs = inputSampleRate / 1000;
@@ -530,12 +545,15 @@ function relay(
   }
 
   async function executeBrainSubTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
-    emitVoiceUi({ event: 'tool_progress', tool: name, label: friendlyToolLabel(name), state: 'running' });
+    const requestedPlayer = (name === 'open_music_player' || name === 'open_spotify')
+      ? (cleanText(args.player, 80) || preferredPlayer)
+      : preferredPlayer;
+    emitVoiceUi({ event: 'tool_progress', tool: name, label: friendlyToolLabel(name, requestedPlayer), state: 'running' });
     let outcome: object;
     try {
       outcome = await executeBrainSubToolCore(name, args, signal);
     } finally {
-      emitVoiceUi({ event: 'tool_progress', tool: name, label: friendlyToolLabel(name), state: 'done' });
+      emitVoiceUi({ event: 'tool_progress', tool: name, label: friendlyToolLabel(name, requestedPlayer), state: 'done' });
     }
     return outcome;
   }
@@ -548,16 +566,30 @@ function relay(
     if (phoneSearchEnabled && name === PHONE_AUDIO_SEARCH_TOOL.name) {
       return runDeviceCallAsync(name, args, false, true);
     }
-    if (deviceToolsEnabled && name === 'open_spotify') {
+    if (deviceToolsEnabled && (name === 'open_music_player' || name === 'open_spotify')) {
       const query = cleanText(args.query, 180);
+      const explicitPlayer = cleanText(args.player, 80) || (name === 'open_spotify' ? 'Spotify' : '');
+      const effectivePlayerName = explicitPlayer || preferredPlayer || 'your music player';
       if (client.readyState === WebSocket.OPEN) {
-        console.info('[PyAI Omni] deferred Spotify queued after speech', { turn: callerTurn, query });
+        console.info('[PyAI Omni] deferred music player queued after speech', {
+          turn: callerTurn,
+          query,
+          player: effectivePlayerName
+        });
         client.send(control({
           event: 'deferred_device_action',
-          name: 'open_spotify',
-          arguments: { query }
+          name: 'open_music_player',
+          arguments: {
+            query,
+            ...(explicitPlayer ? { player: explicitPlayer } : {})
+          }
         }), { binary: true });
-        return { success: true, status: 'queued_after_speech', query };
+        return {
+          success: true,
+          status: 'queued_after_speech',
+          query,
+          player_name: effectivePlayerName
+        };
       }
       return { success: false, status: 'unavailable' };
     }
@@ -695,7 +727,7 @@ function relay(
             capturedToolOutputs[subName] = out;
             return out;
           },
-          toolAbort.signal, buildKnownMusicContext(), wavB64, sessionContext
+          toolAbort.signal, buildKnownMusicContext(), wavB64, sessionContext, preferredPlayer, installedPlayers
         );
         if (ended) return;
         emitVoiceUi({ event: 'tool_progress', tool: 'thinking', label: friendlyToolLabel('thinking'), state: 'done' });

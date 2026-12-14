@@ -1445,16 +1445,23 @@ open class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun openSelectedTrack(track: PlaylistTrackInput, fallback: String = "") {
+            fun openSelectedTrack(track: PlaylistTrackInput, fallback: String = "", allowExternalFallback: Boolean = true) {
                 val target = selectedTargetPlayer.ifBlank { fallback }
                 coroutineScope.launch {
                     val provider = ListeningJourneyPlayback.preferredProvider(context, target)
-                    vm.reportPlaybackLaunchResult(ListeningJourneyPlayback.playUserSelected(context, track, provider))
+                    vm.reportPlaybackLaunchResult(
+                        ListeningJourneyPlayback.playUserSelected(
+                            context = context,
+                            track = track,
+                            provider = provider,
+                            allowExternalFallback = allowExternalFallback
+                        )
+                    )
                 }
             }
 
             fun playAnyTrack(title: String, artist: String, spotifyUri: String?, sourcePkg: String) {
-                openSelectedTrack(PlaylistTrackInput(title, artist, spotify_uri = spotifyUri), sourcePkg)
+                openSelectedTrack(PlaylistTrackInput(title, artist, spotify_uri = spotifyUri), sourcePkg, allowExternalFallback = true)
             }
 
             playAnyTrackCallback = ::playAnyTrack
@@ -1619,6 +1626,9 @@ open class MainActivity : ComponentActivity() {
                                 },
                                 onSaveForYou = { rec, saved ->
                                     vm.toggleSaveRecommendation(rec.id, saved)
+                                },
+                                onSaveWildcard = { title, artist, chart, year, save ->
+                                    vm.toggleSaveWildcardTrack(title, artist, chart, year, save)
                                 },
                                 onDismissForYou = { rec ->
                                     vm.dismissAiRecommendation(rec.id)

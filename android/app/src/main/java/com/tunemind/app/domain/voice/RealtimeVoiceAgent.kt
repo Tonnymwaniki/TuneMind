@@ -205,8 +205,8 @@ class RealtimeVoiceAgent(context: Context) {
     @Volatile private var isCapturingAudio = false
     @Volatile private var assistantReplyGenerating = false
     @Volatile private var lastAudioChunkReceivedAtMs = 0L
-    @Volatile private var pendingSpotifyQuery: String? = null
-    private var deferredSpotifyJob: Job? = null
+    @Volatile private var pendingPlayerLaunchArgs: JSONObject? = null
+    private var deferredPlayerLaunchJob: Job? = null
     private var thinkingTimeoutJob: Job? = null
     private var settleOrDrainJob: Job? = null
     private var phoneAudioViaRelay = false
@@ -350,6 +350,15 @@ class RealtimeVoiceAgent(context: Context) {
     }
 
     private fun openOmniRelay(jwt: String, owner: String) {
+        val preferredProvider = com.tunemind.app.provider.ListeningJourneyPlayback.preferredProvider(appContext)
+        val preferredName = com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(preferredProvider)
+        val installedNames = com.tunemind.app.ui.components.MusicPlayerUiHelper.filterMusicPlayers(
+            appContext,
+            com.tunemind.app.provider.MusicProviderRegistry.getInstance(appContext).getInstalledProviders()
+        ).map { com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(it) }
+            .distinct()
+            .take(8)
+            .joinToString(", ")
         val request = Request.Builder()
             .url(if (useUsbBackend) "ws://127.0.0.1:3000/ws/pyai-omni"
                 else "wss://tunemind.co/ws/pyai-omni")
@@ -360,6 +369,8 @@ class RealtimeVoiceAgent(context: Context) {
             .header("X-TuneMind-Voice-Lifecycle", "1")
             .header("X-TuneMind-Voice-UI", "1")
             .header("X-TuneMind-Audio-Rate", INPUT_SAMPLE_RATE_HZ.toString())
+            .header("X-TuneMind-Preferred-Player", preferredName)
+            .header("X-TuneMind-Installed-Players", installedNames)
             .build()
         webSocket = wsClient.newBuilder().followRedirects(false).build().newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(sock: WebSocket, bytes: ByteString) {
@@ -393,25 +404,32 @@ class RealtimeVoiceAgent(context: Context) {
                             settleOrDrainJob?.cancel()
                             settleOrDrainJob = scope.launch {
                                 waitUntilAudioDrained()
-                                val spotifyToLaunch = synchronized(this@RealtimeVoiceAgent) {
+                                val playerLaunchArgs = synchronized(this@RealtimeVoiceAgent) {
                                     if (sock !== webSocket) return@launch
-                                    val q = pendingSpotifyQuery
-                                    if (q != null) {
-                                        pendingSpotifyQuery = null
-                                        deferredSpotifyJob?.cancel()
-                                        deferredSpotifyJob = null
+                                    val argsObj = pendingPlayerLaunchArgs
+                                    if (argsObj != null) {
+                                        pendingPlayerLaunchArgs = null
+                                        deferredPlayerLaunchJob?.cancel()
+                                        deferredPlayerLaunchJob = null
                                     }
-                                    q
+                                    argsObj
                                 }
-                                if (spotifyToLaunch != null) {
+                                if (playerLaunchArgs != null) {
                                     delay(150L)
                                     val res = runCatching {
-                                        deviceTools.execute("open_spotify", JSONObject().put("query", spotifyToLaunch))
+                                        deviceTools.execute("open_music_player", playerLaunchArgs)
                                     }.getOrNull()
-                                    Log.i(TAG, "Deferred Spotify launch after speech query='${spotifyToLaunch.take(40)}' status=${res?.status}")
+                                    val openedName = res?.facts?.optString("player_name")?.takeIf { it.isNotBlank() }
+                                        ?: "your music player"
+                                    Log.i(TAG, "Deferred player launch after speech player=$openedName query='${playerLaunchArgs.optString("query").take(40)}' status=${res?.status}")
                                     synchronized(this@RealtimeVoiceAgent) {
                                         if (sock === webSocket) {
-                                            stopSessionInternal(RealtimePhase.IDLE, "Opened Spotify. Tap Play there.", null)
+                                            val doneMsg = if (openedName.equals("Phone Audio", ignoreCase = true)) {
+                                                "Playing in Phone Audio."
+                                            } else {
+                                                "Opened $openedName. Tap Play there."
+                                            }
+                                            stopSessionInternal(RealtimePhase.IDLE, doneMsg, null)
                                         }
                                     }
                                     return@launch
@@ -481,28 +499,41 @@ class RealtimeVoiceAgent(context: Context) {
                                     assistantReplyGenerating = false
                                 }
                                 "deferred_device_action" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
-                                    if (event.optString("name") == "open_spotify") {
-                                        val q = event.optJSONObject("arguments")?.optString("query").orEmpty().trim().take(180)
-                                        pendingSpotifyQuery = q
-                                        Log.i(TAG, "Queued deferred Spotify launch after speech query='${q.take(40)}'")
-                                        deferredSpotifyJob?.cancel()
-                                        deferredSpotifyJob = scope.launch {
+                                    val actionName = event.optString("name")
+                                    if (actionName == "open_music_player" || actionName == "open_spotify") {
+                                        val evArgs = event.optJSONObject("arguments") ?: JSONObject()
+                                        val q = evArgs.optString("query").trim().take(180)
+                                        val p = evArgs.optString("player").trim().take(80)
+                                            .ifBlank { if (actionName == "open_spotify") "Spotify" else "" }
+                                        val launchPayload = JSONObject().put("query", q)
+                                        if (p.isNotBlank()) launchPayload.put("player", p)
+                                        pendingPlayerLaunchArgs = launchPayload
+                                        Log.i(TAG, "Queued deferred player launch after speech player='${p.ifBlank { "default" }}' query='${q.take(40)}'")
+                                        deferredPlayerLaunchJob?.cancel()
+                                        deferredPlayerLaunchJob = scope.launch {
                                             // Safety fallback only if PyAI produces zero audio within 6s
                                             delay(6_000L)
-                                            val fallbackQ = synchronized(this@RealtimeVoiceAgent) {
+                                            val fallbackArgs = synchronized(this@RealtimeVoiceAgent) {
                                                 if (sock !== webSocket) return@launch
-                                                val cur = pendingSpotifyQuery
-                                                pendingSpotifyQuery = null
+                                                val cur = pendingPlayerLaunchArgs
+                                                pendingPlayerLaunchArgs = null
                                                 cur
                                             }
-                                            if (fallbackQ != null) {
+                                            if (fallbackArgs != null) {
                                                 val res = runCatching {
-                                                    deviceTools.execute("open_spotify", JSONObject().put("query", fallbackQ))
+                                                    deviceTools.execute("open_music_player", fallbackArgs)
                                                 }.getOrNull()
-                                                Log.i(TAG, "Deferred Spotify fallback launch status=${res?.status}")
+                                                val openedName = res?.facts?.optString("player_name")?.takeIf { it.isNotBlank() }
+                                                    ?: "your music player"
+                                                Log.i(TAG, "Deferred player fallback launch player=$openedName status=${res?.status}")
                                                 synchronized(this@RealtimeVoiceAgent) {
                                                     if (sock === webSocket) {
-                                                        stopSessionInternal(RealtimePhase.IDLE, "Opened Spotify. Tap Play there.", null)
+                                                        val doneMsg = if (openedName.equals("Phone Audio", ignoreCase = true)) {
+                                                            "Playing in Phone Audio."
+                                                        } else {
+                                                            "Opened $openedName. Tap Play there."
+                                                        }
+                                                        stopSessionInternal(RealtimePhase.IDLE, doneMsg, null)
                                                     }
                                                 }
                                             }
@@ -783,7 +814,7 @@ class RealtimeVoiceAgent(context: Context) {
         devicePlaybackJob = scope.launch {
             // Strict speech-then-execute order for Spotify: wait for PyAI's official reply_generation_done
             // AND full AudioTrack hardware drain before opening Spotify so speech never collides or cuts off.
-            if (name == "open_spotify") {
+            if (name == "open_music_player" || name == "open_spotify") {
                 val startWait = SystemClock.elapsedRealtime()
                 while (!assistantReplyGenerating &&
                     _uiState.value.phase == RealtimePhase.THINKING_CALLING_TOOLS &&
@@ -802,7 +833,7 @@ class RealtimeVoiceAgent(context: Context) {
                 }
                 synchronized(this@RealtimeVoiceAgent) {
                     if (sock === webSocket) {
-                        phoneAudioStatus = "Opened Spotify. Tap Play there."
+                        phoneAudioStatus = "Opening your music player…"
                         stopMicrophoneStream()
                         settleOrDrainJob?.cancel()
                         stopAudioOutputTrack()
@@ -832,8 +863,15 @@ class RealtimeVoiceAgent(context: Context) {
                 val reply = JSONObject().put("type", "device_tool_result").put("call_id", id)
                     .put("status", result.status).put("facts", result.facts)
                 sock.send(byteArrayOf(3).plus(reply.toString().encodeToByteArray()).toByteString())
-                if (name == "open_spotify" && result.status == "applied") {
-                    stopSessionInternal(RealtimePhase.IDLE, "Opened Spotify. Tap Play there.", null)
+                if ((name == "open_music_player" || name == "open_spotify") && result.status == "applied") {
+                    val openedName = result.facts.optString("player_name").takeIf { it.isNotBlank() }
+                        ?: "your music player"
+                    val doneMsg = if (openedName.equals("Phone Audio", ignoreCase = true)) {
+                        "Playing in Phone Audio."
+                    } else {
+                        "Opened $openedName. Tap Play there."
+                    }
+                    stopSessionInternal(RealtimePhase.IDLE, doneMsg, null)
                 } else if (name == "control_queue" && result.status == "applied") {
                     val title = result.facts.optString("title")
                     phoneAudioStatus = if (title.isNotBlank()) "Playing $title" else "Playing"
@@ -1374,9 +1412,9 @@ class RealtimeVoiceAgent(context: Context) {
         waitingForChoice = false
         requestCompleted = false
         assistantReplyGenerating = false
-        pendingSpotifyQuery = null
-        deferredSpotifyJob?.cancel()
-        deferredSpotifyJob = null
+        pendingPlayerLaunchArgs = null
+        deferredPlayerLaunchJob?.cancel()
+        deferredPlayerLaunchJob = null
         thinkingTimeoutJob?.cancel()
         thinkingTimeoutJob = null
         micTiming?.let { timing ->

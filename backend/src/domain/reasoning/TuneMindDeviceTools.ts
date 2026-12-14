@@ -68,9 +68,10 @@ export const tuneMindDeviceTools = [
     'Skip to the next song, go to the previous song, or shuffle-play another song from the Phone Audio library.', {
       action: { type: 'string', enum: ['next', 'previous', 'shuffle'] }
     }, ['action']),
-  description('open_spotify',
-    'Open Spotify search on the listener’s Android phone for a requested song, artist, or album. ALWAYS set query to the exact song title and/or artist name (including a track or artist discussed in recent turns). Only leave query empty if the listener explicitly wants to open the Spotify home screen with no song or artist.', {
-      query: { type: 'string', maxLength: 180 }
+  description('open_music_player',
+    'Open the listener’s chosen default music player (from Playback Output) — or a specific installed player if the listener explicitly names one (e.g. Spotify, YouTube Music, Boomplay, Audiomack, Deezer, Apple Music) — to play or search a requested song, artist, or album. ALWAYS set query to the exact song title and/or artist name (including a track or artist discussed in recent turns). Only set player when the listener explicitly named a specific app; leave player empty to use their default player.', {
+      query: { type: 'string', maxLength: 180 },
+      player: { type: 'string', maxLength: 80 }
     }),
   description('read_fresh_and_resting',
     'Authoritative live source for the listener’s Resting Vault (Dopamine Vault) and Fresh songs on this phone, including exact counts, song titles, artists, freshness, and recovery percentages.', {
@@ -90,7 +91,7 @@ const factFields = [
   'preferred_provider', 'phone_audio_permission', 'tracking_permission', 'state', 'title', 'artist', 'album', 'source',
   'position_seconds', 'duration_seconds', 'action', 'label', 'period', 'type', 'plays', 'minutes',
   'unique_songs', 'unique_artists', 'top_song', 'top_artist', 'headline', 'value', 'unit', 'name',
-  'query', 'opened', 'time', 'date', 'timeZone',
+  'query', 'player_name', 'opened', 'time', 'date', 'timeZone',
   'resting_count', 'fresh_count', 'freshness_percent', 'recovery_percent', 'status_label',
   'streak_days', 'plays_today', 'minutes_today', 'unique_artists_today', 'plays_last_7_days',
   'playlist_name', 'track_count', 'playlist_count', 'description',

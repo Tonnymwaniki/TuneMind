@@ -122,6 +122,7 @@ fun DopamineVaultScreen(
     },
     onRefreshForYou: () -> Unit = {},
     onSaveForYou: (AiRecommendationEntity, Boolean) -> Unit = { _, _ -> },
+    onSaveWildcard: (title: String, artist: String, chart: String?, year: Int?, save: Boolean) -> Unit = { _, _, _, _, _ -> },
     onDismissForYou: (AiRecommendationEntity) -> Unit = {},
     onPlayForYouTrack: (AiRecommendationEntity) -> Unit = { rec ->
         onPlayTrack(rec.title, rec.artist, rec.spotifyUri, "unknown_player")
@@ -928,7 +929,13 @@ fun DopamineVaultScreen(
                             onSave = onSaveForYou,
                             onInspect = { activeForYouInspectRec = it },
                             onExport = onExportForYouPlaylist,
-                            onPlayWildcard = { title, artist -> onPlayTrack(title, artist, null, "unknown_player") }
+                            onPlayWildcard = { title, artist -> onPlayTrack(title, artist, null, "") },
+                            isWildcardSaved = { title, artist ->
+                                savedRecommendations.any {
+                                    !it.isDismissed && com.tunemind.app.domain.memory.ListeningPlayDeduplicator.isSameTrack(it.title, it.artist, it.spotifyUri, title, artist, null)
+                                }
+                            },
+                            onSaveWildcard = onSaveWildcard
                         )
                     } else if (displayedSongs.isEmpty()) {
                         item(key = "vault_empty") {

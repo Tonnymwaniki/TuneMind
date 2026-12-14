@@ -5641,6 +5641,59 @@ class TuneMindViewModel : ViewModel() {
         }
     }
 
+    fun toggleSaveWildcardTrack(
+        title: String,
+        artist: String,
+        chart: String?,
+        year: Int?,
+        isSaved: Boolean
+    ) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim().ifBlank { "Unknown Artist" }
+        if (cleanTitle.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val dao = aiRecDao ?: return@launch
+                val existing = _aiDiscoveryCrate.value.firstOrNull {
+                    ListeningPlayDeduplicator.isSameTrack(it.title, it.artist, it.spotifyUri, cleanTitle, cleanArtist, null)
+                }
+                if (existing != null) {
+                    dao.updateSaved(existing.id, isSaved)
+                } else if (isSaved) {
+                    val recId = com.tunemind.app.domain.recommendation.AiRecommendationEntity.createDeterministicId(cleanTitle, cleanArtist)
+                    val ctx = AppHolder.context
+                    val preferredId = ctx?.let {
+                        com.tunemind.app.provider.ListeningJourneyPlayback.preferredProvider(it).providerId
+                    } ?: "unknown_player"
+                    val chartMeta = listOfNotNull(year?.toString(), chart?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    dao.insertAll(
+                        listOf(
+                            com.tunemind.app.domain.recommendation.AiRecommendationEntity(
+                                id = recId,
+                                title = cleanTitle,
+                                artist = cleanArtist,
+                                category = "NOVEL_EXPLORATION",
+                                subTier = "GLOBAL_WILDCARD",
+                                reason = if (chartMeta.isNotBlank()) "World Chart Wildcard ($chartMeta)" else "World Chart Wildcard pick",
+                                suggestedProviderId = preferredId,
+                                isSaved = true,
+                                isWildcard = true,
+                                genreTag = chart?.take(28)?.ifBlank { "Wildcard" } ?: "Wildcard",
+                                dropDateKey = com.tunemind.app.domain.ai.MidnightDropSchedule.getCycleKey(),
+                                trackId = TrackIdentityResolver.resolveCanonicalTrackId(title = cleanTitle, artist = cleanArtist)
+                            )
+                        )
+                    )
+                }
+                if (isSaved) {
+                    saveTrackToCrossAppLiked(cleanTitle, cleanArtist)
+                }
+            } catch (t: Throwable) {
+                android.util.Log.e("TuneMindVM", "toggleSaveWildcardTrack error: ${t.message}", t)
+            }
+        }
+    }
+
     private fun evaluateActiveForYouSessionTransition(nowPlayingObs: NowPlayingObservation?) {
         // Passive recognition: even if played directly from Spotify/Boomplay without tapping inside For You,
         // detect if the currently playing track matches a For You recommendation and begin tracking completion vs skip!

@@ -106,7 +106,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     for (const name of [
       'read_listening_history', 'read_top_artists', 'read_song_card',
       'play_phone_audio', 'search_phone_audio', 'control_phone_audio',
-      'open_spotify', 'read_device_status', 'read_archived_wrap', 'read_local_time'
+      'open_music_player', 'read_device_status', 'read_archived_wrap', 'read_local_time'
     ]) {
       expect(advertised.get(name)).toBe('client');
     }
@@ -185,25 +185,25 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
       result: { success: true, status: 'playing', title: 'Device file', artist: 'Device artist' }
     }));
 
-    // open_spotify executes directly as a device tool
-    const spotifyReq = once(client, 'message');
+    // open_music_player executes directly as a device tool
+    const playerReq = once(client, 'message');
     provider.send(control({
-      event: 'tool_call', call_id: 'open-sp', name: 'open_spotify',
+      event: 'tool_call', call_id: 'open-mp', name: 'open_music_player',
       arguments: { query: 'Burna Boy Last Last' }
     }));
-    expect((await spotifyReq)[0]).toEqual(control({
-      event: 'device_tool_request', call_id: 'open-sp', name: 'open_spotify',
+    expect((await playerReq)[0]).toEqual(control({
+      event: 'device_tool_request', call_id: 'open-mp', name: 'open_music_player',
       arguments: { query: 'Burna Boy Last Last' }
     }));
-    const spotifyAck = once(provider, 'message');
+    const playerAck = once(provider, 'message');
     client.send(control({
-      type: 'device_tool_result', call_id: 'open-sp', status: 'applied',
-      facts: { opened: true, query: 'Burna Boy Last Last', secret: 'strip-me' }
+      type: 'device_tool_result', call_id: 'open-mp', status: 'applied',
+      facts: { opened: true, query: 'Burna Boy Last Last', player_name: 'Boomplay', secret: 'strip-me' }
     }));
-    const [spotifyFrame] = await spotifyAck as [Buffer];
-    expect(JSON.parse(spotifyFrame.toString('utf8', 1))).toEqual({
-      type: 'tool_result', call_id: 'open-sp',
-      result: { success: true, status: 'applied', facts: { opened: true, query: 'Burna Boy Last Last' } }
+    const [playerFrame] = await playerAck as [Buffer];
+    expect(JSON.parse(playerFrame.toString('utf8', 1))).toEqual({
+      type: 'tool_result', call_id: 'open-mp',
+      result: { success: true, status: 'applied', facts: { opened: true, query: 'Burna Boy Last Last', player_name: 'Boomplay' } }
     });
 
     // read_device_status returns phone status enriched with server local time
@@ -290,7 +290,9 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
         Authorization: `Bearer ${regularAccount}`,
         'X-TuneMind-Time-Zone': 'Africa/Nairobi',
         'X-TuneMind-Phone-Audio': '3',
-        'X-TuneMind-Voice-Lifecycle': '1'
+        'X-TuneMind-Voice-Lifecycle': '1',
+        'X-TuneMind-Preferred-Player': 'Boomplay',
+        'X-TuneMind-Installed-Players': 'Boomplay, YouTube Music, Spotify'
       }
     });
     const [[hostedProvider]] = await Promise.all([hostedConnect as Promise<[WebSocket]>, once(client, 'open')]);
@@ -339,38 +341,38 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent');
     expect(firstOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
 
-    // Single-Driver Deferred Spotify: Gemini calls open_spotify in Round 0 -> backend sends deferred_device_action
-    // to Android and returns immediately (~0.6s!) so PyAI speaks cleanly well inside its 5s timeout.
+    // Single-Driver Deferred Preferred Music Player: Gemini calls open_music_player -> backend sends
+    // deferred_device_action using listener's chosen Playback Output player (Boomplay, not hardcoded Spotify).
     flashRequest.mockImplementationOnce(async () => new Response(JSON.stringify({
       candidates: [{
         content: {
           role: 'model',
-          parts: [{ functionCall: { name: 'open_spotify', args: { query: 'Drake' } } }]
+          parts: [{ functionCall: { name: 'open_music_player', args: { query: 'Drake' } } }]
         }
       }]
     }), { status: 200 }));
 
-    const deferredSpotify = once(client, 'message');
-    const spotifyBrainResult = once(hostedProvider, 'message');
+    const deferredPlayer = once(client, 'message');
+    const playerBrainResult = once(hostedProvider, 'message');
     hostedProvider.send(control({
       event: 'tool_call',
-      call_id: 'brain-spotify',
+      call_id: 'brain-player',
       name: 'lookup_tunemind_music',
-      arguments: { question: 'Play a Drake song on Spotify' }
+      arguments: { question: 'Play a Drake song' }
     }));
-    const [deferredFrame] = await deferredSpotify as [Buffer];
+    const [deferredFrame] = await deferredPlayer as [Buffer];
     expect(JSON.parse(deferredFrame.toString('utf8', 1))).toEqual({
       event: 'deferred_device_action',
-      name: 'open_spotify',
+      name: 'open_music_player',
       arguments: { query: 'Drake' }
     });
-    const [spotifyBrainFrame] = await spotifyBrainResult as [Buffer];
-    expect(JSON.parse(spotifyBrainFrame.toString('utf8', 1))).toEqual({
+    const [playerBrainFrame] = await playerBrainResult as [Buffer];
+    expect(JSON.parse(playerBrainFrame.toString('utf8', 1))).toEqual({
       type: 'tool_result',
-      call_id: 'brain-spotify',
+      call_id: 'brain-player',
       result: {
         success: true,
-        answer: 'Opening Spotify for Drake.'
+        answer: 'Opening Boomplay for Drake.'
       }
     });
 

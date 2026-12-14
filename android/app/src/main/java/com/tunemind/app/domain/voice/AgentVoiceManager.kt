@@ -1574,8 +1574,9 @@ class AgentVoiceManager(
             registry.getInstalledProviders()
         )
         val hasExplicitPlayer = registry.hasExplicitDefault()
-        val preferredId = registry.getPreferredProviderId()
-        val preferredProvider = registry.getProvider(preferredId)
+        val preferredProvider = com.tunemind.app.provider.ListeningJourneyPlayback.preferredProvider(context)
+        val preferredId = preferredProvider.providerId
+        val preferredShortName = com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(preferredProvider)
         put("player_preferences", JSONObject().apply {
             val ytmInstalled = installedPlayers.any {
                 it.packageName.equals("com.google.android.apps.youtube.music", ignoreCase = true)
@@ -1584,11 +1585,17 @@ class AgentVoiceManager(
                 preferredId == "local_files" ||
                 preferredProvider.packageName.equals("com.google.android.apps.youtube.music", ignoreCase = true)
             put("has_explicit_default_player", hasExplicitPlayer)
+            put("default_player", preferredShortName)
             put("default_player_id", preferredId)
             put("default_player_package", preferredProvider.packageName.ifBlank { preferredId })
-            put("default_player_name", com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(preferredProvider))
+            put("default_player_name", preferredShortName)
             put("youtube_music_installed", ytmInstalled)
             put("default_player_supports_inapp_full_stream", supportsFullInApp)
+            put("detected_players", org.json.JSONArray().apply {
+                installedPlayers.take(8).forEach { p ->
+                    put(com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(p))
+                }
+            })
             put("available_players", org.json.JSONArray().apply {
                 installedPlayers.take(8).forEach { p ->
                     put(JSONObject().apply {
@@ -4674,9 +4681,14 @@ class AgentVoiceManager(
             if (action == "PLAY_TRACK_NOW" && !payload.track_title.isNullOrBlank()) {
                 val targetTitle = payload.track_title
                 val targetArtist = payload.track_artist.orEmpty()
+                val resolvedProvider = com.tunemind.app.provider.ListeningJourneyPlayback
+                    .resolveProviderByNameOrPackage(context, payload.target_player)
+                    ?: com.tunemind.app.provider.ListeningJourneyPlayback.preferredProvider(context)
+                val targetPlayerResolved = resolvedProvider.packageName.takeIf { it.isNotBlank() && it != "*" }
+                    ?: resolvedProvider.providerId
                 val cmd = com.tunemind.app.domain.execution.OsExecutionCommand(
                     intent = "OS_MEDIA_NEXT_AND_DEEP_LINK",
-                    target_player = payload.target_player ?: "tunemind_inapp",
+                    target_player = targetPlayerResolved,
                     search_query = "$targetArtist $targetTitle".trim(),
                     track_title = targetTitle,
                     track_artist = targetArtist
