@@ -23,16 +23,16 @@ export function isGeminiActive(): boolean {
 
 let cachedWorkingGeminiModel: string | null = null;
 
+export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-3.5-flash';
+
 export function getCandidateGeminiModels(): string[] {
   const envModel = (process.env.GEMINI_MODEL || '').trim();
   return [
     ...(cachedWorkingGeminiModel ? [cachedWorkingGeminiModel] : []),
     ...(envModel ? [envModel] : []),
-    'gemini-3.5-flash-lite',
     'gemini-3.5-flash',
-    'gemini-3-flash-preview',
-    'gemini-flash-lite-latest',
-    'gemini-3.8-flash'
+    'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest'
   ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 }
 
@@ -172,7 +172,7 @@ export async function callGeminiSingleShot(
   systemPrompt: string | undefined,
   userContent: string,
   maxTokens: number = 1400,
-  options?: { jsonMode?: boolean }
+  options?: { jsonMode?: boolean; responseSchema?: object }
 ): Promise<any> {
   return callGeminiMessagesWithTools(
     systemPrompt,
@@ -188,7 +188,7 @@ export async function callGeminiMessagesWithTools(
   messages: any[],
   tools?: any[],
   maxTokens: number = 1400,
-  options?: { jsonMode?: boolean; signal?: AbortSignal }
+  options?: { jsonMode?: boolean; responseSchema?: object; signal?: AbortSignal }
 ): Promise<any> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
@@ -215,7 +215,8 @@ export async function callGeminiMessagesWithTools(
         generationConfig: {
           maxOutputTokens: maxTokens,
           temperature: 0.3,
-          ...(options?.jsonMode ? { responseMimeType: 'application/json' } : {})
+          ...(options?.jsonMode ? { responseMimeType: 'application/json' } : {}),
+          ...(options?.responseSchema ? { responseSchema: sanitizeSchemaForGemini(options.responseSchema) } : {})
         }
       };
 
@@ -240,8 +241,8 @@ export async function callGeminiMessagesWithTools(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyPayload),
             signal: options?.signal
-              ? AbortSignal.any([options.signal, AbortSignal.timeout(10_000)])
-              : AbortSignal.timeout(10_000)
+              ? AbortSignal.any([options.signal, AbortSignal.timeout(20_000)])
+              : AbortSignal.timeout(20_000)
           });
           if (!resp.ok) {
             const errText = await resp.text().catch(() => '');

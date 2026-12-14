@@ -1,10 +1,9 @@
 import { getGeminiApiKey } from './GeminiAdapter';
 
-const FLASH_MODEL = 'gemini-3.8-flash';
-// All 4 models verified live (HTTP 200) on TuneMind's Gemini API key.
-const GEMINI_BRAIN_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'] as const;
-// Fast, lowest-cost chain for lightweight action routing (~300ms, preserves $5 key budget).
-const GEMINI_FAST_ACTION_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-lite-latest'] as const;
+const FLASH_MODEL = 'gemini-3.5-flash';
+// Standardized on Gemini 3.5 Flash for cost-effective production quality across For You, Chat, and Voice.
+const GEMINI_BRAIN_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'] as const;
+const GEMINI_FAST_ACTION_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'] as const;
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GENERATE_URL = `${GEMINI_BASE}/${FLASH_MODEL}:generateContent`;
 const PLANNING_DEADLINE_MS = 3300;
@@ -422,7 +421,6 @@ export async function planMusicRequest(
         contents: [{ role: 'user', parts: [{ text: JSON.stringify({ request: request.slice(0, 600), tools }) }] }],
         generationConfig: {
           maxOutputTokens: 320,
-          thinkingConfig: { thinkingLevel: 'LOW' },
           responseMimeType: 'application/json',
           responseJsonSchema: {
             type: 'object',

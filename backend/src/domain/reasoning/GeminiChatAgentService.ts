@@ -15,7 +15,7 @@ import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore'
 import { TrackCardStore } from '../storage/TrackCardStore';
 import { DopamineVaultEngine } from '../vault/DopamineVaultEngine';
 import { DopamineVaultStore } from '../vault/DopamineVaultStore';
-import { callGeminiHydrogenWithTools, HYDROGEN_MODEL } from './GeminiHydrogen';
+import { callGeminiMessagesWithTools, DEFAULT_GEMINI_FLASH_MODEL } from './GeminiAdapter';
 import {
   musicGraphDeclarations,
   musicGraphTools,
@@ -625,7 +625,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     ].join('\n');
 
     let finalDecision: any = null;
-    let modelUsed = HYDROGEN_MODEL;
+    let modelUsed = DEFAULT_GEMINI_FLASH_MODEL;
     let lastPlainText = '';
     const turnStartedMs = Date.now();
 
@@ -636,7 +636,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         label: step === 0 ? 'Reasoning across your TuneMind context…' : 'Synthesizing verified findings…'
       });
 
-      const response: any = await callGeminiHydrogenWithTools(systemPrompt, messages, tools, 4096, { signal });
+      const response: any = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 4096, { signal });
       modelUsed = response?.model || modelUsed;
       signal?.throwIfAborted();
       const contentBlocks = Array.isArray(response?.content) ? response.content : [];

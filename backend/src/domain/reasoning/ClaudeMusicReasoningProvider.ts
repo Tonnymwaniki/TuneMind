@@ -723,7 +723,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     if (preferGemini) {
       try {
         const res = await callGeminiSingleShot(guardedSystem, userContent, maxTokens);
-        this.activeModelUsed = res.model || 'gemini-2.5-flash';
+        this.activeModelUsed = res.model || 'gemini-3.5-flash';
         ClaudeMusicReasoningProvider.lastActiveModelUsed = this.activeModelUsed;
         this.lastErrorDetails = null;
         ClaudeMusicReasoningProvider.lastStaticErrorDetails = null;
@@ -796,7 +796,7 @@ export class ClaudeMusicReasoningProvider implements MusicReasoningProvider {
     if (preferGemini) {
       try {
         const res = await callGeminiMessagesWithTools(guardedSystem, messages, tools, maxTokens);
-        this.activeModelUsed = res.model || 'gemini-2.5-flash';
+        this.activeModelUsed = res.model || 'gemini-3.5-flash';
         ClaudeMusicReasoningProvider.lastActiveModelUsed = this.activeModelUsed;
         this.lastErrorDetails = null;
         ClaudeMusicReasoningProvider.lastStaticErrorDetails = null;

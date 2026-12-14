@@ -5,7 +5,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { callGeminiSingleShot, getGeminiApiKey, isGeminiActive } from '../reasoning/GeminiAdapter';
-import { callGeminiHydrogen } from '../reasoning/GeminiHydrogen';
 import { getLiveSupabaseClient, getSupabaseAdminClient, isSupabaseLive } from '../../config/supabase';
 import { SupabaseIntelligenceStore } from '../storage/SupabaseIntelligenceStore';
 import { TrackCardStore } from '../storage/TrackCardStore';
@@ -2202,13 +2201,16 @@ Return ONLY a raw JSON array:
       if (useGemini) {
         try {
           const aiResp = payload.discoveryModes
-            ? await callGeminiHydrogen(prompt, 6500, {
-                type: 'array', maxItems: 24,
-                items: {
-                  type: 'object', required: ['title', 'artist', 'genre', 'subTier', 'reason'],
-                  properties: {
-                    title: { type: 'string' }, artist: { type: 'string' }, genre: { type: 'string' },
-                    subTier: { type: 'string', enum: modes }, reason: { type: 'string' }
+            ? await callGeminiSingleShot(undefined, prompt, 6500, {
+                jsonMode: true,
+                responseSchema: {
+                  type: 'array', maxItems: 24,
+                  items: {
+                    type: 'object', required: ['title', 'artist', 'genre', 'subTier', 'reason'],
+                    properties: {
+                      title: { type: 'string' }, artist: { type: 'string' }, genre: { type: 'string' },
+                      subTier: { type: 'string', enum: modes }, reason: { type: 'string' }
+                    }
                   }
                 }
               })

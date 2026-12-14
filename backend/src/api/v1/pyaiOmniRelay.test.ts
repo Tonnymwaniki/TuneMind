@@ -336,7 +336,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     });
     expect(flashRequest).toHaveBeenCalledTimes(1);
     const [firstUrl, firstOptions] = flashRequest.mock.calls[0];
-    expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+    expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent');
     expect(firstOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
 
     // Single-Driver Deferred Spotify: Gemini calls open_spotify in Round 0 -> backend sends deferred_device_action

@@ -1,13 +1,13 @@
 import { isStrictTitleArtistMatch } from '../../api/v1/musicProfiles';
 import { TrackCardStore } from '../storage/TrackCardStore';
 import { SelfLearningDiscoveryEngine } from './SelfLearningDiscoveryEngine';
-import * as hydrogen from '../reasoning/GeminiHydrogen';
+import * as geminiAdapter from '../reasoning/GeminiAdapter';
 
 describe('SelfLearningDiscoveryEngine', () => {
   it('keeps catalog-backed daily modes available during a Hydrogen outage without repeating known tracks', async () => {
     const original = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'fixture-gemini-key';
-    const request = jest.spyOn(hydrogen, 'callGeminiHydrogen').mockRejectedValue(new Error('Gemini Hydrogen HTTP 503'));
+    const request = jest.spyOn(geminiAdapter, 'callGeminiSingleShot').mockRejectedValue(new Error('Gemini HTTP 503'));
     const network = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('disabled for this fixture'));
     try {
       const drop = await new SelfLearningDiscoveryEngine().generateDailyForYouDrop({

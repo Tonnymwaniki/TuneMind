@@ -5,7 +5,7 @@ loadEnvironment();
 
 const schema = z.object({
   GEMINI_API_KEY: z.string().default(''),
-  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash'),
   GEMINI_EMBED_MODEL: z.string().default('gemini-embedding-001'),
   EMBED_DIM: z.coerce.number().int().positive().default(768),
   SUPABASE_URL: z.string().default(''),
@@ -19,7 +19,7 @@ export type GraphEnv = z.infer<typeof schema>;
 export function getGraphEnv(): GraphEnv {
   return schema.parse({
     GEMINI_API_KEY: (process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_API_KEY || process.env.GOOGLE_API_KEY || '').trim(),
-    GEMINI_MODEL: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+    GEMINI_MODEL: (process.env.GEMINI_MODEL || 'gemini-3.5-flash').trim(),
     GEMINI_EMBED_MODEL: (process.env.GEMINI_EMBED_MODEL || 'gemini-embedding-001').trim(),
     EMBED_DIM: process.env.EMBED_DIM ?? 768,
     SUPABASE_URL: (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim(),
