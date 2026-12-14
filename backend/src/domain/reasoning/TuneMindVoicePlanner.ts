@@ -1,8 +1,10 @@
 import { getGeminiApiKey } from './GeminiAdapter';
 
 const FLASH_MODEL = 'gemini-3.8-flash';
-// All 4 models verified live (HTTP 200) on TuneMind's Gemini API key; ordered by quality + lowest cost fallback.
-const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'] as const;
+// All 4 models verified live (HTTP 200) on TuneMind's Gemini API key.
+const GEMINI_BRAIN_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'] as const;
+// Fast, lowest-cost chain for lightweight action routing (~300ms, preserves $5 key budget).
+const GEMINI_FAST_ACTION_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-lite-latest'] as const;
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GENERATE_URL = `${GEMINI_BASE}/${FLASH_MODEL}:generateContent`;
 const PLANNING_DEADLINE_MS = 3300;
@@ -13,9 +15,10 @@ async function postGeminiWithFallback(
   apiKey: string,
   payload: Record<string, unknown>,
   signal: AbortSignal,
-  logTag: string
+  logTag: string,
+  models: readonly string[] = GEMINI_BRAIN_MODELS
 ): Promise<{ response: Response; model: string } | null> {
-  for (const model of GEMINI_FALLBACK_MODELS) {
+  for (const model of models) {
     const genCfg = { ...((payload.generationConfig as Record<string, unknown>) ?? {}) };
     if (model === 'gemini-3.8-flash') {
       genCfg.thinkingConfig = { thinkingLevel: 'LOW' };
@@ -30,7 +33,7 @@ async function postGeminiWithFallback(
         body: JSON.stringify({ ...payload, generationConfig: genCfg })
       });
       if (response.ok) {
-        if (model !== FLASH_MODEL) console.info(logTag, { fallbackModel: model });
+        if (model !== models[0]) console.info(logTag, { fallbackModel: model });
         return { response, model };
       }
       console.info(logTag, { model, httpStatus: response.status });
@@ -233,7 +236,7 @@ export async function decideDeviceActionWithGemini(
       contents: [{ role: 'user', parts: [{ text: utterance.slice(0, 1200) }] }],
       tools: [{ functionDeclarations }],
       generationConfig: { maxOutputTokens: 160 }
-    }, AbortSignal.any([signal, AbortSignal.timeout(4500)]), '[TuneMind Voice Gemini] action decision');
+    }, AbortSignal.any([signal, AbortSignal.timeout(4500)]), '[TuneMind Voice Gemini] action decision', GEMINI_FAST_ACTION_MODELS);
     if (!attempt) return null;
     const body = await attempt.response.json() as {
       candidates?: Array<{

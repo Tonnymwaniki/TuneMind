@@ -681,29 +681,12 @@ class RealtimeVoiceAgent(context: Context) {
                                 stopMicrophoneStream()
                                 settleOrDrainJob?.cancel()
                                 stopAudioOutputTrack()
-                                restoreMusicVolume = TuneMindInAppPlayer.lowerVolumeForVoiceReply()
-                                _uiState.value = _uiState.value.copy(phase = RealtimePhase.SPEAKING)
-                                phoneAudioAnnouncementJob = scope.launch {
-                                    val spoken = try {
-                                        speakPhoneAudioAnnouncement(appContext, playing)
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        false
-                                    }
-                                    synchronized(this@RealtimeVoiceAgent) {
-                                        if (sock === webSocket) {
-                                            Log.i(TAG, "Phone Audio announcement completed=$spoken")
-                                            phoneAudioAnnouncementJob = null
-                                            restoreMusicVolume?.invoke()
-                                            restoreMusicVolume = null
-                                            _uiState.value = _uiState.value.copy(
-                                                phase = RealtimePhase.MUSIC_FOLLOW_UP, liveTranscript = ""
-                                            )
-                                            armSleep(VoiceSessionPolicy.FOLLOW_UP_MS)
-                                        }
-                                    }
-                                }
+                                _uiState.value = _uiState.value.copy(
+                                    phase = RealtimePhase.MUSIC_FOLLOW_UP,
+                                    liveTranscript = playing,
+                                    activeToolStatus = ""
+                                )
+                                armSleep(VoiceSessionPolicy.FOLLOW_UP_MS)
                                 playing
                             } else {
                                 requestVoiceAudioFocus()
