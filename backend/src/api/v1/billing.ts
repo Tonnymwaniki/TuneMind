@@ -235,7 +235,7 @@ router.get('/trial-reminder', requireAuthInProduction, async (req: Request, res:
       reminderDue: false,
       hoursRemaining: hoursRemaining !== null ? Math.round(hoursRemaining) : null,
       renewalDate: renewalIso,
-      priceDisplay: matchedPlan?.globalPriceUsd || '$4.99 / month',
+      priceDisplay: matchedPlan?.eastAfricaPriceKes || 'KSh 249 / month',
       cancelUrl,
       message: null
     });
@@ -300,7 +300,7 @@ router.post('/trials/send-reminders', async (req: Request, res: Response) => {
           body: JSON.stringify({
             userId: row.user_id,
             renewalDate: row.expires_at,
-            price: matchedPlan?.globalPriceUsd || '$4.99/month',
+            price: matchedPlan?.eastAfricaPriceKes || 'KSh 249 / month',
             cancelUrl
           })
         }).catch(() => {});

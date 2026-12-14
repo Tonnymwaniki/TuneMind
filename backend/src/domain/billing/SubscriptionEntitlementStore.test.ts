@@ -34,21 +34,21 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
 
     expect(proAnnual).toBeDefined();
     expect(proAnnual.trialDays).toBe(0);
-    expect(proAnnual.globalPriceUsd).toContain('49.99');
-    expect(proAnnual.eastAfricaPriceKes).toContain('6,506');
+    expect(proAnnual.globalPriceUsd).toContain('19.99');
+    expect(proAnnual.eastAfricaPriceKes).toContain('2,490');
 
     expect(proMonthly).toBeDefined();
     expect(proMonthly.trialDays).toBe(0);
-    expect(proMonthly.globalPriceUsd).toContain('4.99');
-    expect(proMonthly.eastAfricaPriceKes).toContain('399');
+    expect(proMonthly.globalPriceUsd).toContain('1.99');
+    expect(proMonthly.eastAfricaPriceKes).toContain('249');
 
     expect(ultraMonthly).toBeDefined();
-    expect(ultraMonthly.globalPriceUsd).toContain('14.99');
-    expect(ultraMonthly.eastAfricaPriceKes).toContain('1,299');
+    expect(ultraMonthly.globalPriceUsd).toContain('4.99');
+    expect(ultraMonthly.eastAfricaPriceKes).toContain('599');
 
     expect(voiceBoost).toBeDefined();
-    expect(voiceBoost.globalPriceUsd).toBe('$1.99');
-    expect(voiceBoost.eastAfricaPriceKes).toBe('KSh 259');
+    expect(voiceBoost.globalPriceUsd).toBe('$0.99');
+    expect(voiceBoost.eastAfricaPriceKes).toBe('KSh 99');
   });
 
   test('For You, Wildcard, Chat and Voice require premium when the launch paywall is enabled', async () => {
@@ -110,12 +110,12 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
     expect(verifyRes.body.entitlement.tier).toBe('PRO');
     expect(verifyRes.body.entitlement.isTrial).toBe(false);
     expect(verifyRes.body.entitlement.hasProAccess).toBe(true);
-    expect(verifyRes.body.entitlement.dailyAgentLimit).toBe(12);
-    expect(verifyRes.body.entitlement.dailyVoiceMinutesLimit).toBe(8);
+    expect(verifyRes.body.entitlement.dailyAgentLimit).toBe(5);
+    expect(verifyRes.body.entitlement.dailyVoiceMinutesLimit).toBe(5);
     expect(JSON.stringify(verifyRes.body)).not.toContain(rawToken);
 
-    // Exhaust 12 daily Pro agent turns -> 13th hits PRO_FAIR_USE_REACHED
-    for (let i = 0; i < 12; i++) {
+    // Exhaust 5 daily Pro agent turns -> 6th hits PRO_FAIR_USE_REACHED
+    for (let i = 0; i < 5; i++) {
       const q = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(userId, 'agent');
       expect(q.allowed).toBe(true);
     }
@@ -133,12 +133,12 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
     });
     expect(boostRes.status).toBe(200);
     expect(boostRes.body.isConsumableTopUp).toBe(true);
-    expect(boostRes.body.entitlement.boostWallet.researchRemaining).toBe(40);
+    expect(boostRes.body.entitlement.boostWallet.researchRemaining).toBe(25);
 
     const resumed = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(userId, 'agent');
     expect(resumed.allowed).toBe(true);
     expect(resumed.consumedFrom).toBe('boost_wallet');
-    expect(resumed.entitlement.boostWallet.researchRemaining).toBe(39);
+    expect(resumed.entitlement.boostWallet.researchRemaining).toBe(24);
 
     // Simulate Google Play RTDN notificationType 13 (SUBSCRIPTION_EXPIRED)
     const rtdnRes = await SubscriptionEntitlementStore.handlePlayRtdnNotification({

@@ -99,7 +99,7 @@ class UpgradeNudgeNotificationWorker(
                     notificationId = NOTIF_ID_BOOST,
                     focusTopUps = true,
                     title = "Close to today's AI limit",
-                    body = "Keep going seamlessly — add a +25 Voice or Research Boost ($1.99 / KSh 259)."
+                    body = "Keep going seamlessly — add a +15 Voice or Research Boost (KSh 99)."
                 )
                 prefs.edit().putLong(KEY_LAST_BOOST_NUDGE_MS, nowMs).apply()
                 return Result.success()
@@ -122,7 +122,7 @@ class UpgradeNudgeNotificationWorker(
                     notificationId = NOTIF_ID_UPGRADE,
                     focusTopUps = false,
                     title = "Your listening profile is ready for TuneMind AI",
-                    body = "Unlock Live Voice DJ, AI Research & 15 Daily For You Drops — Pro from KSh 399."
+                    body = "Unlock Live Voice DJ, AI Research & Daily For You Drops — Pro from KSh 249."
                 )
                 prefs.edit().putLong(KEY_LAST_FREE_NUDGE_MS, nowMs).apply()
             }

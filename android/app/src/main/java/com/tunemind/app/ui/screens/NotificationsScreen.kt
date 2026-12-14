@@ -326,14 +326,14 @@ fun NotificationsScreen(
                     TuneMindAlertItem(
                         id = "ai_quota_low",
                         title = "Running low on today's AI allowance",
-                        body = "Add a +25 Voice min or Research Boost ($1.99 / KSh 259) or upgrade to Ultra to keep exploring without waiting.",
+                        body = "Add a +15 Voice min or Research Boost (KSh 99) or upgrade to Ultra to keep exploring without waiting.",
                         icon = Icons.Rounded.Bolt,
                         accent = warnAmber,
                         actionLabel = "Add Boost",
                         onAction = {
                             onBack()
                             vm.openPaywall(
-                                reason = "Top up your Voice or Research allowance instantly ($1.99 / KSh 259).",
+                                reason = "Top up your Voice or Research allowance instantly (KSh 99).",
                                 focusTopUps = true
                             )
                         }
@@ -344,7 +344,7 @@ fun NotificationsScreen(
                     TuneMindAlertItem(
                         id = "upgrade_plans_offer",
                         title = "Unlock TuneMind Pro & Ultra AI",
-                        body = "Get Live Voice DJ, AI Music Research & 15 Daily For You Drops — Pro from KSh 399 · Ultra from KSh 1,299.",
+                        body = "Get Live Voice DJ, AI Music Research & Daily For You Drops — Pro from KSh 249 · Ultra from KSh 599.",
                         icon = Icons.Rounded.AutoAwesome,
                         accent = neonCyan,
                         actionLabel = "View Plans",
