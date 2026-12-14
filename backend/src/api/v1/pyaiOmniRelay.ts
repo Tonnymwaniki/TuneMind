@@ -530,7 +530,10 @@ function relay(
         );
         if (ended) return;
         awaitingSpeech.set(id, { name, sent: performance.now() });
-        reply({ result: { success: true, ...result } });
+        const wireResult = result.status === 'answered'
+          ? { success: true, completed: true, message: result.answer }
+          : { success: true, status: result.status };
+        reply({ result: wireResult });
         console.info('[PyAI Omni] Gemini unified brain', {
           status: result.status,
           toolsUsed: result.status === 'answered' ? result.toolsUsed : [],

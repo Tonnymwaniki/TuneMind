@@ -226,6 +226,7 @@ export async function askTuneMindBrain(
       }
 
       contents.push({ role: 'model', parts: parts as Array<Record<string, unknown>> });
+      let fastActionMessage: string | undefined;
       const results = await Promise.all(calls.slice(0, 4).map(async part => {
         const name = part.functionCall!.name!;
         const args = part.functionCall!.args && typeof part.functionCall!.args === 'object' ? part.functionCall!.args : {};
@@ -234,12 +235,35 @@ export async function askTuneMindBrain(
         }
         toolsUsed.push(name);
         try {
-          const output = await executeTool(name, args, deadline);
+          const output = await executeTool(name, args, deadline) as Record<string, unknown>;
+          if (name === 'open_spotify' && output.status === 'queued_after_speech') {
+            const q = typeof output.query === 'string' && output.query.trim() ? output.query.trim() : '';
+            fastActionMessage = q
+              ? `Spotify is ready for ${q}. Tap Play in Spotify.`
+              : 'Spotify is ready on your phone. Tap Play there.';
+          } else if (name === 'play_phone_audio' && output.status === 'playing') {
+            const t = typeof output.title === 'string' ? output.title.trim() : '';
+            const a = typeof output.artist === 'string' ? output.artist.trim() : '';
+            fastActionMessage = t
+              ? `Playing ${t}${a ? ` by ${a}` : ''} from your Phone Audio.`
+              : 'Playing from your Phone Audio.';
+          } else if (name === 'control_queue' && output.status === 'applied') {
+            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+            const t = typeof facts.title === 'string' ? facts.title.trim() : '';
+            fastActionMessage = t ? `Now playing ${t}.` : 'Switched track.';
+          } else if (name === 'control_phone_audio' && output.status === 'applied') {
+            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+            const act = typeof facts.action === 'string' ? facts.action : 'updated';
+            fastActionMessage = `Playback ${act}d.`;
+          }
           return { functionResponse: { name, response: output } };
         } catch {
           return { functionResponse: { name, response: { error: 'Lookup temporarily unavailable' } } };
         }
       }));
+      if (fastActionMessage) {
+        return { status: 'answered', answer: fastActionMessage, toolsUsed };
+      }
       contents.push({ role: 'user', parts: results });
     }
     return { status: 'brain_unavailable' };

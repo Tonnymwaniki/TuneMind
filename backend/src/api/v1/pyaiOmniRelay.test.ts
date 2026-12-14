@@ -341,9 +341,8 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
       call_id: 'brain-1',
       result: {
         success: true,
-        status: 'answered',
-        answer: 'You played Fixture track by Fixture artist twice today.',
-        toolsUsed: ['read_listening_history']
+        completed: true,
+        message: 'You played Fixture track by Fixture artist twice today.'
       }
     });
     expect(flashRequest).toHaveBeenCalledTimes(2);
@@ -351,25 +350,16 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
     expect(firstOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
 
-    // Single-Driver Deferred Spotify: Gemini calls open_spotify -> backend sends deferred_device_action
-    // to Android (speak first, then open Spotify!) and returns clean spoken answer to PyAI.
-    flashRequest
-      .mockImplementationOnce(async () => new Response(JSON.stringify({
-        candidates: [{
-          content: {
-            role: 'model',
-            parts: [{ functionCall: { name: 'open_spotify', args: { query: 'Drake' } } }]
-          }
-        }]
-      }), { status: 200 }))
-      .mockImplementationOnce(async () => new Response(JSON.stringify({
-        candidates: [{
-          content: {
-            role: 'model',
-            parts: [{ text: 'Opening Spotify for Drake — tap Play there.' }]
-          }
-        }]
-      }), { status: 200 }));
+    // Single-Driver Deferred Spotify: Gemini calls open_spotify in Round 1 -> backend sends deferred_device_action
+    // to Android and returns immediately (skipping slow Round 2!) so PyAI speaks cleanly well inside its timeout.
+    flashRequest.mockImplementationOnce(async () => new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ functionCall: { name: 'open_spotify', args: { query: 'Drake' } } }]
+        }
+      }]
+    }), { status: 200 }));
 
     const deferredSpotify = once(client, 'message');
     const spotifyBrainResult = once(hostedProvider, 'message');
@@ -391,9 +381,8 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
       call_id: 'brain-spotify',
       result: {
         success: true,
-        status: 'answered',
-        answer: 'Opening Spotify for Drake — tap Play there.',
-        toolsUsed: ['open_spotify']
+        completed: true,
+        message: 'Spotify is ready for Drake. Tap Play in Spotify.'
       }
     });
 
