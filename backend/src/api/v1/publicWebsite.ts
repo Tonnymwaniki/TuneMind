@@ -185,7 +185,7 @@ router.get('/subscribe', (_req, res) => {
 <body><a class="skip" href="#main">Skip to content</a><header><div class="wrap"><a class="brand" href="/">TuneMind</a></div></header>
 <main class="wrap checkout" id="main"><section class="block"><h1>Subscriptions</h1>
 <div class="checkout-panel"><p id="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Checking availability…</p>
-<form id="sign-in" hidden><div class="field"><label for="email">TuneMind account email</label><input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></div><div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" placeholder="Your TuneMind password" required></div><div class="checkout-actions"><button class="button" type="submit">Sign in</button><button class="button secondary" id="magic-link" type="button">Email sign-in link</button></div></form>
+<form id="sign-in" hidden><div class="checkout-actions" style="margin-bottom:1rem"><button class="button" id="google-sign-in" type="button" style="width:100%">Continue with Google</button></div><div class="field"><label for="email">Or sign in with email &amp; password</label><input id="email" type="email" autocomplete="email" placeholder="you@example.com" required></div><div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" placeholder="Your TuneMind password" required></div><div class="checkout-actions"><button class="button secondary" type="submit">Sign in with password</button><button class="button secondary" id="magic-link" type="button">Email sign-in link</button></div></form>
 <form id="order" hidden><div class="field"><label for="plan">Plan</label><select id="plan" required></select></div>
 <div class="field"><label for="phone">Kenyan M-Pesa number</label><input id="phone" type="tel" autocomplete="tel" placeholder="07XX XXX XXX" required></div><button class="button">Send M-Pesa prompt</button></form>
 <div class="checkout-actions"><button class="button" id="check" hidden>Check payment</button><button class="button secondary" id="renew" hidden>Renew</button></div></div>
@@ -213,6 +213,7 @@ let pollTimer;
 let busy = false;
 const orderButton = orderForm.querySelector('button');
 const signInButton = signIn.querySelector('button[type="submit"]');
+const googleSignInButton = document.querySelector('#google-sign-in');
 const magicLinkButton = document.querySelector('#magic-link');
 const planField = document.querySelector('#plan');
 
@@ -304,6 +305,14 @@ async function loadAccountAndPlans() {
     else { status.textContent = 'M-Pesa payments renew manually each month.'; orderForm.hidden = false; }
   }
 }
+
+googleSignInButton.addEventListener('click', () => {
+  if (!config || !config.authUrl) return;
+  const authUrl = new URL(config.authUrl + '/auth/v1/authorize');
+  authUrl.searchParams.set('provider', 'google');
+  authUrl.searchParams.set('redirect_to', location.origin + '/subscribe');
+  location.assign(authUrl.toString());
+});
 
 signIn.addEventListener('submit', async event => {
   event.preventDefault();
