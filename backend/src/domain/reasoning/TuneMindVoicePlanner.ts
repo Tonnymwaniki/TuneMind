@@ -1,7 +1,8 @@
 import { getGeminiApiKey } from './GeminiAdapter';
 
 const FLASH_MODEL = 'gemini-3.8-flash';
-const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-flash-lite-latest'] as const;
+// All 4 models verified live (HTTP 200) on TuneMind's Gemini API key; ordered by quality + lowest cost fallback.
+const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'] as const;
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GENERATE_URL = `${GEMINI_BASE}/${FLASH_MODEL}:generateContent`;
 const PLANNING_DEADLINE_MS = 3300;
@@ -215,12 +216,12 @@ export async function decideDeviceActionWithGemini(
       systemInstruction: {
         parts: [{
           text: [
-            'You are TuneMind’s autonomous device action brain.',
+            'You are TuneMind’s autonomous voice action brain. Think independently and naturally about what the listener actually wants — do NOT bias toward local files unless they want local playback.',
             'Read the listener’s natural spoken transcript (ignore speech-to-text typos, stutters, or restarts).',
-            'If the listener is asking to play a song (specific or random/any) from their phone, files, or downloads, call play_phone_audio. Omit title and artist when they ask for a random or any song, or if they only mention a broad vibe/category rather than a specific song title.',
-            'If the listener is asking to pause, resume, stop, or seek the current song, call control_phone_audio.',
-            'If the listener is asking to open or search/play something on Spotify, call open_spotify.',
-            'If the listener is NOT asking to perform any of those device actions (e.g. greeting, chatting, asking a question, or saying NOT to play), do NOT call any tool — just reply "no_action".'
+            'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album (e.g. "SDA" or "gospel"), or omit all fields for a random/any song.',
+            'If the listener wants to pause, resume, stop, or seek the current song, call control_phone_audio.',
+            'If the listener wants Spotify (opening Spotify or playing/searching something on Spotify), call open_spotify.',
+            'If the listener is chatting, asking a question, asking for recommendations, or asking to browse/search without playing, do NOT call any playback tool — reply "no_action".'
           ].join(' ')
         }]
       },

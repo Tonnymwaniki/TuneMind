@@ -172,7 +172,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     }));
     const [playFrame] = await playReq as [Buffer];
     expect(JSON.parse(playFrame.toString('utf8', 1))).toEqual({
-      event: 'phone_audio_request', call_id: 'play-direct', title: 'Device file', artist: 'Device artist',
+      event: 'phone_audio_request', call_id: 'play-direct', query: '', title: 'Device file', artist: 'Device artist',
       deadline_ms: expect.any(Number)
     });
     const playAck = once(provider, 'message');

@@ -297,9 +297,115 @@ object TuneMindInAppPlayer {
     ): List<LocalAudioMatch> = readLocalAudioLibrary(context, query, limit).map { it.track }
 
     internal data class PhoneAudioCandidate(val track: LocalAudioMatch, val quality: PhoneAudioMetadataMatch.Quality)
+    internal data class PhoneAudioLibraryQueryResult(
+        val totalSongs: Int,
+        val matches: List<PhoneAudioCandidate>
+    )
 
     internal fun searchPhoneAudio(context: Context, title: String, artist: String, limit: Int = 4): List<PhoneAudioCandidate> =
         readLocalAudioLibrary(context, "", limit, PhoneAudioMetadataMatch(title, artist))
+
+    internal fun browseOrSearchPhoneAudio(
+        context: Context,
+        query: String = "",
+        title: String = "",
+        artist: String = "",
+        limit: Int = 20
+    ): PhoneAudioLibraryQueryResult {
+        if (limit <= 0 || !PermissionUtils.hasAudioStoragePermission(context)) {
+            return PhoneAudioLibraryQueryResult(0, emptyList())
+        }
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val cleanQuery = query.trim()
+        val hasStructured = cleanTitle.isNotEmpty() || cleanArtist.isNotEmpty()
+        val metadataMatch = if (hasStructured) PhoneAudioMetadataMatch(cleanTitle, cleanArtist) else null
+        val combinedText = listOf(cleanQuery, cleanTitle, cleanArtist).filter { it.isNotEmpty() }.joinToString(" ")
+        val rawTokens = combinedText.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 }
+        val fillerWords = setOf("song", "songs", "track", "tracks", "music", "file", "files", "audio", "local", "phone", "play", "any", "random", "the", "from", "my")
+        val meaningfulTokens = rawTokens.filterNot { it in fillerWords }.ifEmpty { rawTokens }
+
+        return try {
+            val projection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.DURATION
+            )
+            val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} >= 20000)"
+            val cursor = context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                null,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            ) ?: return PhoneAudioLibraryQueryResult(0, emptyList())
+
+            var totalSongs = 0
+            val results = mutableListOf<PhoneAudioCandidate>()
+            cursor.use { c ->
+                val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
+                val titleIdx = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val artistIdx = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val albumIdx = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                val displayIdx = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val durIdx = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
+
+                while (c.moveToNext()) {
+                    if (idIdx == -1 || titleIdx == -1) continue
+                    val fileTitle = c.getString(titleIdx)?.trim().orEmpty()
+                    if (fileTitle.isBlank()) continue
+                    val fileArtist = if (artistIdx != -1) c.getString(artistIdx)?.trim().orEmpty() else ""
+                    val fileAlbum = if (albumIdx != -1) c.getString(albumIdx)?.trim().orEmpty() else ""
+                    val displayName = if (displayIdx != -1) c.getString(displayIdx)?.trim().orEmpty() else ""
+                    val durMs = if (durIdx != -1) c.getLong(durIdx).coerceAtLeast(0L) else 0L
+                    if (durMs in 1L..14_999L) continue
+                    val lowerTitle = fileTitle.lowercase()
+                    if (lowerTitle.startsWith("aud-") || lowerTitle.startsWith("ptt-") || lowerTitle.contains("call_rec")) continue
+
+                    totalSongs++
+
+                    val quality: PhoneAudioMetadataMatch.Quality? = if (meaningfulTokens.isEmpty() && !hasStructured) {
+                        PhoneAudioMetadataMatch.Quality.EXACT
+                    } else {
+                        val strict = metadataMatch?.score(fileTitle, fileArtist)
+                        if (strict != null) {
+                            strict
+                        } else if (meaningfulTokens.isNotEmpty()) {
+                            val titleArtistHay = "$fileTitle $fileArtist".lowercase()
+                            val fullHay = "$fileTitle $fileArtist $fileAlbum $displayName".lowercase()
+                            val fullHits = meaningfulTokens.count { fullHay.contains(it) }
+                            val titleArtistHits = meaningfulTokens.count { titleArtistHay.contains(it) }
+                            when {
+                                titleArtistHits == meaningfulTokens.size -> PhoneAudioMetadataMatch.Quality.PARTIAL
+                                fullHits == meaningfulTokens.size -> PhoneAudioMetadataMatch.Quality.PARTIAL
+                                meaningfulTokens.size >= 2 && fullHits * 2 >= meaningfulTokens.size ->
+                                    PhoneAudioMetadataMatch.Quality.SUGGESTION
+                                else -> null
+                            }
+                        } else null
+                    }
+                    if (quality == null) continue
+
+                    val index = results.indexOfFirst { it.quality < quality }.let { if (it < 0) results.size else it }
+                    if (index >= limit) continue
+                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(idIdx))
+                    results.add(index, PhoneAudioCandidate(LocalAudioMatch(uri, fileTitle, fileArtist, fileAlbum, durMs), quality))
+                    if (results.size > limit) results.removeAt(limit)
+                }
+            }
+            PhoneAudioLibraryQueryResult(totalSongs, results)
+        } catch (e: Exception) {
+            Log.d(TAG, "browseOrSearchPhoneAudio notice: ${e.message}")
+            PhoneAudioLibraryQueryResult(0, emptyList())
+        }
+    }
 
     private fun readLocalAudioLibrary(
         context: Context,

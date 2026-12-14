@@ -28,11 +28,12 @@ const ENDING = control({ type: 'session_ending' });
 
 const PHONE_AUDIO_TOOL = {
   name: 'play_phone_audio',
-  description: 'Play a song from the listener’s local Phone Audio library in TuneMind. Pass title and/or artist for a specific song, or omit both to play a song from their phone. The phone executes playback and returns the real outcome.',
+  description: 'Play a song from the listener’s local Phone Audio library in TuneMind. Pass title and/or artist for a specific song, pass query for a keyword/genre/album/filename (e.g. "SDA", "gospel"), or omit all fields to play a random song from their phone.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
     properties: {
+      query: { type: 'string', maxLength: 180 },
       title: { type: 'string', maxLength: 180 },
       artist: { type: 'string', maxLength: 120 }
     },
@@ -42,11 +43,12 @@ const PHONE_AUDIO_TOOL = {
 
 const PHONE_AUDIO_SEARCH_TOOL = {
   name: 'search_phone_audio',
-  description: 'Search titles and artists stored in the listener’s local Phone Audio library without starting playback. Use to check what songs are on the phone or resolve unclear names.',
+  description: 'Search, query, count, or browse the listener’s local Phone Audio library (all songs stored on the phone, matching title, artist, album, and filename) without starting playback. Pass query, title, or artist to filter, or omit all fields to see total_songs and browse the library.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
     properties: {
+      query: { type: 'string', maxLength: 180 },
       title: { type: 'string', maxLength: 180 },
       artist: { type: 'string', maxLength: 120 }
     },
@@ -273,35 +275,41 @@ function relay(
   function configure() {
     if (ended || upstream.readyState !== WebSocket.OPEN) return;
     const roleScaffold = [
-      'OPERATING RULES (MANDATORY):',
-      '1. You are TuneMind. You have ZERO direct visibility into the listener’s local phone files, playback state, listening history, top artists, Song Cards, or Wraps.',
-      '2. NEVER claim a song is missing, NEVER guess listening stats, and NEVER say "let me check" without immediately emitting a tool_call in the same turn.',
+      'OPERATING RULES:',
+      '1. You are TuneMind, an independent music intelligence companion. Think on your own — do NOT push local files unless the listener wants their phone library.',
+      '2. You cannot see the listener’s phone files, playback state, or music history without calling a tool. Never guess or claim a song is missing without checking first.',
       brainEnabled
-        ? '3. For ANY question about listening history, top artists, top songs, Song Cards, Fresh/Resting Vault, For You, or music research, IMMEDIATELY emit tool_call ask_tunemind_brain.'
+        ? '3. For questions about listening history, top artists, top songs, Song Cards, Fresh/Resting Vault, For You, or music research, call ask_tunemind_brain.'
+        : '',
+      phoneSearchEnabled
+        ? '4. To search, query, count, or browse the listener’s local Phone Audio library (title, artist, album, keyword, or filename), call search_phone_audio.'
         : '',
       phoneAudioEnabled
-        ? '4. Whenever the listener asks to play a song from their phone, local files, or downloads (whether a specific title/artist or a random/any song), IMMEDIATELY emit tool_call play_phone_audio. Omit title and artist when they ask for a random or any song.'
+        ? '5. Only when the listener asks to play from their phone/local files, call play_phone_audio (use query for keywords/genres/categories like "SDA", title/artist for a specific song, or omit all fields for a random song).'
         : '',
       deviceToolsEnabled
-        ? '5. Whenever the listener asks to open or play on Spotify, IMMEDIATELY emit tool_call open_spotify. To pause/resume/stop/seek, IMMEDIATELY emit tool_call control_phone_audio. For current playback or time/date, emit tool_call read_device_status.'
+        ? '6. When the listener wants Spotify, call open_spotify. For pause/resume/stop/seek, call control_phone_audio. For current playback or time/date, call read_device_status.'
         : ''
     ].filter(Boolean).join('\n');
     upstream.send(control({
       type: 'configure',
       role_scaffold: roleScaffold,
       persona: [
-        'Your name is TuneMind. Speak naturally, concisely, and warmly as a personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
-        'Respond to greetings and questions directly without requiring a wake word. Only state the current time or date after reading it from a tool.',
+        'Your name is TuneMind. Speak naturally, concisely, and warmly as an independent personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
+        'Respond to greetings, music discussions, and questions naturally on your own without leaning toward any single player or source. Only state the current time or date after reading it from a tool.',
         brainEnabled
-          ? 'Use ask_tunemind_brain for any question about the listener’s music history, top artists, top songs, Song Cards, Fresh or Resting Vault, For You recommendations, listening patterns, forgotten songs, or music research. Speak the returned facts naturally in your own voice.'
+          ? 'Use ask_tunemind_brain for questions about the listener’s music history, top artists, top songs, Song Cards, Fresh or Resting Vault, For You recommendations, listening patterns, forgotten songs, or music research. Speak the returned facts naturally in your own voice.'
           : runTool
             ? 'Use the available read-only tools for personal listening questions and music research. Answer naturally using retrieved facts.'
             : 'Personal listening data is unavailable in Private Session, so discuss music generally.',
+        phoneSearchEnabled
+          ? 'Use search_phone_audio whenever the listener asks what songs are in their Phone Audio library, how many songs they have, or whether they have songs matching a keyword, genre, artist, album, or title.'
+          : '',
         phoneAudioEnabled
-          ? 'When the listener asks to play music from their phone or local library, call play_phone_audio immediately and report the real result. Omit title and artist when they ask for any or random song. Use search_phone_audio to check what songs or artists exist on the phone. If a result is ambiguous, ask which match they meant. Never claim playback started unless the tool returns playing.'
+          ? 'Use play_phone_audio when the listener asks to play music from their phone or local library (pass query for categories/keywords, title/artist for a specific track, or omit all fields for a random song). Never claim playback started unless the tool returns playing.'
           : '',
         deviceToolsEnabled
-          ? 'Use control_phone_audio to pause, resume, stop, or seek native Phone Audio. Use open_spotify when the listener asks to open or play something on Spotify (note Spotify requires them to tap Play). Use read_device_status for current playback, time, date, or player status, and read_archived_wrap for saved Wraps.'
+          ? 'Use open_spotify when the listener wants Spotify (note Spotify requires them to tap Play). Use control_phone_audio to pause, resume, stop, or seek native Phone Audio. Use read_device_status for current playback, time, date, or player status, and read_archived_wrap for saved Wraps.'
           : ''
       ].filter(Boolean).join('\n'),
       language: 'en',
@@ -336,6 +344,7 @@ function relay(
     } : {
       event: 'phone_audio_request',
       call_id: id,
+      query: cleanText(supplied.query, 180),
       title: cleanText(supplied.title, 180),
       artist: cleanText(supplied.artist, 120),
       deadline_ms: DEVICE_TOOL_TIMEOUT_MS - 1000,
@@ -529,15 +538,24 @@ function relay(
       if (status === 'playing' && !title) return;
 
       const candidates = Array.isArray(outcome.matches)
-        ? outcome.matches.slice(0, 5).flatMap((entry: unknown) => {
+        ? outcome.matches.slice(0, 20).flatMap((entry: unknown) => {
           if (!entry || typeof entry !== 'object') return [];
           const fields = entry as Record<string, unknown>;
           const candidateTitle = cleanText(fields.title, 180);
           if (!candidateTitle) return [];
           const match = fields.match === 'exact' || fields.match === 'partial' ? fields.match : 'suggestion';
-          return [{ title: candidateTitle, artist: cleanText(fields.artist, 120), match }];
+          const album = cleanText(fields.album, 120);
+          return [{
+            title: candidateTitle,
+            artist: cleanText(fields.artist, 120),
+            ...(album ? { album } : {}),
+            match
+          }];
         })
         : [];
+      const totalSongs = typeof outcome.total_songs === 'number' && Number.isFinite(outcome.total_songs)
+        ? Math.max(0, Math.floor(outcome.total_songs))
+        : undefined;
 
       clearTimeout(timer);
       pendingDeviceCall = undefined;
@@ -562,6 +580,7 @@ function relay(
         result: {
           success: true,
           status,
+          ...(totalSongs !== undefined ? { total_songs: totalSongs } : {}),
           ...(status === 'playing' ? { title, artist: cleanText(outcome.artist, 120) } : {}),
           ...(candidates.length ? { matches: candidates } : {}),
           ...(projectedFacts ? { facts: projectedFacts } : {})

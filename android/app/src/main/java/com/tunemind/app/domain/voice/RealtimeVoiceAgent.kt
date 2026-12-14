@@ -400,13 +400,14 @@ class RealtimeVoiceAgent(context: Context) {
                                 "phone_audio_request" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
                                     val id = event.optString("call_id")
                                     if (id.isBlank() || id.length > 160) return
+                                    val query = event.optString("query").trim().take(180)
                                     val title = event.optString("title").trim().take(180)
                                     val artist = event.optString("artist").trim().take(120)
                                     val isSearch = event.optBoolean("search")
-                                    Log.i(TAG, "Phone Audio request search=$isSearch title='${title.take(40)}' artist='${artist.take(30)}'")
+                                    Log.i(TAG, "Phone Audio request search=$isSearch query='${query.take(40)}' title='${title.take(40)}' artist='${artist.take(30)}'")
                                     _uiState.value = _uiState.value.copy(activeToolStatus = "Checking Phone Audio…")
-                                    if (isSearch) searchPhoneAudio(sock, id, title, artist)
-                                    else playPhoneAudio(sock, id, title, artist, event.optLong("deadline_ms", 5500L))
+                                    if (isSearch) searchPhoneAudio(sock, id, query, title, artist)
+                                    else playPhoneAudio(sock, id, query, title, artist, event.optLong("deadline_ms", 5500L))
                                 }
                                 "device_tool_request" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
                                     runDeviceTool(sock, event)
@@ -555,25 +556,27 @@ class RealtimeVoiceAgent(context: Context) {
         }
     }
 
-    private fun searchPhoneAudio(sock: WebSocket, callId: String, title: String, artist: String) {
+    private fun searchPhoneAudio(sock: WebSocket, callId: String, query: String, title: String, artist: String) {
         if (devicePlaybackJob?.isActive == true) {
             sendPhoneAudioResult(sock, callId, "start_failed")
             return
         }
         devicePlaybackJob = scope.launch {
             val allowed = PermissionUtils.hasAudioStoragePermission(appContext)
-            val matches = if (allowed) TuneMindInAppPlayer.searchPhoneAudio(appContext, title, artist) else emptyList()
+            val result = if (allowed) TuneMindInAppPlayer.browseOrSearchPhoneAudio(appContext, query, title, artist, limit = 20)
+                else TuneMindInAppPlayer.PhoneAudioLibraryQueryResult(0, emptyList())
             synchronized(this@RealtimeVoiceAgent) {
                 if (sock !== webSocket) return@synchronized
                 devicePlaybackJob = null
                 val status = when {
                     !allowed -> "permission_required"
-                    matches.isNotEmpty() -> "matches"
-                    title.isBlank() && artist.isBlank() -> "empty_library"
+                    result.matches.isNotEmpty() -> "matches"
+                    result.totalSongs == 0 -> "empty_library"
                     else -> "no_match"
                 }
+                Log.i(TAG, "Phone Audio search status=$status total=${result.totalSongs} matches=${result.matches.size}")
                 _uiState.value = _uiState.value.copy(activeToolStatus = "")
-                sendPhoneAudioResult(sock, callId, status, matches = matches)
+                sendPhoneAudioResult(sock, callId, status, matches = result.matches, totalSongs = result.totalSongs)
             }
         }
     }
@@ -583,15 +586,21 @@ class RealtimeVoiceAgent(context: Context) {
         callId: String,
         status: String,
         playing: com.tunemind.app.provider.LocalAudioMatch? = null,
-        matches: List<TuneMindInAppPlayer.PhoneAudioCandidate> = emptyList()
+        matches: List<TuneMindInAppPlayer.PhoneAudioCandidate> = emptyList(),
+        totalSongs: Int? = null
     ) {
         val result = JSONObject().put("type", "phone_audio_result").put("call_id", callId).put("status", status)
+        if (totalSongs != null) result.put("total_songs", totalSongs)
         if (playing != null) result.put("title", playing.title.take(180)).put("artist", playing.artist.take(120))
         if (matches.isNotEmpty()) {
             val choices = org.json.JSONArray()
             matches.forEach { candidate ->
-                choices.put(JSONObject().put("title", candidate.track.title.take(180))
-                    .put("artist", candidate.track.artist.take(120)).put("match", candidate.quality.name.lowercase()))
+                val entry = JSONObject()
+                    .put("title", candidate.track.title.take(180))
+                    .put("artist", candidate.track.artist.take(120))
+                    .put("match", candidate.quality.name.lowercase())
+                if (candidate.track.album.isNotBlank()) entry.put("album", candidate.track.album.take(120))
+                choices.put(entry)
             }
             result.put("matches", choices)
         }
@@ -601,6 +610,7 @@ class RealtimeVoiceAgent(context: Context) {
     private fun playPhoneAudio(
         sock: WebSocket,
         callId: String,
+        query: String,
         title: String,
         artist: String,
         startWindowMs: Long = 5500L
@@ -609,13 +619,14 @@ class RealtimeVoiceAgent(context: Context) {
             sendPhoneAudioResult(sock, callId, "start_failed")
             return
         }
-        val pickAny = title.isBlank() && artist.isBlank()
+        val pickAny = query.isBlank() && title.isBlank() && artist.isBlank()
         val expiresAt = SystemClock.elapsedRealtime() + startWindowMs.coerceIn(0L, 6000L)
         devicePlaybackJob = scope.launch {
             val canReadAudio = PermissionUtils.hasAudioStoragePermission(appContext)
-            val candidates = if (canReadAudio && !pickAny) {
-                TuneMindInAppPlayer.searchPhoneAudio(appContext, title, artist)
-            } else emptyList()
+            val libraryResult = if (canReadAudio && !pickAny) {
+                TuneMindInAppPlayer.browseOrSearchPhoneAudio(appContext, query, title, artist, limit = 20)
+            } else TuneMindInAppPlayer.PhoneAudioLibraryQueryResult(0, emptyList())
+            val candidates = libraryResult.matches
             val strongest = candidates.firstOrNull()?.quality
             val confident = candidates.filter { it.quality == strongest &&
                 it.quality != com.tunemind.app.provider.PhoneAudioMetadataMatch.Quality.SUGGESTION }
@@ -623,9 +634,10 @@ class RealtimeVoiceAgent(context: Context) {
                 "${it.track.title.trim().lowercase()}::${it.track.artist.trim().lowercase()}"
             }
             val local = if (!canReadAudio) null else if (pickAny) {
-                TuneMindInAppPlayer.queryLocalAudioLibrary(appContext, limit = 80).randomOrNull()
+                TuneMindInAppPlayer.queryLocalAudioLibrary(appContext, limit = 200).randomOrNull()
             } else if (title.isBlank()) {
-                distinctConfident.randomOrNull()?.track
+                // Artist or category/keyword query (e.g. "SDA", "gospel", or artist name) — pick a matching song!
+                distinctConfident.randomOrNull()?.track ?: candidates.firstOrNull()?.track
             } else {
                 distinctConfident.singleOrNull()?.track
             }
