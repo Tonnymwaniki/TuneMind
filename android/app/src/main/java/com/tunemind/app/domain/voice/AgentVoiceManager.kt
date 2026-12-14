@@ -554,29 +554,6 @@ class AgentVoiceManager(
         sendChatTurnToGeminiBackend(clean)
     }
 
-    @Synchronized
-    fun voiceThreadContext(): VoiceThreadContext? {
-        val owner = chatOwner ?: return null
-        val threadId = _activeChatThreadIdFlow.value
-        val recent = _chatMessagesFlow.value.asSequence()
-            .filter { it.chatStatus == "complete" && it.text.isNotBlank() }
-            .toList().takeLast(12).map { message ->
-                val tracks = message.tracks.take(5).joinToString("\n") { "${it.title} — ${it.artist}" }
-                message.copy(text = listOf(message.text, tracks).filter { it.isNotBlank() }.joinToString("\n"))
-            }
-        return VoiceThreadContext(recent) { heard, reply -> appendVoiceExchange(owner, threadId, heard, reply) }
-    }
-
-    @Synchronized
-    private fun appendVoiceExchange(owner: String, threadId: String, heard: String, reply: String) {
-        if (chatOwner != owner || _activeChatThreadIdFlow.value != threadId || clearingChatHistory) return
-        _chatMessagesFlow.value = _chatMessagesFlow.value + listOf(
-            AgentChatMessage(isUser = true, text = heard, isFromVoice = true),
-            AgentChatMessage(isUser = false, text = reply, isFromVoice = true)
-        )
-        persistCurrentChatThread()
-    }
-
     fun clearChatMessages() {
         startNewChat()
     }

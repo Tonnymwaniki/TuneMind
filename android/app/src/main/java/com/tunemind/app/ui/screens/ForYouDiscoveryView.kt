@@ -78,6 +78,7 @@ fun LazyListScope.forYouDiscoveryItems(
     mode: DiscoveryMode,
     hasPremium: Boolean,
     premiumAiEnabled: Boolean,
+    aiOpenAccess: Boolean = true,
     enabled: Boolean,
     loading: Boolean,
     syncError: String? = null,
@@ -99,17 +100,18 @@ fun LazyListScope.forYouDiscoveryItems(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    if (premiumAiEnabled) "For You is a premium feature" else "For You is coming soon",
+                    if (aiOpenAccess) "Sign in to For You" else if (premiumAiEnabled) "For You is a premium feature" else "For You is coming soon",
                     color = theme.primaryText,
                     style = MaterialTheme.typography.titleLarge
                 )
                 Text(
-                    "Daily picks and World Chart Wildcards are included with TuneMind Pro and Ultra.",
+                    if (aiOpenAccess) "Sign in to get daily picks based on your listening."
+                    else "Daily picks and World Chart Wildcards are included with TuneMind Pro and Ultra.",
                     color = theme.secondaryText,
                     style = MaterialTheme.typography.bodyMedium
                 )
                 TextButton(onClick = onUpgrade) {
-                    Text(if (premiumAiEnabled) "Upgrade & check access" else "Check premium access", color = theme.primaryAccent)
+                    Text(if (aiOpenAccess) "Sign in" else if (premiumAiEnabled) "Upgrade & check access" else "Check premium access", color = theme.primaryAccent)
                 }
             }
         }

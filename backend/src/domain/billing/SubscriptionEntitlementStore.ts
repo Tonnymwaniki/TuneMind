@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
-import { arePlayPurchasesEnabled, isPremiumAiEnabled } from '../../config/premiumLaunch';
+import { arePlayPurchasesEnabled, canUseAiWithoutSubscription, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { readWebsiteAllowance } from './WebsitePlans';
 
 export type SubscriptionTier = 'FREE' | 'PRO' | 'ULTRA';
@@ -70,6 +70,7 @@ export interface UserEntitlementSnapshot {
   userId: string;
   paywallEnforced: boolean;
   premiumAiEnabled: boolean;
+  aiOpenAccess?: boolean;
   tier: SubscriptionTier;
   hasProAccess: boolean;
   hasUltraAccess: boolean;
@@ -649,6 +650,7 @@ export class SubscriptionEntitlementStore {
       userId: cleanId,
       paywallEnforced: this.isPaywallEnforced(),
       premiumAiEnabled: isPremiumAiEnabled(),
+      aiOpenAccess: canUseAiWithoutSubscription(),
       tier: effectiveTier,
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'ULTRA',
       hasUltraAccess: effectiveTier === 'ULTRA',
@@ -711,7 +713,7 @@ export class SubscriptionEntitlementStore {
     const units = Math.max(1, options?.units ?? 1);
     const shouldConsume = options?.consume !== false;
 
-    if (!ent.paywallEnforced) {
+    if (canUseAiWithoutSubscription() || !ent.paywallEnforced) {
       return { allowed: true, consumedFrom: 'plan_allowance', entitlement: ent };
     }
 

@@ -5,6 +5,7 @@ import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionE
 import { requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import { GeminiProviderError } from '../../domain/reasoning/GeminiHydrogen';
+import { isHostedAiTesting } from '../../config/premiumLaunch';
 import {
   buildCrisisAgentChatResponse,
   detectCrisisRisk,
@@ -119,7 +120,7 @@ router.post('/trigger', requireAuthInProduction, requirePremiumLaunch, async (re
   res.setHeader('Cache-Control', 'private, no-store');
   try {
     if (process.env.NODE_ENV === 'production') {
-      if (SubscriptionEntitlementStore.isPaywallEnforced() &&
+      if (!isHostedAiTesting() && SubscriptionEntitlementStore.isPaywallEnforced() &&
           !hasActivePremiumAccess(await SubscriptionEntitlementStore.getEntitlement(req.authUser!.id))) {
         res.status(402).json({ error: 'AI reasoning requires an active subscription.' });
         return;

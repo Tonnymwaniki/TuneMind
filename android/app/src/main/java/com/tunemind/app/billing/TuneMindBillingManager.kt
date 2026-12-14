@@ -78,6 +78,7 @@ data class TopUpPackUiModel(
 data class BillingUiState(
     val playPurchasesEnabled: Boolean = false,
     val premiumAiEnabled: Boolean = false,
+    val aiOpenAccess: Boolean = com.tunemind.app.BuildConfig.DEBUG && com.tunemind.app.BuildConfig.TUNEMIND_USB_BACKEND,
     val tier: TuneMindTier = TuneMindTier.FREE,
     val paywallEnforced: Boolean = true,
     val entitlementConfirmed: Boolean = false,
@@ -125,8 +126,8 @@ data class BillingUiState(
         get() = entitlementConfirmed && paywallEnforced
 
     val hasAiFeatureAccess: Boolean
-        get() = entitlementConfirmed && premiumAiEnabled &&
-            (hasActivePremiumAccess || (com.tunemind.app.BuildConfig.DEBUG && !paywallEnforced))
+        get() = aiOpenAccess || (entitlementConfirmed && premiumAiEnabled &&
+            (hasActivePremiumAccess || (com.tunemind.app.BuildConfig.DEBUG && !paywallEnforced)))
 
     val hasAnyBoostBalance: Boolean
         get() = boostVoiceMinutesRemaining > 0 ||
@@ -756,6 +757,8 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             tier = tier,
             playPurchasesEnabled = false,
             premiumAiEnabled = entJson.optBoolean("premiumAiEnabled", false),
+            aiOpenAccess = entJson.optBoolean("aiOpenAccess",
+                com.tunemind.app.BuildConfig.DEBUG && com.tunemind.app.BuildConfig.TUNEMIND_USB_BACKEND),
             paywallEnforced = entJson.optBoolean("paywallEnforced", true),
             entitlementConfirmed = true,
             hasProAccess = entJson.optBoolean("hasProAccess", false) &&

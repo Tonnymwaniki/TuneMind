@@ -153,7 +153,6 @@ fun PulseAgentScreen(
     artistName: String?,
     isMusicPlaying: Boolean = false,
     energy: Float,
-    liveTranscript: String,
     flowAnalysis: String = "",
     recentTracks: List<TrackMemoryEntry> = emptyList(),
     dopamineCapsule: DopamineCapsuleState? = null,
@@ -636,7 +635,7 @@ fun AgentCompanionOverlay(
     artistName: String?,
     isMusicPlaying: Boolean = false,
     energy: Float,
-    liveTranscript: String,
+    voiceStatus: String,
     pendingProposedTrack: PendingProposedTrack? = null,
     onApproveProposedTrack: () -> Unit = {},
     onOrbTapped: () -> Unit,
@@ -999,34 +998,18 @@ fun AgentCompanionOverlay(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        val lastUserSpoken = remember(chatMessages) {
-                            chatMessages.lastOrNull { it.isUser }?.text.orEmpty()
-                        }
-                        if (lastUserSpoken.isNotBlank()) {
+                        if (voiceStatus.isNotBlank() && voiceStatus != stateLabel) {
                             Text(
-                                text = "“$lastUserSpoken”",
+                                text = voiceStatus,
                                 color = colors.secondaryText,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
                                 textAlign = TextAlign.Center,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 310.dp)
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
                         }
-
-                        Text(
-                            text = liveTranscript.ifBlank { "Tap the orb and ask for any song, lyric, or mood." },
-                            color = colors.primaryText,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 25.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 320.dp)
-                        )
                     }
 
                     Column(

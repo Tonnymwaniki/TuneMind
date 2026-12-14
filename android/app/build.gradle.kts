@@ -107,6 +107,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "TUNEMIND_BASE_URL", "\"$backendBaseUrl\"")
+        buildConfigField("boolean", "TUNEMIND_USB_BACKEND", (providers.gradleProperty("tunemindUsbBackend").orNull == "true").toString())
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
         buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")

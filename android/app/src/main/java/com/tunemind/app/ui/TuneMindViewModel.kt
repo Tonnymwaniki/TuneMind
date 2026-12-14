@@ -299,6 +299,7 @@ class TuneMindViewModel : ViewModel() {
     }
 
     fun openPaywall(reason: String? = null, focusTopUps: Boolean = false) {
+        if (_billingState.value.aiOpenAccess) return
         val context = AppHolder.context ?: return
         val manager = com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
         manager.clearStatusMessage()
@@ -5478,9 +5479,9 @@ class TuneMindViewModel : ViewModel() {
                     onSyncError = { _forYouSyncError.value = it },
                     onBillingRestriction = { code, message ->
                         _forYouSyncError.value = message
-                        if (code == "PRO_TRIAL_REQUIRED") {
+                        if (!_billingState.value.aiOpenAccess && code == "PRO_TRIAL_REQUIRED") {
                             openPaywall(message, focusTopUps = false)
-                        } else if (code == "PRO_FAIR_USE_REACHED") {
+                        } else if (!_billingState.value.aiOpenAccess && code == "PRO_FAIR_USE_REACHED") {
                             openPaywall(message, focusTopUps = true)
                         }
                     }

@@ -223,7 +223,7 @@ describe('website checkout using simulated provider responses only', () => {
       dailyForYouRefreshLimit: proAllowance.dailyForYouLimit, playPurchasesEnabled: false,
     });
     expect((await readEntitlement(other)).body.entitlement.tier).toBe('FREE');
-    await request(app).post(voiceAdmission).set('Authorization', bearer(founder)).send({}).expect(200, { allowed: true });
+    await request(app).post(voiceAdmission).set('Authorization', bearer(founder)).send({}).expect(410);
     expect((await db.query('select order_id from public.website_subscription_periods')).rows).toEqual([{ order_id: created.id }]);
   });
 

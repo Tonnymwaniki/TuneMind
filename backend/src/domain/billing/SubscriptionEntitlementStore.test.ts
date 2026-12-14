@@ -172,7 +172,7 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
       const response = await request(app).get('/api/v1/billing/entitlement').set('Authorization', auth).expect(200);
       expect(response.body.entitlement).toMatchObject({ userId, paywallEnforced: false, tier: 'FREE', hasProAccess: false });
       await request(app).post('/api/v1/realtime/admission').expect(401);
-      await request(app).post('/api/v1/realtime/admission').set('Authorization', auth).expect(200);
+      await request(app).post('/api/v1/realtime/admission').set('Authorization', auth).expect(410);
       await request(app).get('/api/v1/discovery/insights').set('Authorization', auth).expect(200);
       for (const feature of ['agent', 'for_you', 'voice', 'deep_research'] as const) {
         const quota = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(userId, feature, { units: 1_000 });

@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { SubscriptionEntitlementStore } from '../domain/billing/SubscriptionEntitlementStore';
-import { isPremiumAiEnabled } from '../config/premiumLaunch';
+import { canUseAiWithoutSubscription, isHostedAiTesting, isPremiumAiEnabled } from '../config/premiumLaunch';
 
 export function hasActivePremiumAccess(entitlement: Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>): boolean {
   const expiry = entitlement.isTrial ? entitlement.trialEndsAtMs : entitlement.currentPeriodEndMs;
@@ -9,7 +9,7 @@ export function hasActivePremiumAccess(entitlement: Awaited<ReturnType<typeof Su
 }
 
 function checkPremiumLaunch(res: Response): boolean {
-  if (!isPremiumAiEnabled()) {
+  if (!isPremiumAiEnabled() && !isHostedAiTesting()) {
     res.status(503).json({
       status: 'coming_soon',
       code: 'PREMIUM_AI_COMING_SOON',
@@ -28,6 +28,10 @@ export function requirePremiumLaunch(_req: Request, res: Response, next: NextFun
 export async function requirePremium(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!req.authUser) {
     res.status(401).json({ status: 'sign_in_required', message: 'Sign in to use this feature.' });
+    return;
+  }
+  if (canUseAiWithoutSubscription()) {
+    next();
     return;
   }
   if (!checkPremiumLaunch(res)) return;

@@ -386,7 +386,7 @@ open class MainActivity : ComponentActivity() {
             premiumExpired = true
         }
         val hasAiFeatureAccess = authSession.isSupabaseAuthenticated &&
-            billingState.hasAiFeatureAccess && (!premiumExpired || (BuildConfig.DEBUG && !billingState.paywallEnforced))
+            billingState.hasAiFeatureAccess && (billingState.aiOpenAccess || !premiumExpired || !billingState.paywallEnforced)
         val requireAiFeatureAccess: () -> Boolean = {
             if (!authSession.isSupabaseAuthenticated) {
                 com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Sign in", "Sign in to use this feature.")
@@ -1065,183 +1065,17 @@ open class MainActivity : ComponentActivity() {
                     vm.reportPlaybackLaunchResult(result)
                 },
                 onProTrialRequired = { reason ->
-                    val isQuotaLimit = reason.contains("limit", ignoreCase = true) ||
-                        reason.contains("Boost", ignoreCase = true) ||
-                        reason.contains("reached", ignoreCase = true)
-                    vm.openPaywall(reason, focusTopUps = isQuotaLimit)
+                    val openAccess = com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.aiOpenAccess
+                    if (openAccess) {
+                        com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Chat unavailable", reason)
+                    } else {
+                        vm.openPaywall(reason)
+                    }
                 }
             )
         }
-        val voiceToolHost = remember(context) {
-            com.tunemind.app.domain.voice.TuneMindVoiceToolHost(
-                context = context,
-                getNowPlaying = { vm.homeState.value.nowPlaying },
-                getCurrentScreenName = {
-                    when {
-                        showAgentCompanionScreen -> "AGENT_COMPANION"
-                        showLegalScreen -> "LEGAL"
-                        showSupportScreen -> "SUPPORT"
-                        showNotificationsScreen -> "NOTIFICATIONS"
-                        showSettingsScreen -> "SETTINGS"
-                        showProfileScreen -> "PROFILE"
-                        showPlaylistsScreen -> "TUNEMIND_PLAYLISTS"
-                        showSearchScreen -> "SEARCH"
-                        showNowPlayingScreen -> "NOW_PLAYING"
-                        showWeeklyReportScreen -> "WEEKLY_REPORT"
-                        showHearingScreen -> "HEARING_HEALTH"
-                        showMusicProfileScreen -> "MUSIC_PROFILE"
-                        showStatsScreen -> "STATS"
-                        currentPagerPage == 0 -> "DOPAMINE_VAULT"
-                        currentPagerPage == 2 -> "RHYTHM_DNA"
-                        else -> "PULSE_AGENT"
-                    }
-                },
-                getSleepTimerRemainingMinutes = {
-                    vm.sleepTimerEndsAtMs.value?.let { endMs ->
-                        ((endMs - System.currentTimeMillis()) / 60_000L).toInt().coerceAtLeast(1)
-                    }
-                },
-                onTrackDispatched = { title, artist, sourcePlayer ->
-                    vm.setAgentActiveTrack(title, artist, sourcePlayer)
-                },
-                onPlaybackLaunchResult = { result ->
-                    vm.reportPlaybackLaunchResult(result)
-                },
-                onVaultRestoreByTitle = { title ->
-                    vm.restoreTrackFromVaultByTitle(title)
-                },
-                onRefreshVaultAndStats = {
-                    vm.refreshVaultLifecycleNow(syncWithBackend = false)
-                },
-                onNavigateScreen = { targetScreen, playlistName ->
-                    val screen = targetScreen.uppercase()
-                    coroutineScope.launch {
-                        when {
-                            screen.contains("SETTING") -> {
-                                showProfileScreen = true
-                                showSettingsScreen = true
-                            }
-                            screen.contains("SEARCH") -> {
-                                showSettingsScreen = false
-                                showSearchScreen = true
-                            }
-                            screen.contains("NOW_PLAYING") || screen.contains("QUEUE") -> {
-                                showNowPlayingScreen = true
-                            }
-                            screen.contains("NOTIF") -> {
-                                showSettingsScreen = false
-                                showProfileScreen = true
-                                showNotificationsScreen = true
-                            }
-                            screen.contains("TUNEMIND_PLAYLIST") || screen == "PLAYLISTS" -> {
-                                showSettingsScreen = false
-                                showProfileScreen = false
-                                showStatsScreen = false
-                                selectedPlaylistNavName = playlistName?.takeIf { it.isNotBlank() }
-                                showPlaylistsScreen = true
-                            }
-                            screen.contains("STAT") -> {
-                                showSettingsScreen = false
-                                showProfileScreen = false
-                                showStatsScreen = true
-                            }
-                            screen.contains("WEEKLY") -> {
-                                showSettingsScreen = false
-                                showWeeklyReportScreen = true
-                            }
-                            screen.contains("HEARING") -> {
-                                showSettingsScreen = false
-                                showHearingScreen = true
-                            }
-                            screen.contains("PROFILE") -> {
-                                showSettingsScreen = false
-                                showProfileScreen = true
-                            }
-                            else -> {
-                                showAgentCompanionScreen = false
-                                showSettingsScreen = false
-                                showProfileScreen = false
-                                showStatsScreen = false
-                                showWeeklyReportScreen = false
-                                showHearingScreen = false
-                                showMusicProfileScreen = false
-                                showSearchScreen = false
-                                showNowPlayingScreen = false
-                                showPlaylistsScreen = false
-                                showNotificationsScreen = false
-                                showSupportScreen = false
-                                showLegalScreen = false
-                                when {
-                                    screen.contains("FOR_YOU") || screen.contains("DISCOVER") -> {
-                                        requestedScreenPage = 0
-                                        requestedDopamineSubTab = 2
-                                    }
-                                    screen.contains("VAULT") || screen.contains("RESTING") -> {
-                                        requestedScreenPage = 0
-                                        requestedDopamineSubTab = 1
-                                    }
-                                    screen.contains("DOPAMINE") || screen.contains("FRESH") -> {
-                                        requestedScreenPage = 0
-                                        requestedDopamineSubTab = 0
-                                    }
-                                    screen.contains("RHYTHM") || screen.contains("DNA") || screen.contains("HISTORY") -> {
-                                        requestedScreenPage = 2
-                                    }
-                                    else -> {
-                                        requestedScreenPage = 1
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                onSetSleepTimerMinutes = { minutes ->
-                    if (minutes > 0) {
-                        vm.startSleepTimerMinutes(minutes)
-                    } else {
-                        vm.cancelSleepTimer()
-                    }
-                },
-                onSetTheme = { paletteId, customAccentHex, behavior ->
-                    if (!paletteId.isNullOrBlank()) {
-                        vm.setAtmospherePaletteById(paletteId)
-                    } else {
-                        vm.setCustomThemeAccentHex(customAccentHex, behavior)
-                    }
-                },
-                onEnqueueUpNextTracks = { triples ->
-                    triples.reversed().forEach { (tTitle, tArtist, tUri) ->
-                        vm.enqueueUpNextTrack(
-                            title = tTitle,
-                            artist = tArtist,
-                            spotifyUri = tUri,
-                            reason = "Queued by TuneMind",
-                            freshnessPercent = 96,
-                            playNext = true
-                        )
-                    }
-                },
-                getForYouPicks = {
-                    vm.aiDiscoveryCrate.value.map { Triple(it.title, it.artist, it.spotifyUri) }
-                },
-                getDopamineCapsuleTracks = {
-                    vm.compileDopamineCapsule().tracks.map { Triple(it.title, it.artist, it.spotifyUri) }
-                },
-                getManualFreshTracks = {
-                    vm.manualFreshTracks.value.map { Triple(it.title, it.artist, it.spotifyUri) }
-                },
-                getUnifiedTracks = { vm.unifiedTracks.value },
-                resolvePlayCount = { t, a, u, id -> vm.resolvePlayCount(t, a, u, id) }
-            )
-        }
-        val tuneMindVoiceTools = remember(voiceToolHost) {
-            com.tunemind.app.domain.voice.TuneMindVoiceTools(voiceToolHost)
-        }
-        val realtimeVoiceAgent = remember(context, tuneMindVoiceTools) {
-            com.tunemind.app.domain.voice.RealtimeVoiceAgent(
-                context = context,
-                tools = tuneMindVoiceTools
-            )
+        val realtimeVoiceAgent = remember(context) {
+            com.tunemind.app.domain.voice.RealtimeVoiceAgent(context)
         }
         val realtimeState by realtimeVoiceAgent.uiState.collectAsState()
         val orchestrator = remember(agentVoiceManager) {
@@ -1275,10 +1109,10 @@ open class MainActivity : ComponentActivity() {
         androidx.compose.runtime.LaunchedEffect(agentVoiceManager, chatOwner) {
             agentVoiceManager.bindChatAccount(chatOwner)
         }
-        LaunchedEffect(chatOwner, activeChatThreadId) {
+        LaunchedEffect(chatOwner, activeChatThreadId, authSession.userId) {
             if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
         }
-        LaunchedEffect(hasAiFeatureAccess) {
+        LaunchedEffect(hasAiFeatureAccess, authSession.userId) {
             if (!hasAiFeatureAccess) {
                 showAgentCompanionScreen = false
                 if (realtimeVoiceAgent.uiState.value.isSessionActive ||
@@ -1286,29 +1120,23 @@ open class MainActivity : ComponentActivity() {
                 ) realtimeVoiceAgent.stopSession()
             }
         }
-        val liveTranscript by agentVoiceManager.transcriptionFlow.collectAsState(initial = "Tap the orb to talk")
 
-        var selectedAgentModeTab by remember {
-            val saved = playerPrefs.getString("agent_mode_tab", "CHAT")
-            mutableStateOf(
-                if (saved == "VOICE") com.tunemind.app.ui.screens.AgentModeTab.VOICE
-                else com.tunemind.app.ui.screens.AgentModeTab.CHAT
-            )
-        }
+        var selectedAgentModeTab by remember { mutableStateOf(com.tunemind.app.ui.screens.AgentModeTab.CHAT) }
         var awaitingOrbPermission by remember { mutableStateOf(false) }
         LaunchedEffect(showAgentCompanionScreen) {
             if (!showAgentCompanionScreen) {
+                selectedAgentModeTab = com.tunemind.app.ui.screens.AgentModeTab.CHAT
                 awaitingOrbPermission = false
                 if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
             }
         }
-        val updateAgentModeTab: (com.tunemind.app.ui.screens.AgentModeTab) -> Unit = { newTab ->
+        val updateAgentModeTab: (com.tunemind.app.ui.screens.AgentModeTab) -> Unit = mode@{ newTab ->
+            if (newTab == com.tunemind.app.ui.screens.AgentModeTab.VOICE && !requireAiFeatureAccess()) return@mode
             if (newTab != com.tunemind.app.ui.screens.AgentModeTab.VOICE) {
                 awaitingOrbPermission = false
                 if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
             }
             selectedAgentModeTab = newTab
-            playerPrefs.edit().putString("agent_mode_tab", newTab.name).apply()
         }
 
         val micPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -1319,7 +1147,7 @@ open class MainActivity : ComponentActivity() {
             if (granted) {
                 if (!requireAiFeatureAccess()) return@rememberLauncherForActivityResult
                 agentVoiceManager.setForegroundActive(false)
-                realtimeVoiceAgent.startSession(thread = agentVoiceManager.voiceThreadContext())
+                realtimeVoiceAgent.startSession()
             } else {
                 com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showMappedError(
                     rawError = "RECORD_AUDIO permission denied",
@@ -1611,13 +1439,17 @@ open class MainActivity : ComponentActivity() {
 
             val toggleRealtimeVoiceOrb: () -> Unit = voice@{
                 if (!requireAiFeatureAccess()) return@voice
+                if (!showAgentCompanionScreen) {
+                    selectedAgentModeTab = com.tunemind.app.ui.screens.AgentModeTab.VOICE
+                    showAgentCompanionScreen = true
+                }
                 val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
                     android.Manifest.permission.RECORD_AUDIO
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
                     agentVoiceManager.setForegroundActive(false)
-                    realtimeVoiceAgent.toggleSession(agentVoiceManager.voiceThreadContext())
+                    realtimeVoiceAgent.toggleSession()
                 } else {
                     awaitingOrbPermission = true
                     micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
@@ -1735,8 +1567,10 @@ open class MainActivity : ComponentActivity() {
                                 },
                                 hasProAccess = hasAiFeatureAccess,
                                 premiumAiEnabled = billingState.premiumAiEnabled,
+                                aiOpenAccess = billingState.aiOpenAccess,
                                 onOpenProUpgrade = { reason ->
-                                    vm.openPaywall(reason)
+                                    if (billingState.aiOpenAccess) showProfileScreen = true
+                                    else vm.openPaywall(reason)
                                 },
                                 onSaveForYou = { rec, saved ->
                                     vm.toggleSaveRecommendation(rec.id, saved)
@@ -1818,7 +1652,6 @@ open class MainActivity : ComponentActivity() {
                                 } else {
                                     energy
                                 },
-                                liveTranscript = if (useRealtimeUi) realtimeState.liveTranscript else liveTranscript,
                                 flowAnalysis = realtimeState.lastToolSummary.ifBlank { flowAnalysis },
                                 recentTracks = combinedRecentTracks,
                                 dopamineCapsule = dopamineCapsule,
@@ -2088,7 +1921,7 @@ open class MainActivity : ComponentActivity() {
 
                 // Network Connectivity & Feedback are docked cleanly together at BottomCenter below
                 var upgradeBannerDismissedForSession by remember { mutableStateOf(false) }
-                val canShowInlineUpgradeBanner = !upgradeBannerDismissedForSession &&
+                val canShowInlineUpgradeBanner = !billingState.aiOpenAccess && !upgradeBannerDismissedForSession &&
                     !showAgentCompanionScreen &&
                     !showSettingsScreen &&
                     !showNotificationsScreen &&
@@ -2414,7 +2247,8 @@ open class MainActivity : ComponentActivity() {
                     exit = androidx.compose.animation.fadeOut() +
                         androidx.compose.animation.slideOutVertically { it / 6 }
                 ) {
-                    val useRealtimeUi = realtimeState.isSessionActive ||
+                    val useRealtimeUi = selectedAgentModeTab == com.tunemind.app.ui.screens.AgentModeTab.VOICE ||
+                        realtimeState.isSessionActive ||
                         realtimeState.phase == com.tunemind.app.domain.voice.RealtimePhase.ERROR
                     var inspectedChatUniversalCard by remember {
                         mutableStateOf<com.tunemind.app.domain.voice.ChatUniversalSongCard?>(null)
@@ -2429,7 +2263,7 @@ open class MainActivity : ComponentActivity() {
                         } else {
                             energy
                         },
-                        liveTranscript = if (useRealtimeUi) realtimeState.liveTranscript else liveTranscript,
+                        voiceStatus = realtimeState.liveTranscript,
                         pendingProposedTrack = pendingProposedTrack,
                         onApproveProposedTrack = {
                             agentVoiceManager.approvePendingProposedTrack()

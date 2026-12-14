@@ -40,10 +40,32 @@ function token(claims: Record<string, unknown> = {}): string {
 beforeEach(() => {
   process.env = {
     ...originalEnv, NODE_ENV: 'production', SUPABASE_JWT_SECRET: secret, CORS_ALLOWED_ORIGIN: origin,
-    ENFORCE_PRO_PAYWALL: 'false', TUNEMIND_PREMIUM_AI_ENABLED: 'true',
+    ENFORCE_PRO_PAYWALL: 'false', TUNEMIND_PREMIUM_AI_ENABLED: 'true', TUNEMIND_AI_OPEN_ACCESS: 'false',
+    TUNEMIND_AI_PUBLIC_TESTING: 'false',
     TUNEMIND_OBSERVATION_STORE: 'file', TUNEMIND_OBSERVATION_FILE: testObservations
   };
   clearAuthCacheForTests();
+});
+
+test('hosted AI testing removes the subscription gate while keeping sign-in required', async () => {
+  process.env.TUNEMIND_AI_PUBLIC_TESTING = 'true';
+  process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'false';
+  const api = request(createApp());
+  const routes = ['/api/v1/reasoning/chat-stream', '/api/v1/discovery/daily-drop'];
+  for (const route of routes) {
+    await api.post(route).send({}).expect(401);
+  }
+  await api.post('/api/v1/reasoning/chat-stream').set('Authorization', 'Bearer ' + token()).send({}).expect(200).expect(reply => {
+    expect(reply.text).toContain('"type":"result"');
+    expect(reply.text).not.toContain('PRO_TRIAL_REQUIRED');
+  });
+  await api.post('/api/v1/realtime/session').set('Authorization', 'Bearer ' + token()).send({}).expect(410);
+  await api.get('/api/v1/billing/entitlement').set('Authorization', 'Bearer ' + token()).expect(200).expect(reply => {
+    expect(reply.body.entitlement).toMatchObject({ aiOpenAccess: true, tier: 'FREE', hasProAccess: false });
+  });
+  jest.spyOn(supabase, 'getSupabaseAdminClient').mockReturnValue(null);
+  await api.post('/api/v1/discovery/daily-drop').set('Authorization', 'Bearer ' + token())
+    .send({}).expect(503, { message: 'For You is temporarily unavailable.' });
 });
 
 afterAll(() => {
@@ -133,30 +155,19 @@ afterEach(() => {
   clearAuthCacheForTests();
 });
 
-test('Voice admission checks access before minting and selects Gemini 4 Live even with a legacy model configured', async () => {
-  process.env.GEMINI_API_KEY = 'fixture-provider-key';
-  process.env.REALTIME_PROVIDER = 'openai';
-  process.env.GEMINI_LIVE_MODEL = 'models/legacy-model';
+test('Legacy voice endpoints require access and cannot mint a provider session', async () => {
   jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(paidEntitlement);
-  jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota').mockResolvedValue({
-    allowed: true, entitlement: paidEntitlement
-  });
-  const provider = jest.spyOn(global, 'fetch')
-    .mockResolvedValueOnce(Response.json({ error: 'private fixture provider details' }, { status: 429 }))
-    .mockResolvedValueOnce(Response.json({ name: 'fixture-ephemeral-token' }));
+  const quota = jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota');
+  const provider = jest.spyOn(global, 'fetch');
   const api = request(createApp());
-  const payload = { model: 'gemini-4-live' };
-  await api.post('/api/v1/realtime/session').send(payload).expect(401);
+  for (const endpoint of ['/api/v1/realtime/session', '/api/v1/realtime/admission']) {
+    await api.post(endpoint).send({}).expect(401);
+    await api.post(endpoint).set('Authorization', 'Bearer ' + token()).send({})
+      .expect('Cache-Control', 'private, no-store')
+      .expect(410, { code: 'VOICE_CLIENT_UPGRADE_REQUIRED', error: 'Use TuneMind Voice in the updated app.' });
+  }
   expect(provider).not.toHaveBeenCalled();
-  await api.post('/api/v1/realtime/session').set('Authorization', 'Bearer ' + token())
-    .send(payload).expect(502, { code: 'AI_PROVIDER_BUSY', error: 'Voice is at capacity. Try again in a moment.' });
-  const response = await api.post('/api/v1/realtime/session').set('Authorization', 'Bearer ' + token())
-    .send(payload).expect(200);
-  expect(response.body).toMatchObject({ provider: 'gemini', model: 'models/gemini-4-live' });
-  expect(provider.mock.calls.map(([destination]) => String(destination))).toEqual(
-    Array(2).fill('https://generativelanguage.googleapis.com/v1alpha/auth_tokens')
-  );
-  expect(response.headers['cache-control']).toBe('private, no-store');
+  expect(quota).not.toHaveBeenCalled();
 });
 
 test('growth requires a bearer token and selects only its owner', async () => {

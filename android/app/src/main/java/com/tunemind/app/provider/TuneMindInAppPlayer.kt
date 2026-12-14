@@ -162,6 +162,12 @@ object TuneMindInAppPlayer {
 
     fun isPlaying(): Boolean = _isPlayingFlow.value && (runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false))
 
+    internal fun lowerVolumeForVoiceReply(): () -> Unit {
+        val player = mediaPlayer
+        runCatching { player?.setVolume(0.22f, 0.22f) }
+        return { runCatching { player?.setVolume(1f, 1f) } }
+    }
+
     fun hasActiveTrack(): Boolean = _hasActiveTrackFlow.value && mediaPlayer != null
 
     fun setOnTrackCompletedListener(
@@ -288,7 +294,20 @@ object TuneMindInAppPlayer {
         context: Context,
         query: String = "",
         limit: Int = 80
-    ): List<LocalAudioMatch> {
+    ): List<LocalAudioMatch> = readLocalAudioLibrary(context, query, limit).map { it.track }
+
+    internal data class PhoneAudioCandidate(val track: LocalAudioMatch, val quality: PhoneAudioMetadataMatch.Quality)
+
+    internal fun searchPhoneAudio(context: Context, title: String, artist: String, limit: Int = 4): List<PhoneAudioCandidate> =
+        readLocalAudioLibrary(context, "", limit, PhoneAudioMetadataMatch(title, artist))
+
+    private fun readLocalAudioLibrary(
+        context: Context,
+        query: String,
+        limit: Int,
+        metadataMatch: PhoneAudioMetadataMatch? = null
+    ): List<PhoneAudioCandidate> {
+        if (limit <= 0) return emptyList()
         if (!PermissionUtils.hasAudioStoragePermission(context)) return emptyList()
         val cleanQuery = query.trim().lowercase()
         return try {
@@ -310,7 +329,7 @@ object TuneMindInAppPlayer {
                 "${MediaStore.Audio.Media.DATE_ADDED} DESC"
             ) ?: return emptyList()
 
-            val results = mutableListOf<LocalAudioMatch>()
+            val results = mutableListOf<PhoneAudioCandidate>()
             cursor.use { c ->
                 val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
                 val titleIdx = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
@@ -318,7 +337,7 @@ object TuneMindInAppPlayer {
                 val albumIdx = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
                 val durIdx = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
 
-                while (c.moveToNext() && results.size < limit) {
+                while ((metadataMatch != null || results.size < limit) && c.moveToNext()) {
                     if (idIdx == -1 || titleIdx == -1) continue
                     val fileTitle = c.getString(titleIdx)?.trim().orEmpty()
                     if (fileTitle.isBlank()) continue
@@ -334,8 +353,14 @@ object TuneMindInAppPlayer {
                         if (!hay.contains(cleanQuery)) continue
                     }
 
+                    val quality = if (metadataMatch == null) PhoneAudioMetadataMatch.Quality.EXACT
+                        else metadataMatch.score(fileTitle, fileArtist) ?: continue
+                    val index = results.indexOfFirst { it.quality < quality }.let { if (it < 0) results.size else it }
+                    if (index >= limit) continue
                     val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(idIdx))
-                    results.add(LocalAudioMatch(uri, fileTitle, fileArtist, fileAlbum, durMs))
+                    results.add(index, PhoneAudioCandidate(LocalAudioMatch(uri, fileTitle, fileArtist, fileAlbum, durMs), quality))
+                    if (results.size > limit) results.removeAt(limit)
+                    if (results.size == limit && results.last().quality == PhoneAudioMetadataMatch.Quality.EXACT) break
                 }
             }
             results

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="voice_phone_audio_started">Playing %1$s from Phone Audio.</string>
     <string name="app_name">TuneMind</string>
     <string name="listening_widget_name">TuneMind Listening</string>
     <string name="nav_home">Home</string>

@@ -414,7 +414,7 @@ export function createApp(): express.Express {
     res.json({
       status: 'online',
       service: 'TuneMind Cloud Brain (24/7 Online)',
-      websocket_endpoint: '/ws/stt',
+      voice_status: 'in_app',
       health_endpoint: '/health',
       privacy_endpoint: '/privacy',
       terms_endpoint: '/terms',

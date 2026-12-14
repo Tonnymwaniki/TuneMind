@@ -96,6 +96,7 @@ object BackendEndpointManager {
     }
 
     fun getActiveHttpBaseUrl(context: Context): String {
+        if (BuildConfig.DEBUG && BuildConfig.TUNEMIND_USB_BACKEND) return "http://127.0.0.1:3000"
         val custom = getCustomBaseUrl(context)
         if (custom.isNotBlank() && custom.startsWith("https://") && !custom.contains(".loca.lt")) {
             return custom
