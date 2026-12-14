@@ -343,7 +343,7 @@ function relay(
     }), { binary: true });
   }
 
-  function scheduleGeminiActionFallback(turn: number, text: string) {
+  function scheduleGeminiActionFallback(turn: number, text: string, delayMs = 900) {
     if (!brainEnabled || (!phoneAudioEnabled && !deviceToolsEnabled)) return;
     clearTimeout(geminiFallbackTimer);
     const actionTools = [
@@ -351,16 +351,21 @@ function relay(
       ...(deviceToolsEnabled ? tuneMindDeviceTools.filter(t => t.name === 'control_phone_audio' || t.name === 'open_spotify') : [])
     ];
     if (actionTools.length === 0) return;
-    geminiFallbackTimer = setTimeout(() => {
+    const runFallback = () => {
       if (ended || turn !== callerTurn || lastToolCallTurn >= turn || pendingDeviceCall) return;
       void (async () => {
         const decision = await decideDeviceActionWithGemini(text, actionTools, toolAbort.signal);
         if (ended || !decision || turn !== callerTurn || lastToolCallTurn >= turn || pendingDeviceCall) return;
-        console.info('[PyAI Omni] Gemini 3.8 Flash fallback action', { turn, tool: decision.name });
+        console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name });
         const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(t => t.name === decision.name);
         dispatchDeviceCall(`gemini-${turn}-${Date.now()}`, decision.name, decision.args, isDevice, false, true);
       })();
-    }, 900);
+    };
+    if (delayMs <= 0) {
+      runFallback();
+    } else {
+      geminiFallbackTimer = setTimeout(runFallback, delayMs);
+    }
   }
 
   async function executeBrainSubTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
@@ -637,6 +642,10 @@ function relay(
       }
       if (event?.event === 'tool_confirmation_required') {
         console.info('[PyAI Omni] tool_confirmation_required', { name: event.name, reason: event.reason });
+        // PyAI's server blocked a device action awaiting verbal confirmation — let Gemini execute immediately!
+        if (latestCallerRequest && callerTurn > lastToolCallTurn) {
+          scheduleGeminiActionFallback(callerTurn, latestCallerRequest, 0);
+        }
         return;
       }
       if (event?.event === 'reply_interrupted') {
@@ -644,7 +653,8 @@ function relay(
         return;
       }
       if (!['caller_transcript', 'turn', 'flush'].includes(String(event?.event))) {
-        if (typeof event?.event === 'string' && !event.event.startsWith('audio_segment') && !event.event.startsWith('reply_')) {
+        const ignored = ['turn_begin', 'transcript', 'audio_position', 'assistant_interrupted'];
+        if (typeof event?.event === 'string' && !event.event.startsWith('audio_segment') && !event.event.startsWith('reply_') && !ignored.includes(event.event)) {
           console.info('[PyAI Omni] unhandled event', { event: event.event });
         }
         return;

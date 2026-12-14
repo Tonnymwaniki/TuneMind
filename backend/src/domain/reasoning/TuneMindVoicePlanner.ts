@@ -1,10 +1,46 @@
 import { getGeminiApiKey } from './GeminiAdapter';
 
 const FLASH_MODEL = 'gemini-3.8-flash';
-const GENERATE_URL = `https://generativelanguage.googleapis.com/v1beta/models/${FLASH_MODEL}:generateContent`;
+const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-flash-lite-latest'] as const;
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GENERATE_URL = `${GEMINI_BASE}/${FLASH_MODEL}:generateContent`;
 const PLANNING_DEADLINE_MS = 3300;
-const BRAIN_DEADLINE_MS = 6500;
+const BRAIN_DEADLINE_MS = 7500;
 const BRAIN_MAX_ROUNDS = 3;
+
+async function postGeminiWithFallback(
+  apiKey: string,
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+  logTag: string
+): Promise<{ response: Response; model: string } | null> {
+  for (const model of GEMINI_FALLBACK_MODELS) {
+    const genCfg = { ...((payload.generationConfig as Record<string, unknown>) ?? {}) };
+    if (model === 'gemini-3.8-flash') {
+      genCfg.thinkingConfig = { thinkingLevel: 'LOW' };
+    } else {
+      delete genCfg.thinkingConfig;
+    }
+    try {
+      const response = await fetch(`${GEMINI_BASE}/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        signal,
+        body: JSON.stringify({ ...payload, generationConfig: genCfg })
+      });
+      if (response.ok) {
+        if (model !== FLASH_MODEL) console.info(logTag, { fallbackModel: model });
+        return { response, model };
+      }
+      console.info(logTag, { model, httpStatus: response.status });
+      await response.body?.cancel().catch(() => {});
+      if (![404, 429, 500, 502, 503, 504].includes(response.status)) return null;
+    } catch {
+      if (signal.aborted) return null;
+    }
+  }
+  return null;
+}
 
 type ReadTool = { name: string; description: string };
 export type BrainToolDeclaration = {
@@ -102,36 +138,24 @@ export async function askTuneMindBrain(
 
   try {
     for (let round = 0; round < BRAIN_MAX_ROUNDS; round++) {
-      const response = await fetch(GENERATE_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        signal: deadline,
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{
-              text: [
-                'You are TuneMind’s music reasoning brain (Gemini 3.8 Flash) supporting a live voice assistant.',
-                `The listener’s local time zone is ${timeZone}.`,
-                'Reason naturally about what the listener is asking and call whichever read-only tools you need.',
-                'Synthesize a concise, natural, factually grounded answer (1–3 short spoken sentences) using only retrieved facts and verified music knowledge.',
-                'Never claim you started playback or modified settings—only answer questions and report facts.'
-              ].join(' ')
-            }]
-          },
-          contents,
-          tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
-          generationConfig: {
-            maxOutputTokens: 320,
-            thinkingConfig: { thinkingLevel: 'LOW' }
-          }
-        })
-      });
-      if (!response.ok) {
-        console.info('[TuneMind Voice Brain] Gemini request failed', { httpStatus: response.status, round });
-        await response.body?.cancel().catch(() => {});
-        return { status: 'brain_unavailable' };
-      }
-      const data = await response.json() as {
+      const attempt = await postGeminiWithFallback(apiKey, {
+        systemInstruction: {
+          parts: [{
+            text: [
+              'You are TuneMind’s music reasoning brain supporting a live voice assistant.',
+              `The listener’s local time zone is ${timeZone}.`,
+              'Reason naturally about what the listener is asking and call whichever read-only tools you need.',
+              'Synthesize a concise, natural, factually grounded answer (1–3 short spoken sentences) using only retrieved facts and verified music knowledge.',
+              'Never claim you started playback or modified settings—only answer questions and report facts.'
+            ].join(' ')
+          }]
+        },
+        contents,
+        tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
+        generationConfig: { maxOutputTokens: 320 }
+      }, deadline, '[TuneMind Voice Brain] Gemini request');
+      if (!attempt) return { status: 'brain_unavailable' };
+      const data = await attempt.response.json() as {
         candidates?: Array<{
           content?: {
             parts?: Array<{
@@ -187,37 +211,25 @@ export async function decideDeviceActionWithGemini(
     parameters: sanitizeSchemaForGemini(tool.parameters)
   }));
   try {
-    const response = await fetch(GENERATE_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{
-            text: [
-              'You are TuneMind’s autonomous device action brain.',
-              'Read the listener’s natural spoken transcript (ignore speech-to-text typos, stutters, or restarts).',
-              'If the listener is asking to play a song (specific or random/any) from their phone, files, or downloads, call play_phone_audio (omit title and artist for any/random song).',
-              'If the listener is asking to pause, resume, stop, or seek the current song, call control_phone_audio.',
-              'If the listener is asking to open or search/play something on Spotify, call open_spotify.',
-              'If the listener is NOT asking to perform any of those device actions (e.g. greeting, chatting, asking a question, or saying NOT to play), do NOT call any tool — just reply "no_action".'
-            ].join(' ')
-          }]
-        },
-        contents: [{ role: 'user', parts: [{ text: utterance.slice(0, 600) }] }],
-        tools: [{ functionDeclarations }],
-        generationConfig: {
-          maxOutputTokens: 160,
-          thinkingConfig: { thinkingLevel: 'LOW' }
-        }
-      })
-    });
-    if (!response.ok) {
-      console.info('[TuneMind Voice Gemini] action decision failed', { httpStatus: response.status });
-      await response.body?.cancel().catch(() => {});
-      return null;
-    }
-    const body = await response.json() as {
+    const attempt = await postGeminiWithFallback(apiKey, {
+      systemInstruction: {
+        parts: [{
+          text: [
+            'You are TuneMind’s autonomous device action brain.',
+            'Read the listener’s natural spoken transcript (ignore speech-to-text typos, stutters, or restarts).',
+            'If the listener is asking to play a song (specific or random/any) from their phone, files, or downloads, call play_phone_audio. Omit title and artist when they ask for a random or any song, or if they only mention a broad vibe/category rather than a specific song title.',
+            'If the listener is asking to pause, resume, stop, or seek the current song, call control_phone_audio.',
+            'If the listener is asking to open or search/play something on Spotify, call open_spotify.',
+            'If the listener is NOT asking to perform any of those device actions (e.g. greeting, chatting, asking a question, or saying NOT to play), do NOT call any tool — just reply "no_action".'
+          ].join(' ')
+        }]
+      },
+      contents: [{ role: 'user', parts: [{ text: utterance.slice(0, 600) }] }],
+      tools: [{ functionDeclarations }],
+      generationConfig: { maxOutputTokens: 160 }
+    }, AbortSignal.any([signal, AbortSignal.timeout(4500)]), '[TuneMind Voice Gemini] action decision');
+    if (!attempt) return null;
+    const body = await attempt.response.json() as {
       candidates?: Array<{
         content?: {
           parts?: Array<{ functionCall?: { name?: string; args?: Record<string, unknown> } }>;
