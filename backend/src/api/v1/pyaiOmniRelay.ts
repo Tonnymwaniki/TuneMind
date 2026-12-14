@@ -50,8 +50,8 @@ function playbackWords(text: string): string {
   return text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-const SPEECH_RESTART = /^(?:(?:i(?= (?:i|to|too|uh+|um+|play|put|start)\b|$)|to|too|uh+|um+|erm+|ah+|hmm+|well|sorry|okay|ok|actually|please|hi|hey|hello|tune\s*(?:in\s+)?mind)(?: |$))+/;
-const PLAY_COMMAND = /^(?:(?:(?:can|could|would|will) you|i want you to|please|go ahead and) )*(?:play|start playing|put on|(?:i want to|i d like to|let me) (?:hear|listen to))\b/;
+const SPEECH_RESTART = /^(?:(?:i(?= (?:i|to|too|uh+|um+|play|put|start)\b|$)|to|too|uh+|um+|erm+|ah+|hmm+|well|sorry|okay|ok|actually|please|hi|hey|hello|yo|yeah|yes|now|so|just|let s|tune\s*(?:in\s+)?mind)(?: |$))+/;
+const PLAY_COMMAND = /^(?:(?:(?:can|could|would|will) (?:you|we)|i want you to|please|go ahead and|just) )*(?:play|start playing|put on|(?:i want to|i d like to|let me) (?:hear|listen to))\b/;
 const LOCAL_AUDIO = /\b(?:local (?:files|music|audio|library)|phone (?:files|music|audio|library)|(?:my|the) (?:files|downloads)|(?:on|from) (?:my|the|this) (?:phone|device))\b/;
 const UNSPECIFIED_TRACK = /^(?:(?:for )?me |us )?(?:anything|something|(?:some |any )?music|(?:a|any|some) (?:random )?(?:songs?|tracks?)|one of my songs)\b/;
 const LOCAL_SOURCE_ONLY = /^(?:from|on|in) (?:(?:my|the|this|a) )?(?:files|downloads|phone|device|(?:local|phone) (?:files|music|audio|library))(?: please)?$/;
@@ -417,9 +417,9 @@ function relay(
         pendingPlayback = undefined;
         reply({ result: { success: true, status: 'outcome_unavailable' } });
         if (!device) console.info('[PyAI Omni] Phone Audio', { turn, tool: name, status: 'outcome_unavailable' });
-      }, 4200);
+      }, 6500);
       pendingPlayback = {
-        id, toolName: name, turn, deadline: Date.now() + 4200, timer,
+        id, toolName: name, turn, deadline: Date.now() + 6500, timer,
         resolvingPlayback: search && pickFromPhone
       };
       if (!device) console.info('[PyAI Omni] Phone Audio', {
@@ -523,7 +523,7 @@ function relay(
           return [{ title, artist: playbackField(fields.artist, 120), match }];
         }) : [];
       const playbackSearch = !resolvingPlayback && toolName === PHONE_AUDIO_SEARCH_TOOL.name &&
-        turn === callerTurn && playbackIntent.requested && playbackIntent.local;
+        turn === callerTurn && playbackIntent.requested && !playbackIntent.otherPlayer;
       let resultStatus: string = status;
       if (playbackSearch && status === 'matches') {
         const exact = candidates.filter(candidate => candidate.match === 'exact');
@@ -537,7 +537,7 @@ function relay(
           console.info('[PyAI Omni] Phone Audio', { turn, tool: toolName, status: 'unique_match_sent_for_playback' });
           client.send(control({
             event: 'phone_audio_request', call_id: id, title: best[0].title, artist: best[0].artist,
-            deadline_ms: Math.min(3000, remainingMs)
+            deadline_ms: Math.min(5500, remainingMs)
           }), { binary: true });
           return;
         }
@@ -624,16 +624,20 @@ function relay(
         console.info('[PyAI Omni] tool confirmation pending', { turn: callerTurn, tool: event.name });
       }
       if (event?.event === 'caller_transcript' || (event?.event === 'turn' && event.role === 'user')) resetIdle();
-      if (event?.event === 'caller_transcript' && event.final === true &&
+      if (event?.event === 'caller_transcript' &&
           typeof event.turn === 'number' && Number.isSafeInteger(event.turn)) {
-        firstCallerTurnMs ??= Math.round(performance.now() - start);
-        if (event.turn >= callerTurn) {
-          callerTurn = event.turn;
-          latestCallerRequest = playbackField(event.text, 600);
-          playbackIntent = classifyPhoneAudioPlayback(latestCallerRequest);
-          if (playbackIntent.local) console.info('[PyAI Omni] Phone Audio', {
-            turn: callerTurn, status: playbackIntent.requested ? 'play_requested' : 'no_play_request'
-          });
+        const isFinal = event.final === true;
+        if (isFinal) firstCallerTurnMs ??= Math.round(performance.now() - start);
+        if (event.turn > callerTurn || (isFinal && event.turn >= callerTurn)) {
+          const text = playbackField(event.text, 600);
+          if (text) {
+            callerTurn = event.turn;
+            latestCallerRequest = text;
+            playbackIntent = classifyPhoneAudioPlayback(latestCallerRequest);
+            if (isFinal && playbackIntent.local) console.info('[PyAI Omni] Phone Audio', {
+              turn: callerTurn, status: playbackIntent.requested ? 'play_requested' : 'no_play_request'
+            });
+          }
         }
       }
       if (event?.event === 'reply_interrupted') {

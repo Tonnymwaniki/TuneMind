@@ -378,6 +378,9 @@ class RealtimeVoiceAgent(context: Context) {
                                 "caller_transcript" -> {
                                     if (phoneAudioStatus != null) return
                                     val text = event.optString("text").take(4_000)
+                                    if (text.isNotBlank()) {
+                                        lastSpeechAt.set(SystemClock.elapsedRealtime())
+                                    }
                                     if (text.isNotBlank() && event.optBoolean("final")) {
                                         requestCompleted = false
                                         sleepJob?.cancel()
@@ -406,11 +409,13 @@ class RealtimeVoiceAgent(context: Context) {
                                     if (id.isBlank() || id.length > 160) return
                                     val title = event.optString("title").trim().take(180)
                                     val artist = event.optString("artist").trim().take(120)
+                                    val isSearch = event.optBoolean("search")
+                                    Log.i(TAG, "Phone Audio request search=$isSearch title='${title.take(40)}' artist='${artist.take(30)}'")
                                     val command = if (title.isBlank() && artist.isBlank()) TuneMindPlaybackCommand.PickPhoneAudio
                                         else TuneMindPlaybackCommand.PhoneAudio(title, artist)
                                     _uiState.value = _uiState.value.copy(activeToolStatus = "Checking Phone Audio…")
-                                    if (event.optBoolean("search")) searchPhoneAudio(sock, id, title, artist)
-                                    else handleSpokenPlayback(sock, command, id, event.optLong("deadline_ms", 3000L))
+                                    if (isSearch) searchPhoneAudio(sock, id, title, artist)
+                                    else handleSpokenPlayback(sock, command, id, event.optLong("deadline_ms", 5500L))
                                 }
                                 "device_tool_request" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
                                     runDeviceTool(sock, event)
@@ -605,10 +610,10 @@ class RealtimeVoiceAgent(context: Context) {
         sock: WebSocket,
         command: TuneMindPlaybackCommand,
         callId: String? = null,
-        startWindowMs: Long = 3000L
+        startWindowMs: Long = 5500L
     ) {
         if (devicePlaybackJob?.isActive == true) return
-        val expiresAt = android.os.SystemClock.elapsedRealtime() + startWindowMs.coerceIn(0L, 3000L)
+        val expiresAt = android.os.SystemClock.elapsedRealtime() + startWindowMs.coerceIn(0L, 6000L)
         devicePlaybackJob = scope.launch {
             val canReadAudio = PermissionUtils.hasAudioStoragePermission(appContext)
             val candidates = if (canReadAudio && callId != null && command is TuneMindPlaybackCommand.PhoneAudio) {
@@ -617,10 +622,13 @@ class RealtimeVoiceAgent(context: Context) {
             val strongest = candidates.firstOrNull()?.quality
             val confident = candidates.filter { it.quality == strongest &&
                 it.quality != com.tunemind.app.provider.PhoneAudioMetadataMatch.Quality.SUGGESTION }
+            val distinctConfident = confident.distinctBy {
+                "${it.track.title.trim().lowercase()}::${it.track.artist.trim().lowercase()}"
+            }
             val local = if (canReadAudio) when (command) {
                 is TuneMindPlaybackCommand.PhoneAudio -> if (callId == null) {
                     TuneMindInAppPlayer.findMatchingLocalAudio(appContext, command.title, command.artist, exactOnly = true)
-                } else if (command.title.isBlank()) confident.randomOrNull()?.track else confident.singleOrNull()?.track
+                } else if (command.title.isBlank()) distinctConfident.randomOrNull()?.track else distinctConfident.singleOrNull()?.track
                 TuneMindPlaybackCommand.PickPhoneAudio ->
                     TuneMindInAppPlayer.queryLocalAudioLibrary(appContext, limit = 80).randomOrNull()
                 else -> null
@@ -709,6 +717,7 @@ class RealtimeVoiceAgent(context: Context) {
                             }
                         }
                     }
+                    Log.i(TAG, "Phone Audio playback outcome=$outcome candidates=${candidates.size} matched=${local != null}")
                     _uiState.value = _uiState.value.copy(liveTranscript = status, activeToolStatus = "")
                     if (callId != null) sendPhoneAudioResult(
                         sock, callId, outcome,
@@ -881,6 +890,9 @@ class RealtimeVoiceAgent(context: Context) {
                     }
                     updateMeter = !updateMeter
 
+                    if (rms > 0.08f && _uiState.value.phase == RealtimePhase.LISTENING) {
+                        lastSpeechAt.set(capturedAt)
+                    }
                     if (rms > 0f) {
                         everHeardNonZero = true
                         zeroFrameStreak = 0
@@ -1081,7 +1093,7 @@ class RealtimeVoiceAgent(context: Context) {
         waitingForChoice = false
         requestCompleted = false
         micTiming?.let { timing ->
-            Log.i(TAG, "Voice capture timing micReadyMs=${timing.microphoneReadyMs}, providerReadyMs=${timing.providerReadyMs}, " +
+            Log.i(TAG, "Voice capture timing phase=$finalPhase error=${error ?: "none"} micReadyMs=${timing.microphoneReadyMs}, providerReadyMs=${timing.providerReadyMs}, " +
                 "firstSendMs=${timing.firstSendMs}, firstAcceptedMs=${timing.firstAcceptedMs}, firstReplyMs=${timing.firstReplyMs}, " +
                 "maxQueueAgeMs=${timing.maxQueueAgeMs}, sentFrames=${timing.sentFrames}")
         }
