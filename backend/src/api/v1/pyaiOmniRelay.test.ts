@@ -304,29 +304,15 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     hostedProvider.send(control({ event: 'configured' }));
     await hostedReady;
 
-    // Mock Gemini 3.8 Flash: Round 1 requests read_listening_history; Round 2 returns natural answer
-    let geminiCallCount = 0;
-    flashRequest = jest.spyOn(global, 'fetch').mockImplementation(async () => {
-      geminiCallCount++;
-      if (geminiCallCount === 1) {
-        return new Response(JSON.stringify({
-          candidates: [{
-            content: {
-              role: 'model',
-              parts: [{ functionCall: { name: 'read_listening_history', args: { period: 'today' } } }]
-            }
-          }]
-        }), { status: 200 });
-      }
-      return new Response(JSON.stringify({
-        candidates: [{
-          content: {
-            role: 'model',
-            parts: [{ text: 'You played Fixture track by Fixture artist twice today.' }]
-          }
-        }]
-      }), { status: 200 });
-    });
+    // Single-round fast Gemini 3.5 Flash-Lite: Round 0 calls read_listening_history -> returns structured facts straight to PyAI!
+    flashRequest = jest.spyOn(global, 'fetch').mockImplementationOnce(async () => new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ functionCall: { name: 'read_listening_history', args: { period: 'today' } } }]
+        }
+      }]
+    }), { status: 200 }));
 
     const brainResult = once(hostedProvider, 'message');
     hostedProvider.send(control({
@@ -341,17 +327,20 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
       call_id: 'brain-1',
       result: {
         success: true,
-        completed: true,
-        message: 'You played Fixture track by Fixture artist twice today.'
+        read_listening_history: {
+          verifiedPlays: 2,
+          recent: [{ title: 'Fixture track', artist: 'Fixture artist' }],
+          success: true
+        }
       }
     });
-    expect(flashRequest).toHaveBeenCalledTimes(2);
+    expect(flashRequest).toHaveBeenCalledTimes(1);
     const [firstUrl, firstOptions] = flashRequest.mock.calls[0];
-    expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
+    expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
     expect(firstOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
 
-    // Single-Driver Deferred Spotify: Gemini calls open_spotify in Round 1 -> backend sends deferred_device_action
-    // to Android and returns immediately (skipping slow Round 2!) so PyAI speaks cleanly well inside its timeout.
+    // Single-Driver Deferred Spotify: Gemini calls open_spotify in Round 0 -> backend sends deferred_device_action
+    // to Android and returns immediately (~0.6s!) so PyAI speaks cleanly well inside its 5s timeout.
     flashRequest.mockImplementationOnce(async () => new Response(JSON.stringify({
       candidates: [{
         content: {
@@ -381,8 +370,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
       call_id: 'brain-spotify',
       result: {
         success: true,
-        completed: true,
-        message: 'Spotify is ready for Drake. Tap Play in Spotify.'
+        answer: 'Spotify is ready for Drake. Tap Play in Spotify.'
       }
     });
 

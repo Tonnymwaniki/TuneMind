@@ -181,7 +181,7 @@ function relay(
 ) {
   const start = performance.now();
   const inputSamplesPerMs = inputSampleRate / 1000;
-  const maxAudioBufferBytes = inputSampleRate * 2 * 6; // Rolling 6-second PCM clip for native Gemini audio hearing.
+  const maxAudioBufferBytes = inputSampleRate * 2 * 4; // Rolling 4-second PCM clip for fast native Gemini audio hearing.
   const recentAudioChunks: Buffer[] = [];
   let recentAudioBytes = 0;
   let upstreamOpenedAt: number | undefined;
@@ -531,12 +531,14 @@ function relay(
         if (ended) return;
         awaitingSpeech.set(id, { name, sent: performance.now() });
         const wireResult = result.status === 'answered'
-          ? { success: true, completed: true, message: result.answer }
-          : { success: true, status: result.status };
+          ? { success: true, answer: result.answer }
+          : result.status === 'data_ready'
+            ? { success: true, ...result.data }
+            : { success: false, status: result.status };
         reply({ result: wireResult });
         console.info('[PyAI Omni] Gemini unified brain', {
           status: result.status,
-          toolsUsed: result.status === 'answered' ? result.toolsUsed : [],
+          toolsUsed: result.status === 'brain_unavailable' ? [] : result.toolsUsed,
           heardAudio: Boolean(wavB64),
           durationMs: Math.round(performance.now() - startedAt)
         });

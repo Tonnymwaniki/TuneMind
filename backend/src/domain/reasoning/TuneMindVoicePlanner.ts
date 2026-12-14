@@ -4,7 +4,7 @@ const FLASH_MODEL = 'gemini-3.8-flash';
 // All 4 models verified live (HTTP 200) on TuneMind's Gemini API key.
 const GEMINI_BRAIN_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'] as const;
 // Fast, lowest-cost chain for lightweight action routing (~300ms, preserves $5 key budget).
-const GEMINI_FAST_ACTION_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-lite-latest'] as const;
+const GEMINI_FAST_ACTION_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-lite-latest'] as const;
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GENERATE_URL = `${GEMINI_BASE}/${FLASH_MODEL}:generateContent`;
 const PLANNING_DEADLINE_MS = 3300;
@@ -159,11 +159,15 @@ export async function askTuneMindBrain(
   signal: AbortSignal,
   knownMusicContext = '',
   audioWavBase64?: string
-): Promise<{ status: 'answered'; answer: string; toolsUsed: string[] } | { status: 'brain_unavailable' }> {
+): Promise<
+  | { status: 'answered'; answer: string; toolsUsed: string[] }
+  | { status: 'data_ready'; data: Record<string, unknown>; toolsUsed: string[] }
+  | { status: 'brain_unavailable' }
+> {
   const apiKey = getGeminiApiKey();
   const trimmed = question.trim().slice(0, 600);
   if (!apiKey || (!trimmed && !audioWavBase64)) return { status: 'brain_unavailable' };
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(9500)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(4400)]);
   const allowedTools = new Set(tools.map(t => t.name));
   const functionDeclarations = tools.map(tool => ({
     name: tool.name,
@@ -181,103 +185,100 @@ export async function askTuneMindBrain(
   const toolsUsed: string[] = [];
 
   try {
-    for (let round = 0; round < BRAIN_MAX_ROUNDS; round++) {
-      // Round 0 uses Gemini 3.8 Flash for deep reasoning + WAV audio understanding;
-      // Round 1+ uses ultra-fast Gemini 3.5 Flash-Lite (~400ms) to synthesize the spoken answer well inside PyAI's timeout.
-      const roundModels = round === 0 ? GEMINI_BRAIN_MODELS : GEMINI_FAST_ACTION_MODELS;
-      const attempt = await postGeminiWithFallback(apiKey, {
-        systemInstruction: {
-          parts: [{
-            text: [
-              'You are TuneMind’s unified music intelligence brain supporting a live voice assistant. Think independently and naturally — never bias toward local files unless the listener wants their phone library.',
-              `The listener’s local time zone is ${timeZone}.`,
-              audioWavBase64
-                ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
-                : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
-              knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
-              'Choose and call whichever tools are needed: on-device listening records (read_local_listening_stats for most-played songs/artists all-time or recent — prefer this first for personal record questions!), synced stats/Song Cards/For You, TuneMind playlists (read_playlists, create_playlist, add_to_playlist), global catalog/charts/lyrics, Fresh/Resting Vault, streaks, archived Wraps, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
-              'For artist-only requests (like "play a Rihanna song on Spotify" or "play a One Direction song from my files"), execute open_spotify or play_phone_audio directly with that artist/query — never stall asking "which song?".',
-              'If play_phone_audio finds no match, naturally offer to open it on Spotify.',
-              'Synthesize a concise, natural, factually grounded spoken reply (1–2 short sentences) using only real tool results.'
-            ].filter(Boolean).join(' ')
-          }]
-        },
-        contents,
-        tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
-        generationConfig: { maxOutputTokens: 280 }
-      }, deadline, '[TuneMind Voice Brain] Gemini request', roundModels);
-      if (!attempt) return { status: 'brain_unavailable' };
-      const data = await attempt.response.json() as {
-        candidates?: Array<{
-          content?: {
-            parts?: Array<{
-              text?: string;
-              thought?: boolean;
-              functionCall?: { name?: string; args?: Record<string, unknown> };
-            }>;
-          };
-        }>;
-      };
-      const parts = data.candidates?.[0]?.content?.parts ?? [];
-      const calls = parts.filter(p => p.functionCall && typeof p.functionCall.name === 'string');
-      if (calls.length === 0) {
-        const answer = parts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text ?? '').join('').trim();
-        if (!answer) return { status: 'brain_unavailable' };
-        return { status: 'answered', answer: answer.slice(0, 800), toolsUsed };
-      }
+    // Single-round ultra-fast execution on Gemini 3.5 Flash-Lite (~600ms) so total time stays ~1s
+    // (well inside PyAI Omni's ~5s client-tool timeout). Read tool results return structured facts
+    // straight to PyAI's voice LLM to speak naturally without a slow Round 2!
+    const attempt = await postGeminiWithFallback(apiKey, {
+      systemInstruction: {
+        parts: [{
+          text: [
+            'You are TuneMind’s unified music intelligence brain supporting a live voice assistant. Think independently and naturally — never bias toward local files unless the listener wants their phone library.',
+            `The listener’s local time zone is ${timeZone}.`,
+            audioWavBase64
+              ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
+              : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
+            knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
+            'Choose and call whichever tools are needed: on-device listening records (read_local_listening_stats for most-played songs/artists all-time or recent — prefer this first for personal record questions!), synced stats/Song Cards/For You, TuneMind playlists (read_playlists, create_playlist, add_to_playlist), global catalog/charts/lyrics, Fresh/Resting Vault, streaks, archived Wraps, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
+            'For artist-only requests (like "play a Rihanna song on Spotify" or "play a One Direction song from my files"), execute open_spotify or play_phone_audio directly with that artist/query — never stall asking "which song?".',
+            'If no tool is needed (general music knowledge question), answer concisely in 1–2 short spoken sentences.'
+          ].filter(Boolean).join(' ')
+        }]
+      },
+      contents,
+      tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
+      generationConfig: { maxOutputTokens: 220 }
+    }, deadline, '[TuneMind Voice Brain] Gemini request', GEMINI_FAST_ACTION_MODELS);
+    if (!attempt) return { status: 'brain_unavailable' };
+    const data = await attempt.response.json() as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            text?: string;
+            thought?: boolean;
+            functionCall?: { name?: string; args?: Record<string, unknown> };
+          }>;
+        };
+      }>;
+    };
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const calls = parts.filter(p => p.functionCall && typeof p.functionCall.name === 'string');
+    if (calls.length === 0) {
+      const answer = parts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text ?? '').join('').trim();
+      if (!answer) return { status: 'brain_unavailable' };
+      return { status: 'answered', answer: answer.slice(0, 800), toolsUsed };
+    }
 
-      contents.push({ role: 'model', parts: parts as Array<Record<string, unknown>> });
-      let fastActionMessage: string | undefined;
-      const results = await Promise.all(calls.slice(0, 4).map(async part => {
-        const name = part.functionCall!.name!;
-        const args = part.functionCall!.args && typeof part.functionCall!.args === 'object' ? part.functionCall!.args : {};
-        if (!allowedTools.has(name)) {
-          return { functionResponse: { name, response: { error: 'Tool unavailable' } } };
+    let fastActionMessage: string | undefined;
+    const toolOutputs: Record<string, unknown> = {};
+    await Promise.all(calls.slice(0, 3).map(async part => {
+      const name = part.functionCall!.name!;
+      const args = part.functionCall!.args && typeof part.functionCall!.args === 'object' ? part.functionCall!.args : {};
+      if (!allowedTools.has(name)) return;
+      toolsUsed.push(name);
+      try {
+        const output = await executeTool(name, args, deadline) as Record<string, unknown>;
+        toolOutputs[name] = output;
+        if (name === 'open_spotify' && output.status === 'queued_after_speech') {
+          const q = typeof output.query === 'string' && output.query.trim() ? output.query.trim() : '';
+          fastActionMessage = q
+            ? `Spotify is ready for ${q}. Tap Play in Spotify.`
+            : 'Spotify is ready on your phone. Tap Play there.';
+        } else if (name === 'play_phone_audio' && output.status === 'playing') {
+          const t = typeof output.title === 'string' ? output.title.trim() : '';
+          const a = typeof output.artist === 'string' ? output.artist.trim() : '';
+          fastActionMessage = t
+            ? `Playing ${t}${a ? ` by ${a}` : ''} from your Phone Audio.`
+            : 'Playing from your Phone Audio.';
+        } else if (name === 'control_queue' && output.status === 'applied') {
+          const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+          const t = typeof facts.title === 'string' ? facts.title.trim() : '';
+          fastActionMessage = t ? `Now playing ${t}.` : 'Switched track.';
+        } else if (name === 'create_playlist' && output.status === 'applied') {
+          const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+          const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
+          const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
+          fastActionMessage = count > 0
+            ? `Created playlist ${pName} with ${count} ${count === 1 ? 'song' : 'songs'}.`
+            : `Created playlist ${pName}.`;
+        } else if (name === 'add_to_playlist' && output.status === 'applied') {
+          const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+          const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
+          const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
+          fastActionMessage = `Added to ${pName}. It now has ${count} ${count === 1 ? 'song' : 'songs'}.`;
+        } else if (name === 'control_phone_audio' && output.status === 'applied') {
+          const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+          const act = typeof facts.action === 'string' ? facts.action : 'updated';
+          fastActionMessage = `Playback ${act}d.`;
         }
-        toolsUsed.push(name);
-        try {
-          const output = await executeTool(name, args, deadline) as Record<string, unknown>;
-          if (name === 'open_spotify' && output.status === 'queued_after_speech') {
-            const q = typeof output.query === 'string' && output.query.trim() ? output.query.trim() : '';
-            fastActionMessage = q
-              ? `Spotify is ready for ${q}. Tap Play in Spotify.`
-              : 'Spotify is ready on your phone. Tap Play there.';
-          } else if (name === 'play_phone_audio' && output.status === 'playing') {
-            const t = typeof output.title === 'string' ? output.title.trim() : '';
-            const a = typeof output.artist === 'string' ? output.artist.trim() : '';
-            fastActionMessage = t
-              ? `Playing ${t}${a ? ` by ${a}` : ''} from your Phone Audio.`
-              : 'Playing from your Phone Audio.';
-          } else if (name === 'control_queue' && output.status === 'applied') {
-            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
-            const t = typeof facts.title === 'string' ? facts.title.trim() : '';
-            fastActionMessage = t ? `Now playing ${t}.` : 'Switched track.';
-          } else if (name === 'create_playlist' && output.status === 'applied') {
-            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
-            const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
-            const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
-            fastActionMessage = count > 0
-              ? `Created playlist ${pName} with ${count} ${count === 1 ? 'song' : 'songs'}.`
-              : `Created playlist ${pName}.`;
-          } else if (name === 'add_to_playlist' && output.status === 'applied') {
-            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
-            const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
-            const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
-            fastActionMessage = `Added to ${pName}. It now has ${count} ${count === 1 ? 'song' : 'songs'}.`;
-          } else if (name === 'control_phone_audio' && output.status === 'applied') {
-            const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
-            const act = typeof facts.action === 'string' ? facts.action : 'updated';
-            fastActionMessage = `Playback ${act}d.`;
-          }
-          return { functionResponse: { name, response: output } };
-        } catch {
-          return { functionResponse: { name, response: { error: 'Lookup temporarily unavailable' } } };
-        }
-      }));
-      if (fastActionMessage) {
-        return { status: 'answered', answer: fastActionMessage, toolsUsed };
+      } catch {
+        toolOutputs[name] = { error: 'Lookup temporarily unavailable' };
       }
-      contents.push({ role: 'user', parts: results });
+    }));
+    if (fastActionMessage) {
+      return { status: 'answered', answer: fastActionMessage, toolsUsed };
+    }
+    if (Object.keys(toolOutputs).length > 0) {
+      return { status: 'data_ready', data: toolOutputs, toolsUsed };
     }
     return { status: 'brain_unavailable' };
   } catch {
