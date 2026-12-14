@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -49,6 +50,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
@@ -649,6 +651,7 @@ fun AgentCompanionOverlay(
     realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
     isRealtimeMicCapturing: Boolean = false,
     activeToolStatus: String = "",
+    voiceToolSteps: List<com.tunemind.app.domain.voice.VoiceToolStep> = emptyList(),
     selectedModeTab: AgentModeTab = AgentModeTab.CHAT,
     onSelectModeTab: (AgentModeTab) -> Unit = {},
     chatMessages: List<com.tunemind.app.domain.voice.AgentChatMessage> = emptyList(),
@@ -1006,14 +1009,69 @@ fun AgentCompanionOverlay(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        if (voiceStatus.isNotBlank() && voiceStatus != stateLabel) {
+                        // Live Tool Activity Indicator (shows tools working cleanly — NO raw spoken scripts!)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = voiceToolSteps.isNotEmpty()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .widthIn(max = 310.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(glassFill)
+                                    .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                voiceToolSteps.forEach { step ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (step.isDone) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = primaryAccent,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                color = primaryAccent,
+                                                strokeWidth = 1.8.dp,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = if (step.isDone) step.label.removeSuffix("…") else step.label,
+                                            color = if (step.isDone) colors.secondaryText else colors.primaryText,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (step.isDone) FontWeight.Normal else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Only show non-script status prompts when idle, error, or playback handoff — never raw conversation transcripts
+                        val showStatusPrompt = voiceToolSteps.isEmpty() &&
+                            voiceStatus.isNotBlank() &&
+                            voiceStatus != stateLabel &&
+                            (realtimePhase == null ||
+                                realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.IDLE ||
+                                realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.ERROR ||
+                                realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.MUSIC_FOLLOW_UP)
+                        if (showStatusPrompt) {
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = voiceStatus,
                                 color = colors.secondaryText,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,
                                 textAlign = TextAlign.Center,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 310.dp)
                             )

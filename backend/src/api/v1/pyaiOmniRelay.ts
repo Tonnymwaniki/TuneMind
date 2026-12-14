@@ -60,6 +60,95 @@ const PLAYBACK_STATUSES = ['playing', 'permission_required', 'no_match', 'ambigu
 const SEARCH_STATUSES = ['matches', 'permission_required', 'no_match', 'empty_library', 'start_failed'] as const;
 const DEVICE_STATUSES = ['found', 'missing', 'applied', 'unavailable', 'invalid_request'] as const;
 
+const VOICE_TOOL_LABELS: Record<string, string> = {
+  thinking: 'Thinking with TuneMind…',
+  read_local_listening_stats: 'Checking listening records…',
+  read_top_songs: 'Checking top songs…',
+  read_top_artists: 'Checking top artists…',
+  read_listening_history: 'Reading listening history…',
+  read_listening_patterns: 'Analyzing listening patterns…',
+  read_artist_journey: 'Checking artist journey…',
+  compare_listening_periods: 'Comparing listening periods…',
+  find_forgotten_songs: 'Finding forgotten tracks…',
+  read_fresh_and_resting: 'Checking Fresh & Resting Vault…',
+  manage_vault_song: 'Updating Resting Vault…',
+  read_local_song_card: 'Loading Song Card…',
+  read_song_card: 'Loading Song Card…',
+  search_personal_songs: 'Searching your library…',
+  read_playlists: 'Checking your playlists…',
+  create_playlist: 'Saving playlist…',
+  add_to_playlist: 'Adding to playlist…',
+  play_playlist: 'Loading playlist…',
+  play_local_mix: 'Queueing local mix…',
+  play_phone_audio: 'Starting Phone Audio…',
+  search_phone_audio: 'Searching phone files…',
+  control_phone_audio: 'Updating playback…',
+  control_queue: 'Switching track…',
+  open_spotify: 'Preparing Spotify…',
+  read_now_playing: 'Checking Now Playing…',
+  read_device_status: 'Checking device playback…',
+  read_daily_insights_and_streaks: 'Checking daily streak…',
+  read_archived_wrap: 'Loading Wrap summary…',
+  read_existing_for_you: 'Checking For You picks…',
+  search_global_songs_and_charts: 'Searching global catalog…',
+  read_local_time: 'Checking local time…',
+  describe_tunemind_capabilities: 'Checking TuneMind tools…'
+};
+
+function friendlyToolLabel(name: string): string {
+  return VOICE_TOOL_LABELS[name] ?? 'Working with TuneMind…';
+}
+
+function extractVoiceTurnCards(
+  toolsUsed: string[],
+  rawData: Record<string, unknown> | undefined
+): { playlist_name?: string; tracks: Array<{ title: string; artist: string }>; tools: string[] } | null {
+  if (!rawData) return null;
+  const tracks: Array<{ title: string; artist: string }> = [];
+  const seen = new Set<string>();
+  let playlistName: string | undefined;
+
+  const pushTrack = (t: unknown, a: unknown) => {
+    const title = cleanText(t, 160);
+    if (!title) return;
+    const artist = cleanText(a, 120);
+    const key = `${title.toLowerCase()}|${artist.toLowerCase()}`;
+    if (seen.add(key) && tracks.length < 8) {
+      tracks.push({ title, artist });
+    }
+  };
+
+  for (const val of Object.values(rawData)) {
+    if (!val || typeof val !== 'object') continue;
+    const obj = val as Record<string, unknown>;
+    const facts = (obj.facts && typeof obj.facts === 'object' ? obj.facts : obj) as Record<string, unknown>;
+    if (!playlistName && typeof facts.playlist_name === 'string' && facts.playlist_name.trim()) {
+      playlistName = cleanText(facts.playlist_name, 120);
+    }
+    for (const arrKey of ['items', 'tracks', 'songs', 'matches', 'entries']) {
+      const list = facts[arrKey];
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (item && typeof item === 'object') {
+            const rec = item as Record<string, unknown>;
+            pushTrack(rec.title, rec.artist);
+          }
+        }
+      }
+    }
+    if (typeof facts.title === 'string' && facts.title.trim()) {
+      pushTrack(facts.title, facts.artist);
+    }
+  }
+
+  if (tracks.length === 0 && !playlistName) return null;
+  return {
+    ...(playlistName ? { playlist_name: playlistName } : {}),
+    tracks,
+    tools: toolsUsed.map(t => friendlyToolLabel(t).replace(/…$/, ''))
+  };
+}
+
 function cleanText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
 }
@@ -150,7 +239,8 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             toolsEnabled && ['2', '3'].includes(String(phoneAudioVersion)),
             toolsEnabled && phoneAudioVersion === '3',
             request.headers['x-tunemind-voice-lifecycle'] === '1',
-            inputSampleRate
+            inputSampleRate,
+            request.headers['x-tunemind-voice-ui'] === '1'
           );
         } catch {
           busy = false;
@@ -177,7 +267,8 @@ function relay(
   phoneSearchEnabled = false,
   deviceToolsEnabled = false,
   deviceManagesIdle = false,
-  inputSampleRate = 24000
+  inputSampleRate = 24000,
+  voiceUiEnabled = false
 ) {
   const start = performance.now();
   const inputSamplesPerMs = inputSampleRate / 1000;
@@ -240,6 +331,12 @@ function relay(
   let latestCallerRequest = '';
   const recentTurns: Array<{ turn: number; text: string }> = [];
   const recentBrainNotes: string[] = [];
+  const priorChatContext: string[] = [];
+
+  function emitVoiceUi(payload: object) {
+    if (!voiceUiEnabled || ended || client.readyState !== WebSocket.OPEN) return;
+    client.send(control(payload), { binary: true });
+  }
   let pendingDeviceCall: {
     id: string;
     toolName: string;
@@ -408,13 +505,16 @@ function relay(
 
   function buildRecentSessionContext(): string {
     const sections: string[] = [];
+    if (priorChatContext.length > 0) {
+      sections.push(`Prior TuneMind Chat thread:\n${priorChatContext.slice(-6).join('\n')}`);
+    }
     if (recentTurns.length > 0) {
       sections.push(recentTurns.slice(-4).map(t => `Listener turn ${t.turn}: ${t.text}`).join('\n'));
     }
     if (recentBrainNotes.length > 0) {
       sections.push(recentBrainNotes.slice(-3).join('\n'));
     }
-    return sections.join('\n').slice(0, 900);
+    return sections.join('\n').slice(0, 1400);
   }
 
   function recordBrainNote(turn: number, note: string) {
@@ -430,6 +530,17 @@ function relay(
   }
 
   async function executeBrainSubTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
+    emitVoiceUi({ event: 'tool_progress', tool: name, label: friendlyToolLabel(name), state: 'running' });
+    let outcome: object;
+    try {
+      outcome = await executeBrainSubToolCore(name, args, signal);
+    } finally {
+      emitVoiceUi({ event: 'tool_progress', tool: name, label: friendlyToolLabel(name), state: 'done' });
+    }
+    return outcome;
+  }
+
+  async function executeBrainSubToolCore(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
     // Device & playback tools executed inside the unified Gemini brain
     if (phoneAudioEnabled && name === PHONE_AUDIO_TOOL.name) {
       return runDeviceCallAsync(name, args, false, false);
@@ -560,15 +671,51 @@ function relay(
       }
       inFlight++;
       const startedAt = performance.now();
+      const capturedToolOutputs: Record<string, unknown> = {};
+      const capturedCreateTracks: Array<{ title: string; artist: string }> = [];
+      let capturedCreatePlaylistName: string | undefined;
+      emitVoiceUi({ event: 'tool_progress', tool: 'thinking', label: friendlyToolLabel('thinking'), state: 'running' });
       try {
         const result = await askTuneMindBrain(
-          question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal, buildKnownMusicContext(), wavB64, sessionContext
+          question, timeZone, brainCatalog,
+          async (subName, subArgs, subSignal) => {
+            if (subName === 'create_playlist') {
+              if (typeof subArgs.name === 'string') capturedCreatePlaylistName = cleanText(subArgs.name, 120);
+              if (Array.isArray(subArgs.tracks)) {
+                for (const item of subArgs.tracks) {
+                  if (item && typeof item === 'object') {
+                    const rec = item as Record<string, unknown>;
+                    const t = cleanText(rec.title, 160);
+                    if (t) capturedCreateTracks.push({ title: t, artist: cleanText(rec.artist, 120) });
+                  }
+                }
+              }
+            }
+            const out = await executeBrainSubTool(subName, subArgs, subSignal);
+            capturedToolOutputs[subName] = out;
+            return out;
+          },
+          toolAbort.signal, buildKnownMusicContext(), wavB64, sessionContext
         );
         if (ended) return;
+        emitVoiceUi({ event: 'tool_progress', tool: 'thinking', label: friendlyToolLabel('thinking'), state: 'done' });
         if (result.status === 'answered') {
           recordBrainNote(callerTurn, `${result.toolsUsed.join(',') || 'answer'} -> ${result.answer}`);
         } else if (result.status === 'data_ready') {
           recordBrainNote(callerTurn, `${result.toolsUsed.join(',')} -> ${JSON.stringify(result.data).slice(0, 380)}`);
+        }
+        if (voiceUiEnabled && result.status !== 'brain_unavailable') {
+          const cards = extractVoiceTurnCards(result.toolsUsed, result.status === 'data_ready' ? result.data : capturedToolOutputs);
+          if (capturedCreateTracks.length > 0) {
+            emitVoiceUi({
+              event: 'voice_turn_cards',
+              ...(capturedCreatePlaylistName ? { playlist_name: capturedCreatePlaylistName } : {}),
+              tracks: capturedCreateTracks.slice(0, 8),
+              tools: result.toolsUsed.map(t => friendlyToolLabel(t).replace(/…$/, ''))
+            });
+          } else if (cards) {
+            emitVoiceUi({ event: 'voice_turn_cards', ...cards });
+          }
         }
         awaitingSpeech.set(id, { name, sent: performance.now() });
         const wireResult = result.status === 'answered'
@@ -653,9 +800,20 @@ function relay(
         }
         upstream.send(frame, { binary: true });
       }
-    } else if (configured && pendingDeviceCall && frame[0] === CONTROL) {
+    } else if (configured && frame[0] === CONTROL) {
       const outcome = readControl(frame);
-      if (!outcome || outcome.call_id !== pendingDeviceCall.id) return;
+      if (outcome?.type === 'chat_context' && Array.isArray(outcome.messages)) {
+        priorChatContext.length = 0;
+        for (const entry of outcome.messages.slice(-6)) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const role = rec.role === 'user' ? 'User' : 'TuneMind';
+          const text = cleanText(rec.text, 280);
+          if (text) priorChatContext.push(`${role}: ${text}`);
+        }
+        return;
+      }
+      if (!pendingDeviceCall || !outcome || outcome.call_id !== pendingDeviceCall.id) return;
       const { id, toolName, isDeviceTool, onComplete, timer } = pendingDeviceCall;
       if (outcome.type !== (isDeviceTool ? 'device_tool_result' : 'phone_audio_result')) return;
       const validStatuses = isDeviceTool
@@ -801,6 +959,11 @@ function relay(
       if (event?.event === 'reply_interrupted') {
         console.info('[PyAI Omni] reply_interrupted', { turn: callerTurn });
         if (client.readyState === WebSocket.OPEN) client.send(control({ event: 'flush' }), { binary: true });
+        return;
+      }
+      if (event?.event === 'transcript' && typeof event.text === 'string') {
+        const spoken = cleanText(event.text, 800);
+        if (spoken) emitVoiceUi({ event: 'assistant_transcript', text: spoken });
         return;
       }
       if (!['caller_transcript', 'turn', 'flush', 'reply_generation_done', 'audio_segment_done', 'turn_begin'].includes(String(event?.event))) {

@@ -558,6 +558,55 @@ class AgentVoiceManager(
         startNewChat()
     }
 
+    @Synchronized
+    fun recordRealtimeVoiceTurn(
+        isUser: Boolean,
+        text: String,
+        tracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
+        playlistName: String? = null,
+        reasoningSteps: List<String> = emptyList()
+    ) {
+        val clean = text.trim().take(1200)
+        if (clean.isBlank() || clearingChatHistory) return
+        val session = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(context).sessionFlow.value
+        val activeOwner = session.userId.takeIf { session.isSupabaseAuthenticated && it.isNotBlank() }
+        if (activeOwner == null || activeOwner != chatOwner) return
+        val now = System.currentTimeMillis()
+        val last = _chatMessagesFlow.value.lastOrNull()
+        if (last != null && last.isUser == isUser && last.text.equals(clean, ignoreCase = true) && (now - last.timestampMs) < 3_500L) {
+            return
+        }
+        val cleanTracks = tracks.take(8)
+        val cleanPlaylist = playlistName?.trim()?.takeIf { it.isNotBlank() }
+        _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
+            isUser = isUser,
+            text = clean,
+            reasoningSteps = reasoningSteps.take(5),
+            tracks = if (cleanPlaylist == null) cleanTracks else emptyList(),
+            playlistName = cleanPlaylist,
+            playlistTracks = if (cleanPlaylist != null) cleanTracks else emptyList(),
+            isFromVoice = true,
+            timestampMs = now
+        )
+        persistCurrentChatThread()
+    }
+
+    @Synchronized
+    fun buildRecentChatContextForVoice(maxMessages: Int = 6): List<Pair<String, String>> {
+        return _chatMessagesFlow.value.takeLast(maxMessages).mapNotNull { msg ->
+            val role = if (msg.isUser) "user" else "assistant"
+            val trackBits = (msg.tracks + msg.playlistTracks).take(5).joinToString(", ") { t ->
+                if (t.artist.isNotBlank()) "${t.title} - ${t.artist}" else t.title
+            }
+            val combined = buildString {
+                append(msg.text.trim().take(220))
+                if (!msg.playlistName.isNullOrBlank()) append(" [Playlist: ${msg.playlistName}]")
+                if (trackBits.isNotBlank()) append(" [Songs: $trackBits]")
+            }.trim().take(280)
+            if (combined.isBlank()) null else role to combined
+        }
+    }
+
     @Volatile
     private var lastUserTranscript: String = ""
 

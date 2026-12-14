@@ -1077,6 +1077,21 @@ open class MainActivity : ComponentActivity() {
         val realtimeVoiceAgent = remember(context) {
             com.tunemind.app.domain.voice.RealtimeVoiceAgent(context)
         }
+        DisposableEffect(realtimeVoiceAgent, agentVoiceManager) {
+            realtimeVoiceAgent.bindChatBridge(
+                provideContext = { agentVoiceManager.buildRecentChatContextForVoice(6) },
+                onTurnRecorded = { isUser, text, tracks, playlistName, reasoningSteps ->
+                    agentVoiceManager.recordRealtimeVoiceTurn(
+                        isUser = isUser,
+                        text = text,
+                        tracks = tracks,
+                        playlistName = playlistName,
+                        reasoningSteps = reasoningSteps
+                    )
+                }
+            )
+            onDispose { }
+        }
         val realtimeState by realtimeVoiceAgent.uiState.collectAsState()
         val orchestrator = remember(agentVoiceManager) {
             com.tunemind.app.domain.voice.AgentOrchestrator(
@@ -1150,6 +1165,19 @@ open class MainActivity : ComponentActivity() {
                 if (realtimeVoiceAgent.uiState.value.isSessionActive) realtimeVoiceAgent.stopSession()
             }
             selectedAgentModeTab = newTab
+            // 1-tap Voice entry from Chat (like ChatGPT): connect immediately when switching into Voice Mode
+            if (newTab == com.tunemind.app.ui.screens.AgentModeTab.VOICE &&
+                !realtimeVoiceAgent.uiState.value.isSessionActive
+            ) {
+                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                    agentVoiceManager.setForegroundActive(false)
+                    realtimeVoiceAgent.startSession()
+                }
+            }
         }
 
         val micPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -2295,6 +2323,7 @@ open class MainActivity : ComponentActivity() {
                         realtimePhase = if (useRealtimeUi) realtimeState.phase else null,
                         isRealtimeMicCapturing = realtimeState.isMicCapturing,
                         activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
+                        voiceToolSteps = if (realtimeState.isSessionActive) realtimeState.toolSteps else emptyList(),
                         selectedModeTab = selectedAgentModeTab,
                         onSelectModeTab = updateAgentModeTab,
                         chatMessages = chatMessages,

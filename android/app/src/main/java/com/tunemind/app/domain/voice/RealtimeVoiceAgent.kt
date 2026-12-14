@@ -69,6 +69,12 @@ enum class RealtimePhase {
     ERROR
 }
 
+data class VoiceToolStep(
+    val tool: String,
+    val label: String,
+    val isDone: Boolean = false
+)
+
 data class RealtimeVoiceUiState(
     val phase: RealtimePhase = RealtimePhase.IDLE,
     val isSessionActive: Boolean = false,
@@ -77,6 +83,7 @@ data class RealtimeVoiceUiState(
     val liveTranscript: String = "Tap the orb to talk with TuneMind",
     val activeToolName: String = "",
     val activeToolStatus: String = "",
+    val toolSteps: List<VoiceToolStep> = emptyList(),
     val lastToolSummary: String = "",
     val micEnergy: Float = 0f,
     val errorMessage: String? = null
@@ -108,6 +115,34 @@ class RealtimeVoiceAgent(context: Context) {
 
     private val appContext = context.applicationContext
     private val deviceTools = TuneMindDeviceVoiceTools(appContext)
+    @Volatile
+    private var provideChatContext: (() -> List<Pair<String, String>>)? = null
+    @Volatile
+    private var onChatTurnRecorded: ((
+        isUser: Boolean,
+        text: String,
+        tracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput>,
+        playlistName: String?,
+        reasoningSteps: List<String>
+    ) -> Unit)? = null
+
+    fun bindChatBridge(
+        provideContext: () -> List<Pair<String, String>>,
+        onTurnRecorded: (
+            isUser: Boolean,
+            text: String,
+            tracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput>,
+            playlistName: String?,
+            reasoningSteps: List<String>
+        ) -> Unit
+    ) {
+        provideChatContext = provideContext
+        onChatTurnRecorded = onTurnRecorded
+    }
+
+    private var pendingTurnTracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList()
+    private var pendingTurnPlaylistName: String? = null
+    private var pendingTurnTools: List<String> = emptyList()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -323,6 +358,7 @@ class RealtimeVoiceAgent(context: Context) {
             .header("X-TuneMind-Private-Session", AgentSettingsStore.isPrivateSessionEnabled(appContext).toString())
             .header("X-TuneMind-Phone-Audio", "3")
             .header("X-TuneMind-Voice-Lifecycle", "1")
+            .header("X-TuneMind-Voice-UI", "1")
             .header("X-TuneMind-Audio-Rate", INPUT_SAMPLE_RATE_HZ.toString())
             .build()
         webSocket = wsClient.newBuilder().followRedirects(false).build().newWebSocket(request, object : WebSocketListener() {
@@ -413,6 +449,18 @@ class RealtimeVoiceAgent(context: Context) {
                                         }
                                     }
                                     startLiveCapture(sock)
+                                    // Send active Chat thread context so Voice continues the same conversation seamlessly
+                                    runCatching {
+                                        val prior = provideChatContext?.invoke().orEmpty()
+                                        if (prior.isNotEmpty()) {
+                                            val arr = org.json.JSONArray()
+                                            prior.takeLast(6).forEach { (role, text) ->
+                                                arr.put(JSONObject().put("role", role).put("text", text.take(280)))
+                                            }
+                                            val ctxMsg = JSONObject().put("type", "chat_context").put("messages", arr)
+                                            sock.send(byteArrayOf(3).plus(ctxMsg.toString().encodeToByteArray()).toByteString())
+                                        }
+                                    }
                                 }
                                 "flush" -> {
                                     if (phoneAudioStatus != null) return
@@ -468,6 +516,73 @@ class RealtimeVoiceAgent(context: Context) {
                                         armSleep(VoiceSessionPolicy.WAITING_FOR_USER_MS)
                                     }
                                 }
+                                "tool_progress" -> {
+                                    val toolKey = event.optString("tool").trim()
+                                    val label = event.optString("label").trim()
+                                    val state = event.optString("state").trim().lowercase()
+                                    if (toolKey.isNotBlank() && label.isNotBlank()) {
+                                        val isDone = state == "done"
+                                        val current = _uiState.value.toolSteps.toMutableList()
+                                        // Replace generic "thinking" step once real tool steps begin
+                                        if (toolKey != "thinking") {
+                                            current.removeAll { it.tool == "thinking" }
+                                        }
+                                        val idx = current.indexOfFirst { it.tool == toolKey }
+                                        val updatedStep = VoiceToolStep(tool = toolKey, label = label, isDone = isDone)
+                                        if (idx >= 0) current[idx] = updatedStep else current.add(updatedStep)
+                                        val activeLabel = current.lastOrNull { !it.isDone }?.label ?: ""
+                                        _uiState.value = _uiState.value.copy(
+                                            activeToolName = if (isDone) "" else toolKey,
+                                            activeToolStatus = activeLabel,
+                                            toolSteps = current.takeLast(4)
+                                        )
+                                    }
+                                }
+                                "voice_turn_cards" -> {
+                                    val arr = event.optJSONArray("tracks")
+                                    val parsed = mutableListOf<com.tunemind.app.domain.execution.PlaylistTrackInput>()
+                                    if (arr != null) {
+                                        for (i in 0 until minOf(arr.length(), 8)) {
+                                            val obj = arr.optJSONObject(i) ?: continue
+                                            val t = obj.optString("title").trim()
+                                            if (t.isNotBlank()) {
+                                                parsed.add(
+                                                    com.tunemind.app.domain.execution.PlaylistTrackInput(
+                                                        title = t,
+                                                        artist = obj.optString("artist").trim()
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    pendingTurnTracks = parsed
+                                    pendingTurnPlaylistName = event.optString("playlist_name").trim().takeIf { it.isNotBlank() }
+                                    val toolsArr = event.optJSONArray("tools")
+                                    val toolList = mutableListOf<String>()
+                                    if (toolsArr != null) {
+                                        for (i in 0 until minOf(toolsArr.length(), 5)) {
+                                            val s = toolsArr.optString(i).trim()
+                                            if (s.isNotBlank()) toolList.add(s)
+                                        }
+                                    }
+                                    pendingTurnTools = toolList
+                                }
+                                "assistant_transcript" -> {
+                                    val spoken = event.optString("text").trim().take(1200)
+                                    if (spoken.isNotBlank()) {
+                                        val tracks = pendingTurnTracks
+                                        val plName = pendingTurnPlaylistName
+                                        val tools = pendingTurnTools
+                                        pendingTurnTracks = emptyList()
+                                        pendingTurnPlaylistName = null
+                                        pendingTurnTools = emptyList()
+                                        scope.launch(Dispatchers.IO) {
+                                            runCatching {
+                                                onChatTurnRecorded?.invoke(false, spoken, tracks, plName, tools)
+                                            }
+                                        }
+                                    }
+                                }
                                 "caller_transcript" -> {
                                     if (phoneAudioStatus != null) return
                                     val text = event.optString("text").take(4_000)
@@ -488,8 +603,19 @@ class RealtimeVoiceAgent(context: Context) {
                                                 Log.i(TAG, "First speech accepted after ${timing.firstAcceptedMs}ms")
                                             }
                                         }
+                                        pendingTurnTracks = emptyList()
+                                        pendingTurnPlaylistName = null
+                                        pendingTurnTools = emptyList()
+                                        scope.launch(Dispatchers.IO) {
+                                            runCatching {
+                                                onChatTurnRecorded?.invoke(true, text.trim(), emptyList(), null, emptyList())
+                                            }
+                                        }
                                         _uiState.value = _uiState.value.copy(
-                                            liveTranscript = "", phase = RealtimePhase.THINKING_CALLING_TOOLS
+                                            liveTranscript = "",
+                                            toolSteps = emptyList(),
+                                            activeToolStatus = "",
+                                            phase = RealtimePhase.THINKING_CALLING_TOOLS
                                         )
                                         // Guard against PyAI dropping a quiet turn: never leave UI stuck on "Preparing a reply".
                                         thinkingTimeoutJob?.cancel()
@@ -1282,12 +1408,16 @@ class RealtimeVoiceAgent(context: Context) {
         }
         abandonVoiceAudioFocus()
 
+        pendingTurnTracks = emptyList()
+        pendingTurnPlaylistName = null
+        pendingTurnTools = emptyList()
         _uiState.value = RealtimeVoiceUiState(
             phase = finalPhase,
             isSessionActive = false,
             liveTranscript = transcript,
             activeToolName = "",
             activeToolStatus = "",
+            toolSteps = emptyList(),
             lastToolSummary = _uiState.value.lastToolSummary,
             micEnergy = 0f,
             errorMessage = error
