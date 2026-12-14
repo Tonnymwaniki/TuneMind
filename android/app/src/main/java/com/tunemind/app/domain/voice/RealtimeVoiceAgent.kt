@@ -543,6 +543,15 @@ class RealtimeVoiceAgent(context: Context) {
         val name = event.optString("name")
         val args = event.optJSONObject("arguments") ?: JSONObject()
         devicePlaybackJob = scope.launch {
+            // Clean audio handoff: silence any mid-sentence voice audio BEFORE launching Spotify or switching tracks.
+            if (name == "open_spotify" || name == "control_queue") {
+                synchronized(this@RealtimeVoiceAgent) {
+                    if (sock === webSocket) {
+                        settleOrDrainJob?.cancel()
+                        stopAudioOutputTrack()
+                    }
+                }
+            }
             val result = try {
                 kotlinx.coroutines.withTimeoutOrNull(6000L) { deviceTools.execute(name, args) }
                     ?: TuneMindDeviceVoiceTools.Result("unavailable")
@@ -558,6 +567,19 @@ class RealtimeVoiceAgent(context: Context) {
                 val reply = JSONObject().put("type", "device_tool_result").put("call_id", id)
                     .put("status", result.status).put("facts", result.facts)
                 sock.send(byteArrayOf(3).plus(reply.toString().encodeToByteArray()).toByteString())
+                if (name == "open_spotify" && result.status == "applied") {
+                    stopSessionInternal(RealtimePhase.IDLE, "Opened Spotify. Tap Play there.", null)
+                } else if (name == "control_queue" && result.status == "applied") {
+                    val title = result.facts.optString("title")
+                    phoneAudioStatus = if (title.isNotBlank()) "Playing $title" else "Playing"
+                    stopMicrophoneStream()
+                    _uiState.value = _uiState.value.copy(
+                        phase = RealtimePhase.MUSIC_FOLLOW_UP,
+                        liveTranscript = phoneAudioStatus.orEmpty(),
+                        activeToolStatus = ""
+                    )
+                    armSleep(VoiceSessionPolicy.FOLLOW_UP_MS)
+                }
             }
         }
     }

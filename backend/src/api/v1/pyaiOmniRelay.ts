@@ -287,10 +287,10 @@ function relay(
         ? '4. To search, query, count, or browse the listener’s local Phone Audio library (title, artist, album, keyword, or filename), call search_phone_audio.'
         : '',
       phoneAudioEnabled
-        ? '5. Only when the listener asks to play from their phone/local files, call play_phone_audio (use query for keywords/genres/categories like "SDA", title/artist for a specific song, or omit all fields for a random song).'
+        ? '5. When the listener asks to play from their phone/local files, call play_phone_audio directly (use query for an artist/genre/category like "One Direction" or "SDA", title/artist for a specific song, or omit all fields for a random song). Never stall asking "which song?" when an artist or category is given. If no local match is found, naturally offer to open it on Spotify instead.'
         : '',
       deviceToolsEnabled
-        ? '6. When the listener wants Spotify, call open_spotify. For pause/resume/stop/seek, call control_phone_audio. For next/previous/shuffle, call control_queue. For what is currently playing across any app, call read_now_playing. For on-device Fresh/Resting Vault, call read_fresh_and_resting. For streaks and today’s activity, call read_daily_insights_and_streaks. For time/date or player status, call read_device_status.'
+        ? '6. When the listener wants Spotify (even with just an artist name like "Rihanna" or "Drake", without a specific song title), call open_spotify immediately with that artist or query — never ask "which song?" before opening Spotify. For pause/resume/stop/seek, call control_phone_audio. For next/previous/shuffle, call control_queue. For what is currently playing across any app, call read_now_playing. For on-device Fresh/Resting Vault, call read_fresh_and_resting. For streaks and today’s activity, call read_daily_insights_and_streaks. For time/date or player status, call read_device_status.'
         : ''
     ].filter(Boolean).join('\n');
     upstream.send(control({
