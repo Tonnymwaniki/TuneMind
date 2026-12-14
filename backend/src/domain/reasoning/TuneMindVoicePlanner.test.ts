@@ -36,6 +36,10 @@ test('Flash receives only permitted tools and returns a bounded read-only plan',
       candidates: [{ content: { parts: [{ text: '{"steps":[{"tool":"play_phone_audio","goal":"play"}]}' }] } }]
     }), { status: 200 }));
     expect(await planMusicRequest('Compare two music sources', tools, signal)).toEqual({ status: 'use_direct_tools' });
+
+    provider.mockResolvedValueOnce(new Response(null, { status: 429 }));
+    expect(await planMusicRequest('Compare two music sources', tools, signal))
+      .toEqual({ status: 'planner_unavailable' });
   } finally {
     provider.mockRestore();
     if (previousKey === undefined) delete process.env.GEMINI_API_KEY;

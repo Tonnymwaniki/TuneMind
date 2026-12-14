@@ -1443,6 +1443,10 @@ open class MainActivity : ComponentActivity() {
             }
 
             val toggleRealtimeVoiceOrb: () -> Unit = voice@{
+                if (realtimeVoiceAgent.uiState.value.isSessionActive) {
+                    realtimeVoiceAgent.stopSession()
+                    return@voice
+                }
                 if (!requireAiFeatureAccess()) return@voice
                 if (!showAgentCompanionScreen) {
                     selectedAgentModeTab = com.tunemind.app.ui.screens.AgentModeTab.VOICE
@@ -1454,7 +1458,7 @@ open class MainActivity : ComponentActivity() {
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
                     agentVoiceManager.setForegroundActive(false)
-                    realtimeVoiceAgent.toggleSession()
+                    realtimeVoiceAgent.startSession()
                 } else {
                     awaitingOrbPermission = true
                     micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)

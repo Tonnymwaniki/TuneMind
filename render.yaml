@@ -10,6 +10,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: TUNEMIND_VOICE_REASONING_MODEL
+        value: gemini-3.8-flash
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: ASSEMBLYAI_API_KEY

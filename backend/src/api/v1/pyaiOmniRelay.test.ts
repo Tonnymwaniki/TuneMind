@@ -11,7 +11,8 @@ const signingSecret = 'omni-relay-test-secret';
 const upstreamKey = 'fixture-key';
 const prefix = [
   'PYAI_OMNI_TEST_ENABLED', 'PYAI_OMNI_TEST_USER_ID', 'PYAI_API_KEY', 'SUPABASE_JWT_SECRET',
-  'PYAI_OMNI_ENABLED', 'PYAI_OMNI_USER_IDS', 'TUNEMIND_AI_PUBLIC_TESTING', 'TUNEMIND_PREMIUM_AI_ENABLED', 'NODE_ENV'
+  'PYAI_OMNI_ENABLED', 'PYAI_OMNI_USER_IDS', 'TUNEMIND_AI_PUBLIC_TESTING', 'TUNEMIND_PREMIUM_AI_ENABLED', 'NODE_ENV',
+  'TUNEMIND_VOICE_REASONING_MODEL', 'GEMINI_API_KEY'
 ];
 const original = Object.fromEntries(prefix.map(name => [name, process.env[name]]));
 const control = (payload: object) => Buffer.concat([Buffer.of(3), Buffer.from(JSON.stringify(payload))]);
@@ -63,7 +64,10 @@ test.each([
 
 test('allows a random local track only for an unspecified play request', () => {
   expect(classifyPhoneAudioPlayback('Play me any song from my local files.').allowsUnspecified).toBe(true);
+  expect(classifyPhoneAudioPlayback('Play for me a song from a local files.'))
+    .toMatchObject({ requested: true, local: true, allowsUnspecified: true });
   expect(classifyPhoneAudioPlayback('Play me a song called Harbor Lights from my files.').allowsUnspecified).toBe(false);
+  expect(classifyPhoneAudioPlayback('Play me a song by Harbor Lights from a local files.').allowsUnspecified).toBe(false);
 });
 
 test('relays Omni for the signed-in founder only and preserves audio and interruption frames', async () => {
@@ -84,6 +88,7 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
   await once(server, 'listening');
   const url = listeningUrl(server);
   let client: WebSocket | undefined;
+  let flashRequest: jest.SpyInstance | undefined;
   try {
     process.env.PYAI_OMNI_TEST_ENABLED = 'true';
     process.env.PYAI_OMNI_TEST_USER_ID = founder;
@@ -387,6 +392,8 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     expect(await rejection(url, regularAccount)).toBe(403);
     delete process.env.PYAI_OMNI_USER_IDS;
     process.env.TUNEMIND_AI_PUBLIC_TESTING = 'true';
+    process.env.TUNEMIND_VOICE_REASONING_MODEL = 'gemini-3.8-flash';
+    process.env.GEMINI_API_KEY = 'flash-fixture-key';
     expect(await rejection(url)).toBe(401);
     const hostedConnect = once(upstream, 'connection');
     client = new WebSocket(url, { headers: {
@@ -396,7 +403,9 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     expect(dial).toHaveBeenCalledTimes(3);
     const hostedConfig = once(hostedProvider, 'message');
     hostedProvider.send(control({ event: 'hello', audio_out: 'pcm16@24000' }));
-    await hostedConfig;
+    const [hostedConfiguration] = await hostedConfig as [Buffer];
+    expect(JSON.parse(hostedConfiguration.toString('utf8', 1)).tools)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ name: 'plan_music_request' })]));
     const hostedReady = once(client, 'message');
     hostedProvider.send(control({ event: 'configured' }));
     await hostedReady;
@@ -456,12 +465,73 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
       result: { success: true, status: 'playing', title: 'Evening Radiant', artist: 'Indigo Street' }
     }));
 
+    const anySongTools = ['play_phone_audio', 'search_phone_audio'];
+    for (const [index, name] of anySongTools.entries()) {
+      const anySongTurn = once(client, 'message');
+      hostedProvider.send(control({
+        event: 'caller_transcript', final: true, turn: 3 + index,
+        text: 'Play for me a song from a local files.'
+      }));
+      await anySongTurn;
+      const pickRequest = once(client, 'message');
+      const callId = `any-song-${index}`;
+      hostedProvider.send(control({
+        event: 'tool_call', call_id: callId, name, arguments: index ? { title: 'a local files' } : {}
+      }));
+      expect((await pickRequest)[0]).toEqual(control({
+        event: 'phone_audio_request', call_id: callId, title: '', artist: ''
+      }));
+      const picked = once(hostedProvider, 'message');
+      client.send(control({
+        type: 'phone_audio_result', call_id: callId, status: 'playing',
+        title: 'Glass Avenue', artist: 'Device artist'
+      }));
+      expect((await picked)[0]).toEqual(control({
+        type: 'tool_result', call_id: callId,
+        result: { success: true, status: 'playing', title: 'Glass Avenue', artist: 'Device artist' }
+      }));
+    }
+
+    flashRequest = jest.spyOn(global, 'fetch').mockImplementation(async (_url, _options) =>
+      new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({
+          steps: [
+            { tool: 'read_top_artists', goal: 'Find the leading artists' },
+            { tool: 'read_listening_history', goal: 'Compare with the recent listening window' }
+          ]
+        }) }] } }]
+      }), { status: 200 }));
+    const direct = once(hostedProvider, 'message');
+    hostedProvider.send(control({ event: 'tool_call', call_id: 'simple-play-plan', name: 'plan_music_request' }));
+    expect((await direct)[0]).toEqual(control({
+      type: 'tool_result', call_id: 'simple-play-plan', result: { success: true, status: 'use_direct_tools' }
+    }));
+    expect(flashRequest).not.toHaveBeenCalled();
+
+    const compareTurn = once(client, 'message');
+    hostedProvider.send(control({
+      event: 'caller_transcript', final: true, turn: 5, text: 'Compare today’s listening with my top artists this month.'
+    }));
+    await compareTurn;
+    const plan = once(hostedProvider, 'message');
+    hostedProvider.send(control({ event: 'tool_call', call_id: 'ask-flash', name: 'plan_music_request', arguments: {} }));
+    const [planFrame] = await plan as [Buffer];
+    expect(JSON.parse(planFrame.toString('utf8', 1))).toMatchObject({
+      type: 'tool_result', call_id: 'ask-flash', result: { success: true, status: 'plan_ready' }
+    });
+    expect(flashRequest).toHaveBeenCalledTimes(1);
+    const [, flashOptions] = flashRequest.mock.calls[0];
+    expect(flashOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
+    expect(flashOptions.body).not.toContain('"tool":"play_phone_audio"');
+    expect(flashOptions.body).not.toContain('Fixture track');
+
     const hostedClosed = Promise.all([
       once(client, 'close'), once(hostedProvider, 'close'), once(dial.mock.results[2].value, 'close')
     ]);
     client.send(control({ type: 'session_ending' }));
     await hostedClosed;
   } finally {
+    flashRequest?.mockRestore();
     client?.terminate();
     upstream.clients.forEach(ws => ws.terminate());
     await Promise.all([

@@ -100,6 +100,7 @@ class RealtimeVoiceAgent(context: Context) {
         private const val RELAY_READY_CACHE_MS = 25_000L
         private const val RELAY_WAKE_TIMEOUT_MS = 75_000L
         private const val PROVIDER_READY_TIMEOUT_MS = 15_000L
+        private const val SESSION_CLOSE_TIMEOUT_MS = 1_000L
     }
 
     private val appContext = context.applicationContext
@@ -170,14 +171,6 @@ class RealtimeVoiceAgent(context: Context) {
     private var restoreMusicVolume: (() -> Unit)? = null
     private var phoneAudioAnnouncementJob: Job? = null
     private var devicePlaybackJob: Job? = null
-
-    @Synchronized
-    fun toggleSession() {
-        val talkOverMusic = _uiState.value.phase == RealtimePhase.MUSIC_FOLLOW_UP
-        if (isConnectingOrActive.get()) stopSession()
-        else startSession()
-        if (talkOverMusic) startSession()
-    }
 
     suspend fun prepareConnection() {
         if (!useUsbBackend) relayIsHealthy()
@@ -532,7 +525,7 @@ class RealtimeVoiceAgent(context: Context) {
                 synchronized(this@RealtimeVoiceAgent) {
                     if (generation != sessionGeneration || _uiState.value.phase != expectedPhase) return@launch
                     if (SystemClock.elapsedRealtime() >= VoiceSessionPolicy.sleepAt(readyAt, lastSpeechAt.get(), waitMs)) {
-                        stopSession()
+                        stopSessionInternal(RealtimePhase.IDLE, "Tap the orb to talk with TuneMind", null)
                         return@launch
                     }
                 }
@@ -1066,6 +1059,9 @@ class RealtimeVoiceAgent(context: Context) {
         val oldTrack = audioTrack
         audioTrack = null
         if (oldTrack != null) {
+            synchronized(omniPlaybackLock) {
+                runCatching { oldTrack.setVolume(0f) }
+            }
             val releaseBlock = {
                 runCatching { oldTrack.pause() }
                 runCatching { oldTrack.flush() }
@@ -1118,9 +1114,19 @@ class RealtimeVoiceAgent(context: Context) {
         stopAudioOutputTrack()
         val ws = webSocket
         webSocket = null
-        runCatching {
-            ws?.send(byteArrayOf(3).plus("{\"type\":\"session_ending\"}".encodeToByteArray()).toByteString())
-            ws?.close(1000, "Session ended")
+        if (ws != null) {
+            val queuedClose = runCatching {
+                ws.send(byteArrayOf(3).plus("{\"type\":\"session_ending\"}".encodeToByteArray()).toByteString()) &&
+                    ws.close(1000, "Session ended")
+            }.getOrDefault(false)
+            if (queuedClose) {
+                scope.launch {
+                    delay(SESSION_CLOSE_TIMEOUT_MS)
+                    ws.cancel()
+                }
+            } else {
+                ws.cancel()
+            }
         }
         abandonVoiceAudioFocus()
 
