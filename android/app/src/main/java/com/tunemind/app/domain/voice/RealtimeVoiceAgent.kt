@@ -171,6 +171,7 @@ class RealtimeVoiceAgent(context: Context) {
     @Volatile private var assistantReplyGenerating = false
     @Volatile private var pendingSpotifyQuery: String? = null
     private var deferredSpotifyJob: Job? = null
+    private var thinkingTimeoutJob: Job? = null
     private var settleOrDrainJob: Job? = null
     private var phoneAudioViaRelay = false
     private var phoneAudioStatus: String? = null
@@ -332,6 +333,7 @@ class RealtimeVoiceAgent(context: Context) {
                             if (phoneAudioStatus != null) return
                             requestCompleted = false
                             sleepJob?.cancel()
+                            thinkingTimeoutJob?.cancel()
                             if (audioTrack == null) {
                                 if (runCatching { startAudioOutputTrack() }.isFailure) {
                                     stopOmniWithError("TuneMind couldn’t start voice audio. Tap the orb to retry.")
@@ -487,6 +489,21 @@ class RealtimeVoiceAgent(context: Context) {
                                         _uiState.value = _uiState.value.copy(
                                             liveTranscript = "", phase = RealtimePhase.THINKING_CALLING_TOOLS
                                         )
+                                        // Guard against PyAI dropping a quiet turn: never leave UI stuck on "Preparing a reply".
+                                        thinkingTimeoutJob?.cancel()
+                                        thinkingTimeoutJob = scope.launch {
+                                            delay(8_000L)
+                                            synchronized(this@RealtimeVoiceAgent) {
+                                                if (sock === webSocket &&
+                                                    _uiState.value.phase == RealtimePhase.THINKING_CALLING_TOOLS &&
+                                                    devicePlaybackJob?.isActive != true &&
+                                                    phoneAudioStatus == null
+                                                ) {
+                                                    _uiState.value = _uiState.value.copy(phase = RealtimePhase.LISTENING)
+                                                    armSleep(VoiceSessionPolicy.WAITING_FOR_USER_MS)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 "phone_audio_request" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
@@ -1222,6 +1239,8 @@ class RealtimeVoiceAgent(context: Context) {
         pendingSpotifyQuery = null
         deferredSpotifyJob?.cancel()
         deferredSpotifyJob = null
+        thinkingTimeoutJob?.cancel()
+        thinkingTimeoutJob = null
         micTiming?.let { timing ->
             Log.i(TAG, "Voice capture timing phase=$finalPhase error=${error ?: "none"} micReadyMs=${timing.microphoneReadyMs}, providerReadyMs=${timing.providerReadyMs}, " +
                 "firstSendMs=${timing.firstSendMs}, firstAcceptedMs=${timing.firstAcceptedMs}, firstReplyMs=${timing.firstReplyMs}, " +

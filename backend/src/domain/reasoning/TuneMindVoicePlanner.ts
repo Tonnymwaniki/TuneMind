@@ -88,7 +88,7 @@ export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string 
 
 export const askTuneMindBrainTool = {
   name: 'lookup_tunemind_music',
-  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library lookup, Spotify lookup, TuneMind playlists (view, create, add songs), all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
+  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library lookup, Spotify lookup, TuneMind playlists, all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
