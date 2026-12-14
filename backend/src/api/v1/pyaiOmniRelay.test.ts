@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import { clearAuthCacheForTests } from '../../middleware/authMiddleware';
-import { createPyAiOmniUpgrade } from './pyaiOmniRelay';
+import { classifyPhoneAudioPlayback, createPyAiOmniUpgrade } from './pyaiOmniRelay';
 
 const founder = randomUUID();
 const signingSecret = 'omni-relay-test-secret';
@@ -36,6 +36,34 @@ async function rejection(url: string, accessToken?: string): Promise<number | un
     });
   });
 }
+
+test.each([
+  'I too. Play for me a song called. Glass Avenue for my local files.',
+  'I too play Harbor Lights from my files.',
+  'I, I, uh. Play, play Harbor Lights from my phone.',
+  'Hey TuneMind, could you put on Glass Avenue from my downloads?',
+  'I want you to play Harbor Lights from my phone.',
+  'I’d like to hear Glass Avenue from my files.',
+  'Play Don’t Stop Believin’ from my local files.'
+])('recognizes a spoken playback request: %s', text => {
+  expect(classifyPhoneAudioPlayback(text)).toMatchObject({ requested: true, local: true });
+});
+
+test.each([
+  'Which songs can you play from my local files?',
+  'If I say, play Harbor Lights from my files, what do you do?',
+  'I said “play Harbor Lights from my local files” as an example.',
+  'Don’t play Harbor Lights from my files.',
+  'Play Harbor Lights from my files. Wait, don’t play it.',
+  'Play Harbor Lights on Spotify from my phone.'
+])('does not authorize Phone Audio playback: %s', text => {
+  expect(classifyPhoneAudioPlayback(text).requested).toBe(false);
+});
+
+test('allows a random local track only for an unspecified play request', () => {
+  expect(classifyPhoneAudioPlayback('Play me any song from my local files.').allowsUnspecified).toBe(true);
+  expect(classifyPhoneAudioPlayback('Play me a song called Harbor Lights from my files.').allowsUnspecified).toBe(false);
+});
 
 test('relays Omni for the signed-in founder only and preserves audio and interruption frames', async () => {
   const upstream = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -202,9 +230,15 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
       result: { success: true, status: 'matches', matches: [{ title: 'Device file', artist: 'Device artist', match: 'exact' }] }
     }));
 
+    const unexpectedPlayback = once(provider, 'message');
+    provider.send(control({ event: 'tool_call', call_id: 'browse-play', name: 'play_phone_audio', arguments: { title: 'Device file' } }));
+    expect((await unexpectedPlayback)[0]).toEqual(control({
+      type: 'tool_result', call_id: 'browse-play', result: { success: true, status: 'awaiting_play_request' }
+    }));
+
     const phoneTurn = once(client, 'message');
     provider.send(control({
-      event: 'caller_transcript', role: 'user', text: 'Play for me, Device file. My local files. A song by Device artist.',
+      event: 'caller_transcript', role: 'user', text: 'I too. Play for me a song called. Device file for my local files.',
       final: true, turn: 3
     }));
     await phoneTurn;
@@ -296,7 +330,7 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     }));
     expect((await unclearResult)[0]).toEqual(control({
       type: 'tool_result', call_id: 'unclear-title',
-      result: { success: true, status: 'matches', matches: [{ title: 'Velvet Down', artist: 'Device artist', match: 'suggestion' }] }
+      result: { success: true, status: 'awaiting_song_choice', matches: [{ title: 'Velvet Down', artist: 'Device artist', match: 'suggestion' }] }
     }));
     const awaitChoice = once(provider, 'message');
     provider.send(control({
@@ -349,9 +383,74 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     process.env.TUNEMIND_AI_PUBLIC_TESTING = 'true';
     expect(await rejection(url)).toBe(401);
     const hostedConnect = once(upstream, 'connection');
-    client = new WebSocket(url, { headers: { Authorization: `Bearer ${regularAccount}` } });
-    await Promise.all([once(client, 'open'), hostedConnect]);
+    client = new WebSocket(url, { headers: {
+      Authorization: `Bearer ${regularAccount}`, 'X-TuneMind-Phone-Audio': '3'
+    } });
+    const [[hostedProvider]] = await Promise.all([hostedConnect as Promise<[WebSocket]>, once(client, 'open')]);
     expect(dial).toHaveBeenCalledTimes(3);
+    const hostedConfig = once(hostedProvider, 'message');
+    hostedProvider.send(control({ event: 'hello', audio_out: 'pcm16@24000' }));
+    await hostedConfig;
+    const hostedReady = once(client, 'message');
+    hostedProvider.send(control({ event: 'configured' }));
+    await hostedReady;
+
+    const sentTurn = once(client, 'message');
+    hostedProvider.send(control({
+      event: 'caller_transcript', final: true, turn: 1, text: 'Play a song called Evening Radio from my phone.'
+    }));
+    await sentTurn;
+    const missingTitle = once(hostedProvider, 'message');
+    hostedProvider.send(control({ event: 'tool_call', call_id: 'lost-title', name: 'play_phone_audio', arguments: {} }));
+    expect((await missingTitle)[0]).toEqual(control({
+      type: 'tool_result', call_id: 'lost-title', result: { success: true, status: 'needs_song_details' }
+    }));
+
+    const initialRequest = once(client, 'message');
+    hostedProvider.send(control({
+      event: 'tool_call', call_id: 'mistaken-title', name: 'play_phone_audio', arguments: { title: 'Evening Radio' }
+    }));
+    expect((await initialRequest)[0]).toEqual(control({
+      event: 'phone_audio_request', call_id: 'mistaken-title', title: 'Evening Radio', artist: ''
+    }));
+    const suggestion = once(hostedProvider, 'message');
+    client.send(control({
+      type: 'phone_audio_result', call_id: 'mistaken-title', status: 'ambiguous',
+      matches: [{ title: 'Evening Radiant', artist: 'Indigo Street', match: 'suggestion' }]
+    }));
+    expect((await suggestion)[0]).toEqual(control({
+      type: 'tool_result', call_id: 'mistaken-title', result: { success: true, status: 'ambiguous',
+        matches: [{ title: 'Evening Radiant', artist: 'Indigo Street', match: 'suggestion' }] }
+    }));
+
+    const selectionTurn = once(client, 'message');
+    hostedProvider.send(control({
+      event: 'caller_transcript', final: true, turn: 2, text: 'Yes, please.'
+    }));
+    await selectionTurn;
+    const selected = once(client, 'message');
+    hostedProvider.send(control({
+      event: 'tool_call', call_id: 'confirmed-choice', name: 'play_phone_audio',
+      arguments: { title: 'Evening Radiant', artist: 'Indigo Street' }
+    }));
+    expect((await selected)[0]).toEqual(control({
+      event: 'phone_audio_request', call_id: 'confirmed-choice', title: 'Evening Radiant', artist: 'Indigo Street'
+    }));
+    const confirmedPlayback = once(hostedProvider, 'message');
+    client.send(control({
+      type: 'phone_audio_result', call_id: 'confirmed-choice', status: 'playing',
+      title: 'Evening Radiant', artist: 'Indigo Street'
+    }));
+    expect((await confirmedPlayback)[0]).toEqual(control({
+      type: 'tool_result', call_id: 'confirmed-choice',
+      result: { success: true, status: 'playing', title: 'Evening Radiant', artist: 'Indigo Street' }
+    }));
+
+    const hostedClosed = Promise.all([
+      once(client, 'close'), once(hostedProvider, 'close'), once(dial.mock.results[2].value, 'close')
+    ]);
+    client.send(control({ type: 'session_ending' }));
+    await hostedClosed;
   } finally {
     client?.terminate();
     upstream.clients.forEach(ws => ws.terminate());
