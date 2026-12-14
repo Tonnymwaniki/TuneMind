@@ -72,7 +72,7 @@ export function classifyPhoneAudioPlayback(text: string) {
   const genericTrack = subject.match(UNSPECIFIED_TRACK)?.[0];
   const remainder = subject.slice(genericTrack?.length ?? 0).trim();
   return {
-    requested, local, cancelled,
+    requested, local, cancelled, otherPlayer,
     allowsUnspecified: requested && (LOCAL_SOURCE_ONLY.test(remainder) ||
       Boolean(genericTrack && (!remainder || /^(?:please|for me)$/.test(remainder))))
   };
@@ -296,7 +296,7 @@ function relay(
           ? 'For an explicit Phone Audio playback request, call play_phone_audio and wait for its result. Omit title only if the listener asks for any song or specifies just an artist. Say playback started only if the phone returns playing. For needs_song_details, ask for the title or artist you missed. For an unclear match, ask which song they meant and use the candidates from the phone. If the phone finds nothing, explain that. Never claim a match without a device result.'
           : 'Phone Audio actions, when available, are handled locally on the device.',
         phoneSearchEnabled
-          ? 'Use search_phone_audio for questions about device songs or artists. If a search returns awaiting_song_choice, ask which of the candidates the listener meant. If a search returns playing, the device has already started the requested song. A clear match for an explicit local playback request does not need a second confirmation.'
+          ? 'Use search_phone_audio for questions about device songs or artists. If the listener specifies a different player, do not search Phone Audio or switch sources. If a search returns awaiting_song_choice, ask which of the candidates the listener meant. If a search returns playing, the device has already started the requested song. A clear match for an explicit local playback request does not need a second confirmation.'
           : '',
         'Spotify playback requires the listener to tap Play.'
       ].filter(Boolean).join('\n'),
@@ -367,6 +367,11 @@ function relay(
       } finally {
         inFlight--;
       }
+      return;
+    }
+    if ((playback || search) && playbackIntent.otherPlayer) {
+      console.info('[PyAI Omni] Phone Audio', { turn: callerTurn, tool: name, status: 'different_player_requested' });
+      reply({ result: { success: true, status: 'different_player_requested' } });
       return;
     }
     if (playback || search || device) {

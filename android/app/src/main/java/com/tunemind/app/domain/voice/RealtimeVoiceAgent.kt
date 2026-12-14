@@ -71,6 +71,7 @@ data class RealtimeVoiceUiState(
     val phase: RealtimePhase = RealtimePhase.IDLE,
     val isSessionActive: Boolean = false,
     val isMicCapturing: Boolean = false,
+    val isStreamReady: Boolean = false,
     val liveTranscript: String = "Tap the orb to talk with TuneMind",
     val activeToolName: String = "",
     val activeToolStatus: String = "",
@@ -94,8 +95,7 @@ class RealtimeVoiceAgent(context: Context) {
         private const val SAMPLE_RATE_HZ = 24_000
         private const val MIC_FRAME_MS = 20L
         private const val MIC_FRAME_BYTES = 960 // 20 ms of 24 kHz mono PCM16.
-        private const val MIC_QUEUE_FRAMES = 400 // At most eight seconds of in-memory audio.
-        private const val STARTUP_SILENCE_MS = 120L
+        private const val MIC_QUEUE_FRAMES = 75 // Brief scheduling delays, never a pre-connection recording.
         private const val ZERO_MIC_FALLBACK_MS = 1_200L
         private const val RELAY_READY_CACHE_MS = 25_000L
         private const val RELAY_WAKE_TIMEOUT_MS = 75_000L
@@ -134,7 +134,7 @@ class RealtimeVoiceAgent(context: Context) {
 
     private var recordJob: Job? = null
     private var micSendJob: Job? = null
-    private data class MicFrame(val bytes: ByteString, val capturedAt: Long, val silent: Boolean)
+    private data class MicFrame(val bytes: ByteString, val capturedAt: Long)
     private class MicTiming(val startedAt: Long) {
         var microphoneReadyMs: Long? = null
         var providerReadyMs: Long? = null
@@ -143,7 +143,6 @@ class RealtimeVoiceAgent(context: Context) {
         var firstReplyMs: Long? = null
         var maxQueueAgeMs = 0L
         var sentFrames = 0
-        var trimmedSilenceFrames = 0
     }
     private var micFrames: Channel<MicFrame>? = null
     private var micTiming: MicTiming? = null
@@ -255,12 +254,6 @@ class RealtimeVoiceAgent(context: Context) {
                     _uiState.value = _uiState.value.copy(
                         phase = if (startupRetries == 0) RealtimePhase.CONNECTING else RealtimePhase.RECONNECTING
                     )
-                    if (micFrames == null) {
-                        micFrames = Channel(MIC_QUEUE_FRAMES)
-                        requestVoiceAudioFocus()
-                        startAudioInputCapture()
-                    }
-                    if (generation != sessionGeneration) return@launch
                 }
                 val jwt = accessToken.await()
                 synchronized(this@RealtimeVoiceAgent) {
@@ -350,6 +343,7 @@ class RealtimeVoiceAgent(context: Context) {
                             val event = runCatching { JSONObject(bytes.substring(1).utf8()) }.getOrNull() ?: return
                             when (event.optString("event")) {
                                 "configured" -> {
+                                    if (providerConfigured) return
                                     providerConfigured = true
                                     providerReadyJob?.cancel()
                                     providerReadyJob = null
@@ -361,7 +355,7 @@ class RealtimeVoiceAgent(context: Context) {
                                             Log.i(TAG, "Voice provider ready after ${timing.providerReadyMs}ms, pauseMs=$pauseMs")
                                         }
                                     }
-                                    startMicrophoneStream(sock)
+                                    startLiveCapture(sock)
                                 }
                                 "flush" -> {
                                     if (phoneAudioStatus != null) return
@@ -728,25 +722,25 @@ class RealtimeVoiceAgent(context: Context) {
 
     // ─── Step 4: Bidirectional Hardware-AEC AudioRecord & AudioTrack ─────────
 
+    private fun startLiveCapture(sock: WebSocket) {
+        scope.launch {
+            synchronized(this@RealtimeVoiceAgent) {
+                if (sock !== webSocket || !providerConfigured || micFrames != null) return@launch
+                micFrames = Channel(MIC_QUEUE_FRAMES)
+                requestVoiceAudioFocus()
+                startAudioInputCapture()
+                if (sock === webSocket) startMicrophoneStream(sock)
+            }
+        }
+    }
+
     private fun startMicrophoneStream(sock: WebSocket) {
         val frames = micFrames ?: return
         val timing = micTiming ?: return
         if (micSendJob?.isActive == true) return
         micSendJob = scope.launch {
-            var nextSendAt = SystemClock.elapsedRealtime()
-            var sentNonSilentAudio = false
+            // The blocking hardware reads already pace this PCM stream.
             for (frame in frames) {
-                val now = SystemClock.elapsedRealtime()
-                // Remove only old digital silence before the first nonzero sample.
-                // Once the caller has started, keep every frame, including pauses.
-                if (!sentNonSilentAudio && frame.silent && now - frame.capturedAt > STARTUP_SILENCE_MS) {
-                    synchronized(this@RealtimeVoiceAgent) {
-                        if (sock !== webSocket || frames !== micFrames) return@launch
-                        timing.trimmedSilenceFrames++
-                    }
-                    continue
-                }
-                if (nextSendAt > now) delay(nextSendAt - now)
                 synchronized(this@RealtimeVoiceAgent) {
                     if (sock !== webSocket || frames !== micFrames) return@launch
                     if (sock.queueSize() > 128 * 1024L || !sock.send(frame.bytes)) {
@@ -759,17 +753,16 @@ class RealtimeVoiceAgent(context: Context) {
                     if (timing.firstSendMs == null) {
                         timing.firstSendMs = sentAt - timing.startedAt
                         Log.i(TAG, "First mic frame sent after ${timing.firstSendMs}ms, queuedMs=${sentAt - frame.capturedAt}")
-                        if (_uiState.value.phase == RealtimePhase.CONNECTING ||
-                            _uiState.value.phase == RealtimePhase.RECONNECTING
-                        ) {
-                            _uiState.value = _uiState.value.copy(
-                                phase = RealtimePhase.LISTENING, liveTranscript = "", activeToolStatus = ""
-                            )
-                            armSleep(VoiceSessionPolicy.WAITING_FOR_USER_MS)
-                        }
                     }
-                    sentNonSilentAudio = sentNonSilentAudio || !frame.silent
-                    nextSendAt = maxOf(nextSendAt + MIC_FRAME_MS, sentAt)
+                    if (!_uiState.value.isStreamReady) {
+                        val opening = _uiState.value.phase == RealtimePhase.CONNECTING ||
+                            _uiState.value.phase == RealtimePhase.RECONNECTING
+                        _uiState.value = if (opening) _uiState.value.copy(
+                            phase = RealtimePhase.LISTENING, isStreamReady = true,
+                            liveTranscript = "", activeToolStatus = ""
+                        ) else _uiState.value.copy(isStreamReady = true)
+                        if (opening) armSleep(VoiceSessionPolicy.WAITING_FOR_USER_MS)
+                    }
                 }
             }
         }
@@ -859,7 +852,8 @@ class RealtimeVoiceAgent(context: Context) {
         micTiming?.let { timing ->
             if (timing.microphoneReadyMs == null) timing.microphoneReadyMs = SystemClock.elapsedRealtime() - timing.startedAt
         }
-        Log.i(TAG, "Mic capture started (source=$chosenLabel, rate=${SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true})")
+        val micRoute = runCatching { rec.routedDevice?.type }.getOrNull()
+        Log.i(TAG, "Mic capture started (source=$chosenLabel, route=$micRoute, rate=${SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true})")
 
         recordJob = scope.launch {
             val frame = ByteArray(MIC_FRAME_BYTES)
@@ -909,18 +903,10 @@ class RealtimeVoiceAgent(context: Context) {
                     val tagged = ByteArray(frame.size + 1)
                     tagged[0] = 1
                     frame.copyInto(tagged, destinationOffset = 1)
-                    if (inputFrames.trySend(MicFrame(tagged.toByteString(), capturedAt, rms == 0f)).isFailure) {
+                    if (inputFrames.trySend(MicFrame(tagged.toByteString(), capturedAt)).isFailure) {
                         synchronized(this@RealtimeVoiceAgent) {
                             if (audioRecord === rec && inputFrames === micFrames) {
-                                val openingSocket = webSocket
-                                if (!providerConfigured && openingSocket != null) {
-                                    val owner = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value.userId
-                                    stopMicrophoneStream()
-                                    abandonVoiceAudioFocus()
-                                    handleConnectionFailure(openingSocket, owner, closeReason = "setup_timeout")
-                                } else {
-                                    stopOmniWithError("Voice couldn’t keep up with the microphone. Tap the orb to reconnect.")
-                                }
+                                stopOmniWithError("Voice couldn’t keep up with the microphone. Tap the orb to reconnect.")
                             }
                         }
                         return@launch
@@ -945,7 +931,7 @@ class RealtimeVoiceAgent(context: Context) {
 
     private fun stopAudioInputCapture() {
         isCapturingAudio = false
-        _uiState.value = _uiState.value.copy(isMicCapturing = false, micEnergy = 0f)
+        _uiState.value = _uiState.value.copy(isMicCapturing = false, isStreamReady = false, micEnergy = 0f)
         recordJob?.cancel()
         recordJob = null
         val oldAec = echoCanceler
@@ -1097,7 +1083,7 @@ class RealtimeVoiceAgent(context: Context) {
         micTiming?.let { timing ->
             Log.i(TAG, "Voice capture timing micReadyMs=${timing.microphoneReadyMs}, providerReadyMs=${timing.providerReadyMs}, " +
                 "firstSendMs=${timing.firstSendMs}, firstAcceptedMs=${timing.firstAcceptedMs}, firstReplyMs=${timing.firstReplyMs}, " +
-                "maxQueueAgeMs=${timing.maxQueueAgeMs}, sentFrames=${timing.sentFrames}, trimmedSilenceFrames=${timing.trimmedSilenceFrames}")
+                "maxQueueAgeMs=${timing.maxQueueAgeMs}, sentFrames=${timing.sentFrames}")
         }
         micTiming = null
         devicePlaybackJob?.cancel()

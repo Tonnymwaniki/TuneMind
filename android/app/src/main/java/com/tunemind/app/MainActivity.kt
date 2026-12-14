@@ -1123,6 +1123,14 @@ open class MainActivity : ComponentActivity() {
 
         var selectedAgentModeTab by remember { mutableStateOf(com.tunemind.app.ui.screens.AgentModeTab.CHAT) }
         var awaitingOrbPermission by remember { mutableStateOf(false) }
+        val voiceReadyHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+        LaunchedEffect(realtimeState.isStreamReady) {
+            if (realtimeState.isStreamReady && showAgentCompanionScreen &&
+                selectedAgentModeTab == com.tunemind.app.ui.screens.AgentModeTab.VOICE
+            ) {
+                voiceReadyHaptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            }
+        }
         LaunchedEffect(showAgentCompanionScreen, selectedAgentModeTab, chatOwner) {
             if (showAgentCompanionScreen && selectedAgentModeTab == com.tunemind.app.ui.screens.AgentModeTab.VOICE &&
                 chatOwner != null

@@ -525,6 +525,20 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     expect(flashOptions.body).not.toContain('"tool":"play_phone_audio"');
     expect(flashOptions.body).not.toContain('Fixture track');
 
+    const externalTurn = once(client, 'message');
+    hostedProvider.send(control({
+      event: 'caller_transcript', final: true, turn: 6,
+      text: 'Play for me a song by Harbor Lights called. Blue Sky in Spotify.'
+    }));
+    await externalTurn;
+    const wrongSource = once(hostedProvider, 'message');
+    hostedProvider.send(control({
+      event: 'tool_call', call_id: 'wrong-source', name: 'search_phone_audio', arguments: { title: 'Blue Sky' }
+    }));
+    expect((await wrongSource)[0]).toEqual(control({
+      type: 'tool_result', call_id: 'wrong-source', result: { success: true, status: 'different_player_requested' }
+    }));
+
     const hostedClosed = Promise.all([
       once(client, 'close'), once(hostedProvider, 'close'), once(dial.mock.results[2].value, 'close')
     ]);
