@@ -16,6 +16,9 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import com.tunemind.app.BuildConfig
@@ -29,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,7 +98,7 @@ class RealtimeVoiceAgent(context: Context) {
         private const val OUTPUT_SAMPLE_RATE_HZ = 24_000
         private const val MIC_FRAME_MS = 20L
         private const val MIC_FRAME_BYTES = 640 // 20 ms of 16 kHz mono PCM16 (official Android STT standard).
-        private const val MIC_QUEUE_FRAMES = 75 // Brief scheduling delays, never a pre-connection recording.
+        private const val MIC_QUEUE_FRAMES = 75 // Brief scheduling delays; real-time paced capture starts on configured.
         private const val ZERO_MIC_FALLBACK_MS = 1_200L
         private const val RELAY_READY_CACHE_MS = 25_000L
         private const val RELAY_WAKE_TIMEOUT_MS = 75_000L
@@ -164,6 +168,7 @@ class RealtimeVoiceAgent(context: Context) {
     private var requestCompleted = false
     private val lastSpeechAt = AtomicLong(0L)
     @Volatile private var isCapturingAudio = false
+    @Volatile private var assistantReplyGenerating = false
     private var settleOrDrainJob: Job? = null
     private var phoneAudioViaRelay = false
     private var phoneAudioStatus: String? = null
@@ -172,7 +177,26 @@ class RealtimeVoiceAgent(context: Context) {
     private var devicePlaybackJob: Job? = null
 
     suspend fun prepareConnection() {
+        val auth = TuneMindAuthSessionManager.getInstance(appContext)
+        scope.launch { runCatching { auth.ensureFreshAccessToken() } }
         if (!useUsbBackend) relayIsHealthy()
+    }
+
+    private fun pulseReadyHaptic() {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+            if (!vibrator.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(20L, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        }
     }
 
     private suspend fun relayIsHealthy(): Boolean = healthCheckLock.withLock {
@@ -226,6 +250,7 @@ class RealtimeVoiceAgent(context: Context) {
             phase = RealtimePhase.CONNECTING, isSessionActive = true,
             liveTranscript = "Connecting…"
         )
+        assistantReplyGenerating = false
         connectToRelay(owner)
     }
 
@@ -363,6 +388,7 @@ class RealtimeVoiceAgent(context: Context) {
                                 "flush" -> {
                                     if (phoneAudioStatus != null) return
                                     requestCompleted = false
+                                    assistantReplyGenerating = false
                                     settleOrDrainJob?.cancel()
                                     synchronized(omniPlaybackLock) {
                                         omniPlaybackEpoch.incrementAndGet()
@@ -370,6 +396,12 @@ class RealtimeVoiceAgent(context: Context) {
                                     }
                                     _uiState.value = _uiState.value.copy(phase = RealtimePhase.LISTENING)
                                     armSleep(VoiceSessionPolicy.WAITING_FOR_USER_MS)
+                                }
+                                "turn_begin" -> if (phoneAudioStatus == null) {
+                                    assistantReplyGenerating = true
+                                }
+                                "reply_generation_done" -> {
+                                    assistantReplyGenerating = false
                                 }
                                 "waiting_for_song_choice" -> {
                                     waitingForChoice = true
@@ -543,10 +575,33 @@ class RealtimeVoiceAgent(context: Context) {
         val name = event.optString("name")
         val args = event.optJSONObject("arguments") ?: JSONObject()
         devicePlaybackJob = scope.launch {
-            // If TuneMind is mid-sentence before launching Spotify, let it finish speaking cleanly (up to 2.5s)
-            // instead of colliding and cutting off the voice!
-            if (name == "open_spotify" && _uiState.value.phase == RealtimePhase.SPEAKING) {
-                waitUntilAudioDrained(maxWaitMs = 2_500L)
+            // Strict speech-then-execute order for Spotify: wait for PyAI's official reply_generation_done
+            // AND full AudioTrack hardware drain before opening Spotify so speech never collides or cuts off.
+            if (name == "open_spotify") {
+                val startWait = SystemClock.elapsedRealtime()
+                while (!assistantReplyGenerating &&
+                    _uiState.value.phase == RealtimePhase.THINKING_CALLING_TOOLS &&
+                    SystemClock.elapsedRealtime() - startWait < 900L
+                ) {
+                    delay(40L)
+                }
+                if (assistantReplyGenerating || _uiState.value.phase == RealtimePhase.SPEAKING) {
+                    val genDeadline = SystemClock.elapsedRealtime() + 5_500L
+                    while (assistantReplyGenerating && isConnectingOrActive.get() &&
+                        SystemClock.elapsedRealtime() < genDeadline
+                    ) {
+                        delay(40L)
+                    }
+                    waitUntilAudioDrained(maxWaitMs = 3_500L)
+                }
+                synchronized(this@RealtimeVoiceAgent) {
+                    if (sock === webSocket) {
+                        phoneAudioStatus = "Opened Spotify. Tap Play there."
+                        stopMicrophoneStream()
+                        settleOrDrainJob?.cancel()
+                        stopAudioOutputTrack()
+                    }
+                }
             }
             if (name == "control_queue") {
                 synchronized(this@RealtimeVoiceAgent) {
@@ -557,7 +612,7 @@ class RealtimeVoiceAgent(context: Context) {
                 }
             }
             val result = try {
-                kotlinx.coroutines.withTimeoutOrNull(6000L) { deviceTools.execute(name, args) }
+                kotlinx.coroutines.withTimeoutOrNull(9_000L) { deviceTools.execute(name, args) }
                     ?: TuneMindDeviceVoiceTools.Result("unavailable")
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -743,10 +798,12 @@ class RealtimeVoiceAgent(context: Context) {
     private fun startLiveCapture(sock: WebSocket) {
         scope.launch {
             synchronized(this@RealtimeVoiceAgent) {
-                if (sock !== webSocket || !providerConfigured || micFrames != null) return@launch
-                micFrames = Channel(MIC_QUEUE_FRAMES)
-                requestVoiceAudioFocus()
-                startAudioInputCapture()
+                if (sock !== webSocket || !providerConfigured) return@launch
+                if (micFrames == null) {
+                    micFrames = Channel(MIC_QUEUE_FRAMES, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                    requestVoiceAudioFocus()
+                    startAudioInputCapture()
+                }
                 if (sock === webSocket) startMicrophoneStream(sock)
             }
         }
@@ -779,7 +836,10 @@ class RealtimeVoiceAgent(context: Context) {
                             phase = RealtimePhase.LISTENING, isStreamReady = true,
                             liveTranscript = "", activeToolStatus = ""
                         ) else _uiState.value.copy(isStreamReady = true)
-                        if (opening) armSleep(VoiceSessionPolicy.WAITING_FOR_USER_MS)
+                        if (opening) {
+                            pulseReadyHaptic()
+                            armSleep(VoiceSessionPolicy.WAITING_FOR_USER_MS)
+                        }
                     }
                 }
             }
@@ -1038,7 +1098,7 @@ class RealtimeVoiceAgent(context: Context) {
             val headFrames = runCatching { tr.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
             val writtenFrames = totalFramesWritten.get()
             val remainingFrames = writtenFrames - headFrames
-            if (playbackChannel.isEmpty && remainingFrames <= 480L) {
+            if (!assistantReplyGenerating && playbackChannel.isEmpty && remainingFrames <= 480L) {
                 break
             }
             delay(60L)
@@ -1104,6 +1164,7 @@ class RealtimeVoiceAgent(context: Context) {
         sleepJob = null
         waitingForChoice = false
         requestCompleted = false
+        assistantReplyGenerating = false
         micTiming?.let { timing ->
             Log.i(TAG, "Voice capture timing phase=$finalPhase error=${error ?: "none"} micReadyMs=${timing.microphoneReadyMs}, providerReadyMs=${timing.providerReadyMs}, " +
                 "firstSendMs=${timing.firstSendMs}, firstAcceptedMs=${timing.firstAcceptedMs}, firstReplyMs=${timing.firstReplyMs}, " +

@@ -22,7 +22,7 @@ const TURN_PAUSE_MS = 750;
 const SESSION_MS = 180_000;
 const IDLE_MS = 45_000;
 const CONNECT_MS = 10_000;
-const DEVICE_TOOL_TIMEOUT_MS = 7_000;
+const DEVICE_TOOL_TIMEOUT_MS = 10_000;
 const ESTIMATED_USD_PER_MINUTE = 0.05;
 const ENDING = control({ type: 'session_ending' });
 
@@ -771,8 +771,8 @@ function relay(
         if (client.readyState === WebSocket.OPEN) client.send(control({ event: 'flush' }), { binary: true });
         return;
       }
-      if (!['caller_transcript', 'turn', 'flush'].includes(String(event?.event))) {
-        const ignored = ['turn_begin', 'transcript', 'audio_position', 'assistant_interrupted'];
+      if (!['caller_transcript', 'turn', 'flush', 'reply_generation_done', 'turn_begin'].includes(String(event?.event))) {
+        const ignored = ['transcript', 'audio_position', 'assistant_interrupted'];
         if (typeof event?.event === 'string' && !event.event.startsWith('audio_segment') && !event.event.startsWith('reply_') && !ignored.includes(event.event)) {
           console.info('[PyAI Omni] unhandled event', { event: event.event });
         }
