@@ -12,6 +12,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
@@ -127,6 +128,7 @@ class RealtimeVoiceAgent(context: Context) {
     @Volatile
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private var recordJob: Job? = null
@@ -758,7 +760,7 @@ class RealtimeVoiceAgent(context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun startAudioInputCapture(
-        preferredSource: Int = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        preferredSource: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
         allowFallback: Boolean = true
     ) {
         stopAudioInputCapture()
@@ -769,11 +771,11 @@ class RealtimeVoiceAgent(context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(MIC_FRAME_BYTES * 8)
 
-        val candidateSources = if (preferredSource == MediaRecorder.AudioSource.VOICE_RECOGNITION) {
+        val candidateSources = if (preferredSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
             listOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION",
                 MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
-                MediaRecorder.AudioSource.MIC to "MIC",
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION"
+                MediaRecorder.AudioSource.MIC to "MIC"
             )
         } else {
             listOf(
@@ -817,8 +819,9 @@ class RealtimeVoiceAgent(context: Context) {
         if (AcousticEchoCanceler.isAvailable()) {
             echoCanceler = runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
-        // Keep echo cancellation for barge-in. Avoid extra suppression and gain on the
-        // recognition path so quiet syllables reach Omni without additional filtering.
+        if (NoiseSuppressor.isAvailable()) {
+            noiseSuppressor = runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        }
 
         val startedOk = runCatching {
             rec.startRecording()
@@ -841,7 +844,7 @@ class RealtimeVoiceAgent(context: Context) {
             if (timing.microphoneReadyMs == null) timing.microphoneReadyMs = SystemClock.elapsedRealtime() - timing.startedAt
         }
         val micRoute = runCatching { rec.routedDevice?.type }.getOrNull()
-        Log.i(TAG, "Mic capture started (source=$chosenLabel, route=$micRoute, rate=${SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true})")
+        Log.i(TAG, "Mic capture started (source=$chosenLabel, route=$micRoute, rate=${SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true}, ns=${noiseSuppressor?.enabled == true})")
 
         recordJob = scope.launch {
             val frame = ByteArray(MIC_FRAME_BYTES)
@@ -926,11 +929,14 @@ class RealtimeVoiceAgent(context: Context) {
         recordJob?.cancel()
         recordJob = null
         val oldAec = echoCanceler
+        val oldNs = noiseSuppressor
         val oldRec = audioRecord
         echoCanceler = null
+        noiseSuppressor = null
         audioRecord = null
         val releaseBlock = {
             runCatching { oldAec?.release() }
+            runCatching { oldNs?.release() }
             runCatching { oldRec?.stop() }
             runCatching { oldRec?.release() }
             Unit

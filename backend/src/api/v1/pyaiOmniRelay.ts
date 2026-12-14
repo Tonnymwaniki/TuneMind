@@ -18,7 +18,7 @@ const CONTROL = 3;
 const MAX_FRAME = 32 * 1024;
 const MAX_BUFFER = 128 * 1024;
 const OMNI_INPUT_SAMPLES_PER_MS = 24;
-const TURN_PAUSE_MS = 900;
+const TURN_PAUSE_MS = 750;
 const SESSION_MS = 180_000;
 const IDLE_MS = 45_000;
 const CONNECT_MS = 10_000;
@@ -690,6 +690,7 @@ function relay(
         return;
       }
       if (event?.event === 'reply_interrupted') {
+        console.info('[PyAI Omni] reply_interrupted', { turn: callerTurn });
         if (client.readyState === WebSocket.OPEN) client.send(control({ event: 'flush' }), { binary: true });
         return;
       }

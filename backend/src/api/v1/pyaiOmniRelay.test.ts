@@ -99,7 +99,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     expect(config[0]).toBe(3);
     const configuration = JSON.parse(config.toString('utf8', 1));
     expect(configuration).toMatchObject({
-      type: 'configure', language: 'en', endpointing_ms: 900, idle_check_in: 'off'
+      type: 'configure', language: 'en', endpointing_ms: 750, idle_check_in: 'off'
     });
     const advertised = new Map(configuration.tools.map(({ name, execution }: { name: string; execution: string }) =>
       [name, execution]));
