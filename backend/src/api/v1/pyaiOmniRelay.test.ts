@@ -358,6 +358,32 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
     expect(firstOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
 
+    // When PyAI fails to emit tool_call for a playback request, Gemini 3.8 Flash autonomously executes play_phone_audio
+    flashRequest.mockImplementationOnce(async () => new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ functionCall: { name: 'play_phone_audio', args: {} } }]
+        }
+      }]
+    }), { status: 200 }));
+    const fallbackTranscript = once(client, 'message');
+    hostedProvider.send(control({
+      event: 'caller_transcript',
+      role: 'user',
+      text: 'Just play for me a random song from my files',
+      final: true,
+      turn: 1
+    }));
+    await fallbackTranscript;
+    const fallbackPlay = once(client, 'message');
+    const [fallbackPlayFrame] = await fallbackPlay as [Buffer];
+    expect(JSON.parse(fallbackPlayFrame.toString('utf8', 1))).toMatchObject({
+      event: 'phone_audio_request',
+      title: '',
+      artist: ''
+    });
+
     const hostedClosed = Promise.all([
       once(client, 'close'), once(hostedProvider, 'close'), once(dial.mock.results[2].value, 'close')
     ]);

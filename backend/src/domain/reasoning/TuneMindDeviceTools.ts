@@ -1,4 +1,4 @@
-const description = (name: string, text: string, properties: object = {}, required?: string[]) => ({
+const description = (name: string, text: string, properties: Record<string, unknown> = {}, required?: string[]) => ({
   name, description: text, execution: 'client' as const,
   parameters: { type: 'object', properties, ...(required ? { required } : {}), additionalProperties: false }
 });

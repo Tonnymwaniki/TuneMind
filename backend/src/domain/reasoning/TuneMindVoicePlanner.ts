@@ -173,6 +173,66 @@ export async function askTuneMindBrain(
   }
 }
 
+export async function decideDeviceActionWithGemini(
+  utterance: string,
+  actionTools: readonly BrainToolDeclaration[],
+  signal: AbortSignal
+): Promise<{ name: string; args: Record<string, unknown> } | null> {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey || !utterance.trim() || actionTools.length === 0) return null;
+  const allowedNames = new Set(actionTools.map(t => t.name));
+  const functionDeclarations = actionTools.map(tool => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: sanitizeSchemaForGemini(tool.parameters)
+  }));
+  try {
+    const response = await fetch(GENERATE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{
+            text: [
+              'You are TuneMind’s autonomous device action brain.',
+              'Read the listener’s natural spoken transcript (ignore speech-to-text typos, stutters, or restarts).',
+              'If the listener is asking to play a song (specific or random/any) from their phone, files, or downloads, call play_phone_audio (omit title and artist for any/random song).',
+              'If the listener is asking to pause, resume, stop, or seek the current song, call control_phone_audio.',
+              'If the listener is asking to open or search/play something on Spotify, call open_spotify.',
+              'If the listener is NOT asking to perform any of those device actions (e.g. greeting, chatting, asking a question, or saying NOT to play), do NOT call any tool — just reply "no_action".'
+            ].join(' ')
+          }]
+        },
+        contents: [{ role: 'user', parts: [{ text: utterance.slice(0, 600) }] }],
+        tools: [{ functionDeclarations }],
+        generationConfig: {
+          maxOutputTokens: 160,
+          thinkingConfig: { thinkingLevel: 'LOW' }
+        }
+      })
+    });
+    if (!response.ok) {
+      console.info('[TuneMind Voice Gemini] action decision failed', { httpStatus: response.status });
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const body = await response.json() as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ functionCall?: { name?: string; args?: Record<string, unknown> } }>;
+        };
+      }>;
+    };
+    const call = body.candidates?.[0]?.content?.parts?.find(p => p.functionCall?.name)?.functionCall;
+    if (!call?.name || !allowedNames.has(call.name)) return null;
+    const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
+    return { name: call.name, args };
+  } catch {
+    return null;
+  }
+}
+
 export async function planMusicRequest(
   request: string, tools: ReadTool[], signal: AbortSignal
 ): Promise<object> {
