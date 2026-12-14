@@ -298,6 +298,7 @@ function relay(
       role_scaffold: roleScaffold,
       persona: [
         'Your name is TuneMind. Speak naturally, concisely, and warmly as an independent personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
+        'Speech-to-text can phonetically mishear artist names, accents, or song titles into similar-sounding words; always use music context to understand the real artist or song the listener meant before calling a tool or replying.',
         'Respond to greetings, music discussions, and questions naturally on your own without leaning toward any single player or source. Only state the current time or date after reading it from a tool.',
         brainEnabled
           ? 'Use ask_tunemind_brain for questions about the listener’s music history, top artists, top songs, Song Cards, Fresh or Resting Vault, For You recommendations, listening patterns, forgotten songs, or music research. Speak the returned facts naturally in your own voice.'
@@ -354,6 +355,18 @@ function relay(
     }), { binary: true });
   }
 
+  function buildKnownMusicContext(): string {
+    if (!sessionFacts) return '';
+    const artists = (sessionFacts.topArtists as { artists?: Array<{ artist?: string }> } | undefined)?.artists
+      ?.map(a => a.artist?.trim()).filter(Boolean).slice(0, 12) ?? [];
+    const recent = (sessionFacts.recentListening as { recent?: Array<{ title?: string; artist?: string }> } | undefined)?.recent
+      ?.map(r => [r.title?.trim(), r.artist?.trim()].filter(Boolean).join(' - ')).filter(Boolean).slice(0, 8) ?? [];
+    return [
+      artists.length ? `Top artists: ${artists.join(', ')}` : '',
+      recent.length ? `Recent: ${recent.join('; ')}` : ''
+    ].filter(Boolean).join(' | ').slice(0, 450);
+  }
+
   function buildRecentUtteranceContext(): string {
     if (recentTurns.length === 0) return latestCallerRequest;
     return recentTurns.slice(-4).map(t => `Turn ${t.turn}: ${t.text}`).join('\n');
@@ -375,7 +388,9 @@ function relay(
       geminiActionInFlight = true;
       void (async () => {
         try {
-          const decision = await decideDeviceActionWithGemini(contextText, actionTools, toolAbort.signal, hintTool);
+          const decision = await decideDeviceActionWithGemini(
+            contextText, actionTools, toolAbort.signal, hintTool, buildKnownMusicContext()
+          );
           if (ended || !decision || lastToolCallTurn >= turn || pendingDeviceCall) return;
           console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name });
           const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(t => t.name === decision.name);
@@ -468,7 +483,9 @@ function relay(
       inFlight++;
       const startedAt = performance.now();
       try {
-        const result = await askTuneMindBrain(question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal);
+        const result = await askTuneMindBrain(
+          question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal, buildKnownMusicContext()
+        );
         if (ended) return;
         awaitingSpeech.set(id, { name, sent: performance.now() });
         reply({ result: { success: true, ...result } });

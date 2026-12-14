@@ -123,7 +123,8 @@ export async function askTuneMindBrain(
   timeZone: string,
   tools: BrainToolDeclaration[],
   executeTool: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<object>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  knownMusicContext = ''
 ): Promise<{ status: 'answered'; answer: string; toolsUsed: string[] } | { status: 'brain_unavailable' }> {
   const apiKey = getGeminiApiKey();
   const trimmed = question.trim().slice(0, 600);
@@ -149,6 +150,8 @@ export async function askTuneMindBrain(
               'You are TuneMind’s music reasoning brain supporting a live voice assistant.',
               `The listener’s local time zone is ${timeZone}.`,
               'Reason naturally about what the listener is asking and call whichever read-only tools you need.',
+              'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
+              knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
               'Synthesize a concise, natural, factually grounded answer (1–3 short spoken sentences) using only retrieved facts and verified music knowledge.',
               'Never claim you started playback or modified settings—only answer questions and report facts.'
             ].join(' ')
@@ -205,7 +208,8 @@ export async function decideDeviceActionWithGemini(
   utterance: string,
   actionTools: readonly BrainToolDeclaration[],
   signal: AbortSignal,
-  hintTool?: string
+  hintTool?: string,
+  knownMusicContext = ''
 ): Promise<{ name: string; args: Record<string, unknown> } | null> {
   const apiKey = getGeminiApiKey();
   if (!apiKey || !utterance.trim() || actionTools.length === 0) return null;
@@ -224,8 +228,10 @@ export async function decideDeviceActionWithGemini(
         parts: [{
           text: [
             'You are TuneMind’s autonomous voice action brain. Think independently and naturally about what the listener actually wants — do NOT bias toward local files unless they want local playback.',
-            'You are given the listener’s most recent spoken turns in chronological order (ignore speech-to-text typos, stutters, or restarts).',
-            'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album (e.g. "SDA" or "gospel"), or omit all fields for a random/any song.',
+            'You are given the listener’s most recent spoken turns in chronological order.',
+            'IMPORTANT — Phonetic Music Repair: Speech-to-text frequently mishears music artist names, accents, and song titles into similar-sounding non-music words (e.g. hearing a comic/random word when the listener clearly named a music artist or song in context). Always use world music knowledge and the listener’s known artists/songs to phonetically repair the intended artist or song title before setting query, title, or artist.',
+            knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
+            'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album, or omit all fields for a random/any song.',
             'If the listener wants to pause, resume, stop, or seek the current song, call control_phone_audio.',
             'If the listener wants to skip to the next song, go to the previous song, or shuffle-play another song, call control_queue.',
             'If the listener wants Spotify (opening Spotify or playing/searching something on Spotify), call open_spotify.',

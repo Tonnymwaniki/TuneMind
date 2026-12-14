@@ -12,6 +12,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Looper
@@ -129,6 +130,7 @@ class RealtimeVoiceAgent(context: Context) {
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
+    private var gainControl: AutomaticGainControl? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private var recordJob: Job? = null
@@ -819,8 +821,13 @@ class RealtimeVoiceAgent(context: Context) {
         if (AcousticEchoCanceler.isAvailable()) {
             echoCanceler = runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
-        if (NoiseSuppressor.isAvailable()) {
+        // VOICE_COMMUNICATION already applies HAL voice processing; avoid double-stacking software NS
+        // which can muffle crisp consonants (like final /k/ or /t/), and attach AGC for clear consonant levels.
+        if (chosenLabel != "VOICE_COMMUNICATION" && NoiseSuppressor.isAvailable()) {
             noiseSuppressor = runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        }
+        if (AutomaticGainControl.isAvailable()) {
+            gainControl = runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
 
         val startedOk = runCatching {
@@ -844,7 +851,7 @@ class RealtimeVoiceAgent(context: Context) {
             if (timing.microphoneReadyMs == null) timing.microphoneReadyMs = SystemClock.elapsedRealtime() - timing.startedAt
         }
         val micRoute = runCatching { rec.routedDevice?.type }.getOrNull()
-        Log.i(TAG, "Mic capture started (source=$chosenLabel, route=$micRoute, rate=${SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true}, ns=${noiseSuppressor?.enabled == true})")
+        Log.i(TAG, "Mic capture started (source=$chosenLabel, route=$micRoute, rate=${SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true}, ns=${noiseSuppressor?.enabled == true}, agc=${gainControl?.enabled == true})")
 
         recordJob = scope.launch {
             val frame = ByteArray(MIC_FRAME_BYTES)
@@ -930,13 +937,16 @@ class RealtimeVoiceAgent(context: Context) {
         recordJob = null
         val oldAec = echoCanceler
         val oldNs = noiseSuppressor
+        val oldAgc = gainControl
         val oldRec = audioRecord
         echoCanceler = null
         noiseSuppressor = null
+        gainControl = null
         audioRecord = null
         val releaseBlock = {
             runCatching { oldAec?.release() }
             runCatching { oldNs?.release() }
+            runCatching { oldAgc?.release() }
             runCatching { oldRec?.stop() }
             runCatching { oldRec?.release() }
             Unit
