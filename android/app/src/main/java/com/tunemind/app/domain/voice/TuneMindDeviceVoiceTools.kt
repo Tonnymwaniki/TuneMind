@@ -3,9 +3,12 @@ package com.tunemind.app.domain.voice
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.tunemind.app.data.auth.TuneMindAccountStorage
+import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.local.TuneMindDatabase
 import com.tunemind.app.data.local.TuneMindPlaylistEntity
 import com.tunemind.app.data.local.TuneMindPlaylistTrackEntity
+import com.tunemind.app.domain.vault.DopamineVaultEngine
 import com.tunemind.app.domain.wrap.WrapPeriodType
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.provider.MusicProviderRegistry
@@ -189,7 +192,8 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
             updatedAtMs = now
         )
         dao.upsertPlaylist(entity)
-        val entries = buildPlaylistTrackEntries(playlistId, args.optJSONArray("tracks"), startIndex = 0)
+        val mergedTracks = mergeRequestedPlaylistTracks(args)
+        val entries = buildPlaylistTrackEntries(playlistId, mergedTracks, startIndex = 0)
         if (entries.isNotEmpty()) dao.upsertPlaylistTracks(entries)
         Result("applied", JSONObject()
             .put("playlist_name", name)
@@ -198,8 +202,8 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
 
     private suspend fun addToPlaylist(args: JSONObject): Result = withContext(Dispatchers.IO) {
         val targetName = args.optString("playlist_name").trim().take(120)
-        val tracksJson = args.optJSONArray("tracks")
-        if (targetName.isBlank() || tracksJson == null || tracksJson.length() == 0) {
+        val mergedTracks = mergeRequestedPlaylistTracks(args)
+        if (targetName.isBlank() || mergedTracks.length() == 0) {
             return@withContext Result("invalid_request")
         }
         val dao = TuneMindDatabase.getInstance(context).tuneMindPlaylistDao()
@@ -216,13 +220,72 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
             updatedAtMs = now
         ).also { dao.upsertPlaylist(it) }
         val currentTracks = runCatching { dao.getTracksForPlaylistOnce(playlist.playlistId) }.getOrDefault(emptyList())
-        val newEntries = buildPlaylistTrackEntries(playlist.playlistId, tracksJson, startIndex = currentTracks.size)
+        val newEntries = buildPlaylistTrackEntries(playlist.playlistId, mergedTracks, startIndex = currentTracks.size)
         if (newEntries.isEmpty()) return@withContext Result("invalid_request")
         dao.upsertPlaylistTracks(newEntries)
         dao.touchPlaylist(playlist.playlistId, now)
         Result("applied", JSONObject()
             .put("playlist_name", playlist.name)
             .put("track_count", currentTracks.size + newEntries.size))
+    }
+
+    private suspend fun mergeRequestedPlaylistTracks(args: JSONObject): JSONArray {
+        val merged = JSONArray()
+        val seen = HashSet<String>()
+        fun append(title: String, artist: String) {
+            val cleanTitle = title.trim().take(180)
+            if (cleanTitle.isBlank()) return
+            val cleanArtist = artist.trim().take(120)
+            val key = "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}"
+            if (seen.add(key) && merged.length() < 25) {
+                merged.put(JSONObject().put("title", cleanTitle).put("artist", cleanArtist))
+            }
+        }
+        val explicit = args.optJSONArray("tracks")
+        if (explicit != null) {
+            for (i in 0 until minOf(explicit.length(), 25)) {
+                val obj = explicit.optJSONObject(i)
+                if (obj != null) {
+                    append(obj.optString("title"), obj.optString("artist"))
+                } else {
+                    val raw = explicit.optString(i).trim()
+                    if (raw.isNotBlank()) append(raw, "")
+                }
+            }
+        }
+        val populateFrom = args.optString("populate_from").trim().lowercase()
+        val limit = args.optInt("limit", 10).coerceIn(1, 25)
+        if (populateFrom.isNotBlank()) {
+            when (populateFrom) {
+                "top_songs_all_time", "top_songs_today", "top_songs_7d", "top_songs_30d" -> {
+                    val scope = when (populateFrom) {
+                        "top_songs_today" -> "today"
+                        "top_songs_7d" -> "last_7_days"
+                        "top_songs_30d" -> "last_30_days"
+                        else -> "all_time"
+                    }
+                    val stats = readLocalListeningStats(JSONObject().put("scope", scope))
+                    val items = stats.facts.optJSONArray("items")
+                    if (items != null) {
+                        for (i in 0 until minOf(items.length(), limit)) {
+                            val item = items.optJSONObject(i) ?: continue
+                            append(item.optString("title"), item.optString("artist"))
+                        }
+                    }
+                }
+                "fresh", "resting" -> {
+                    val vault = readFreshAndResting(JSONObject().put("filter", populateFrom))
+                    val items = vault.facts.optJSONArray("items")
+                    if (items != null) {
+                        for (i in 0 until minOf(items.length(), limit)) {
+                            val item = items.optJSONObject(i) ?: continue
+                            append(item.optString("title"), item.optString("artist"))
+                        }
+                    }
+                }
+            }
+        }
+        return merged
     }
 
     private fun buildPlaylistTrackEntries(
@@ -328,29 +391,163 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         )
     }
 
+    private data class VaultVoiceTrack(
+        val title: String,
+        val artist: String,
+        val state: String,
+        val plays: Int,
+        val freshnessPercent: Int,
+        val recoveryPercent: Int,
+        val statusLabel: String
+    )
+
     private suspend fun readFreshAndResting(args: JSONObject): Result = withContext(Dispatchers.IO) {
         val filter = args.optString("filter", "all").trim().lowercase()
-        val tracks = runCatching {
-            TuneMindDatabase.getInstance(context).crossAppLibraryDao().getAllLibraryTracksOnce()
+        val db = TuneMindDatabase.getInstance(context)
+        val userId = runCatching {
+            TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.userId
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "local_device_user"
+
+        val roomStates = runCatching {
+            val userRows = db.dopamineVaultDao().getStatesForUserSnapshot(userId)
+            userRows.ifEmpty { db.dopamineVaultDao().getAllStatesSnapshot() }
         }.getOrDefault(emptyList())
-        if (tracks.isEmpty()) return@withContext Result("missing")
-        val resting = tracks.filter { it.isInVault }.sortedByDescending { it.lastPlayedAtMs }
-        val fresh = tracks.filter { !it.isInVault && it.playCount > 0 }.sortedByDescending { it.lastPlayedAtMs }
+
+        val restingList = mutableListOf<VaultVoiceTrack>()
+        val freshList = mutableListOf<VaultVoiceTrack>()
+        val seenKeys = HashSet<String>()
+        fun normKey(title: String, artist: String) = DopamineVaultEngine.normalizeTrackKey(title, artist)
+
+        // 1. Authoritative Room vault_song_states (matches DopamineVaultScreen & FreshRestingWidget)
+        for (st in roomStates.filter { it.currentState.equals("RESTING", ignoreCase = true) }
+            .sortedByDescending { it.recoveryProgress }) {
+            if (st.title.isBlank() || !seenKeys.add(normKey(st.title, st.artist))) continue
+            restingList.add(
+                VaultVoiceTrack(
+                    title = st.title,
+                    artist = st.artist,
+                    state = "resting",
+                    plays = st.recentListeningCount,
+                    freshnessPercent = st.freshnessScore.coerceIn(0, 100),
+                    recoveryPercent = (st.recoveryProgress * 100f).toInt().coerceIn(0, 100),
+                    statusLabel = st.statusLabel
+                )
+            )
+        }
+
+        // 2. Active legacy/manual SharedPreferences vault_items (same fallback DopamineVaultScreen merges)
+        val nowMs = System.currentTimeMillis()
+        val cfg = DopamineVaultEngine.DEFAULT_CONFIG
+        val rawVaultPrefs = runCatching {
+            TuneMindAccountStorage.getUserPrefs(context, "tunemind_vault_prefs").getString("vault_items", null)
+        }.getOrNull()
+        if (!rawVaultPrefs.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(rawVaultPrefs)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim()
+                    val artist = obj.optString("artist", "Unknown Artist").trim()
+                    if (title.isBlank() || !seenKeys.add(normKey(title, artist))) continue
+                    val qAt = obj.optLong("quarantinedAtMs", nowMs)
+                    val totalDays = obj.optDouble("totalDays", 3.5).toFloat().coerceIn(0.5f, 14f)
+                    val satiety = obj.optInt("satietyScore", 82).coerceIn(40, 99)
+                    val entryFresh = (100 - satiety).coerceIn(1, cfg.enterRestingFreshnessThreshold)
+                    val entryExp = cfg.eMax * (1f - entryFresh / 100f)
+                    val eExit = kotlin.math.max(0.05f, cfg.eMax * (1f - cfg.graduateToFreshFreshnessThreshold / 100f))
+                    val lambda = (kotlin.math.ln(kotlin.math.max(eExit + 0.1f, entryExp) / eExit) / totalDays).coerceIn(0.08f, 1.5f)
+                    val elapsedDays = (nowMs - qAt).coerceAtLeast(0L).toDouble() / DopamineVaultEngine.DAY_MS.toDouble()
+                    val curExp = (entryExp * kotlin.math.exp(-lambda.toDouble() * elapsedDays)).toFloat()
+                    val freshness = DopamineVaultEngine.computeFreshnessScore(curExp, cfg.eMax)
+                    val progress = DopamineVaultEngine.computeRecoveryProgress(
+                        freshness, DopamineVaultEngine.VaultSongState.RESTING, entryFresh, cfg
+                    )
+                    if (freshness >= cfg.graduateToFreshFreshnessThreshold && (nowMs - qAt) >= cfg.minTransitionIntervalMs) continue
+                    val label = DopamineVaultEngine.computeStatusLabel(DopamineVaultEngine.VaultSongState.RESTING, freshness, progress)
+                    restingList.add(
+                        VaultVoiceTrack(
+                            title = title,
+                            artist = artist,
+                            state = "resting",
+                            plays = 0,
+                            freshnessPercent = freshness,
+                            recoveryPercent = (progress * 100f).toInt().coerceIn(0, 100),
+                            statusLabel = label
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Fresh states from Room vault_song_states
+        for (st in roomStates.filter { it.currentState.equals("FRESH", ignoreCase = true) }
+            .sortedByDescending { it.freshnessScore }) {
+            if (st.title.isBlank() || !seenKeys.add(normKey(st.title, st.artist))) continue
+            freshList.add(
+                VaultVoiceTrack(
+                    title = st.title,
+                    artist = st.artist,
+                    state = "fresh",
+                    plays = st.recentListeningCount,
+                    freshnessPercent = st.freshnessScore.coerceIn(0, 100),
+                    recoveryPercent = 100,
+                    statusLabel = st.statusLabel
+                )
+            )
+        }
+
+        // 4. Fallback to cross_app_track_library flags if needed
+        val libraryTracks = runCatching { db.crossAppLibraryDao().getAllLibraryTracksOnce() }.getOrDefault(emptyList())
+        for (track in libraryTracks.filter { it.isInVault }.sortedByDescending { it.lastPlayedAtMs }) {
+            if (track.title.isBlank() || !seenKeys.add(normKey(track.title, track.artist))) continue
+            restingList.add(
+                VaultVoiceTrack(
+                    title = track.title,
+                    artist = track.artist,
+                    state = "resting",
+                    plays = track.playCount,
+                    freshnessPercent = 25,
+                    recoveryPercent = 25,
+                    statusLabel = "Resting"
+                )
+            )
+        }
+        if (freshList.isEmpty()) {
+            for (track in libraryTracks.filter { !it.isInVault && it.playCount > 0 }.sortedByDescending { it.lastPlayedAtMs }) {
+                if (track.title.isBlank() || !seenKeys.add(normKey(track.title, track.artist))) continue
+                freshList.add(
+                    VaultVoiceTrack(
+                        title = track.title,
+                        artist = track.artist,
+                        state = "fresh",
+                        plays = track.playCount,
+                        freshnessPercent = 90,
+                        recoveryPercent = 100,
+                        statusLabel = "Fresh"
+                    )
+                )
+            }
+        }
+
+        if (restingList.isEmpty() && freshList.isEmpty()) return@withContext Result("missing")
         val selected = when (filter) {
-            "resting" -> resting.take(8)
-            "fresh" -> fresh.take(8)
-            else -> (resting.take(4) + fresh.take(4))
+            "resting" -> restingList.take(8)
+            "fresh" -> freshList.take(8)
+            else -> (restingList.take(5) + freshList.take(3))
         }
         val items = JSONArray(selected.map { track ->
             JSONObject()
                 .put("title", track.title.take(180))
                 .put("artist", track.artist.take(120))
-                .put("plays", track.playCount)
-                .put("state", if (track.isInVault) "resting" else "fresh")
+                .put("plays", track.plays)
+                .put("state", track.state)
+                .put("freshness_percent", track.freshnessPercent)
+                .put("recovery_percent", track.recoveryPercent)
+                .put("status_label", track.statusLabel.take(60))
         })
         Result("found", JSONObject()
-            .put("resting_count", resting.size)
-            .put("fresh_count", fresh.size)
+            .put("resting_count", restingList.size)
+            .put("fresh_count", freshList.size)
             .put("items", items))
     }
 

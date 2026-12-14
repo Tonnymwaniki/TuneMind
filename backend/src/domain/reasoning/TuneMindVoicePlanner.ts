@@ -158,7 +158,8 @@ export async function askTuneMindBrain(
   executeTool: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<object>,
   signal: AbortSignal,
   knownMusicContext = '',
-  audioWavBase64?: string
+  audioWavBase64?: string,
+  recentSessionContext = ''
 ): Promise<
   | { status: 'answered'; answer: string; toolsUsed: string[] }
   | { status: 'data_ready'; data: Record<string, unknown>; toolsUsed: string[] }
@@ -178,7 +179,11 @@ export async function askTuneMindBrain(
   if (audioWavBase64) {
     firstUserParts.push({ inlineData: { mimeType: 'audio/wav', data: audioWavBase64 } });
   }
-  firstUserParts.push({ text: trimmed || 'Listen to the attached audio clip and fulfill the listener’s request.' });
+  const requestText = [
+    recentSessionContext ? `Recent voice session context (previous turns & results):\n${recentSessionContext}` : '',
+    `Current request: ${trimmed || 'Listen to the attached audio clip and fulfill the listener’s request.'}`
+  ].filter(Boolean).join('\n\n');
+  firstUserParts.push({ text: requestText });
   const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [
     { role: 'user', parts: firstUserParts }
   ];
@@ -198,7 +203,9 @@ export async function askTuneMindBrain(
               ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
               : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
             knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
-            'Choose and call whichever tools are needed: on-device listening records (read_local_listening_stats for most-played songs/artists all-time or recent — prefer this first for personal record questions!), synced stats/Song Cards/For You, TuneMind playlists (read_playlists, create_playlist, add_to_playlist), global catalog/charts/lyrics, Fresh/Resting Vault, streaks, archived Wraps, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
+            'Choose and call whichever tools are needed: live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist for TuneMind playlists), synced Song Cards/For You, global catalog/charts/lyrics, archived Wraps, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
+            'PLAYLISTS: You CAN create and update TuneMind playlists directly on the phone using create_playlist and add_to_playlist. Pass explicit tracks ([{title, artist}]) when songs are named or present in recent session context, OR pass populate_from ("top_songs_today", "top_songs_all_time", "top_songs_7d", "top_songs_30d", "fresh", "resting") + limit to build a playlist from live listening stats or Vault in one step.',
+            'SPOTIFY: Whenever calling open_spotify for a song, artist, album, or a track referenced from recent turns (like "play it on Spotify"), ALWAYS populate query with the exact song title and/or artist name — never leave query empty unless the listener explicitly asked to just open the Spotify home screen with no song or artist.',
             'For artist-only requests (like "play a Rihanna song on Spotify" or "play a One Direction song from my files"), execute open_spotify or play_phone_audio directly with that artist/query — never stall asking "which song?".',
             'If no tool is needed (general music knowledge question), answer concisely in 1–2 short spoken sentences.'
           ].filter(Boolean).join(' ')

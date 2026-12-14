@@ -15,6 +15,9 @@ interface DopamineVaultDao {
     @Query("SELECT * FROM vault_song_states WHERE user_id = :userId")
     suspend fun getStatesForUserSnapshot(userId: String): List<VaultSongStateEntity>
 
+    @Query("SELECT * FROM vault_song_states ORDER BY freshness_score DESC")
+    suspend fun getAllStatesSnapshot(): List<VaultSongStateEntity>
+
     @Query("SELECT * FROM vault_song_states WHERE user_id = :userId AND recording_id = :recordingId LIMIT 1")
     suspend fun getStateByRecording(userId: String, recordingId: String): VaultSongStateEntity?
 

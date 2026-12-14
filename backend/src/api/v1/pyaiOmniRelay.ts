@@ -202,15 +202,18 @@ function relay(
   const brainEnabled = Boolean(runTool && isVoicePlannerEnabled());
   // Single-Driver Architecture: when Gemini brain is active, Gemini owns ALL tools (data + phone + Spotify)
   // while PyAI Omni only sees ask_tunemind_brain — eliminating tool_confirmation_required and dual-model collisions.
+  const cloudListeningTools = deviceToolsEnabled
+    ? pyAiListeningTools.filter(tool => tool.name !== 'read_synced_vault')
+    : pyAiListeningTools;
   const brainCatalog = !runTool ? [] : [
-    ...pyAiListeningTools,
+    ...(deviceToolsEnabled ? tuneMindDeviceTools : []),
+    ...(phoneAudioEnabled ? [PHONE_AUDIO_TOOL] : []),
+    ...(phoneSearchEnabled ? [PHONE_AUDIO_SEARCH_TOOL] : []),
+    ...cloudListeningTools,
     globalCatalogVoiceTool,
     describeTuneMindTool,
     readLocalTimeTool,
-    ...researchTools,
-    ...(phoneAudioEnabled ? [PHONE_AUDIO_TOOL] : []),
-    ...(phoneSearchEnabled ? [PHONE_AUDIO_SEARCH_TOOL] : []),
-    ...(deviceToolsEnabled ? tuneMindDeviceTools : [])
+    ...researchTools
   ];
 
   const tools = !runTool ? [] : brainEnabled
@@ -236,6 +239,7 @@ function relay(
   let callerTurn = 0;
   let latestCallerRequest = '';
   const recentTurns: Array<{ turn: number; text: string }> = [];
+  const recentBrainNotes: string[] = [];
   let pendingDeviceCall: {
     id: string;
     toolName: string;
@@ -296,9 +300,10 @@ function relay(
       ? [
           'OPERATING RULES:',
           '1. You are TuneMind, the voice interface for TuneMind’s Gemini music assistant.',
-          '2. For ANY music request — songs, artists, local Phone Audio, Spotify, playback/queue requests, what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, Wraps, charts, lyrics, music research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
-          '3. Wait for lookup_tunemind_music to return, then speak its returned answer warmly, clearly, and concisely in one or two short sentences.',
-          '4. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
+          '2. For ANY TuneMind or music request — songs, artists, local Phone Audio, Spotify, playback/queue requests, playlists (viewing, building, saving, naming, or adding songs to playlists), what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, Wraps, charts, lyrics, music research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
+          '3. Always pass the listener’s full request in question, including any exact song titles, artist names, or playlist names being discussed. NEVER claim you cannot handle a TuneMind feature (like playlists, Spotify, playback, stats, or Resting Vault) without calling lookup_tunemind_music first.',
+          '4. Wait for lookup_tunemind_music to return, then speak its returned answer or facts warmly, clearly, and concisely in one or two short sentences.',
+          '5. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
         ].join('\n')
       : [
           'OPERATING RULES:',
@@ -311,7 +316,7 @@ function relay(
       persona: [
         'Your name is TuneMind. Speak naturally, concisely, and warmly as an independent personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
         brainEnabled
-          ? 'Pass every music request, track or artist request, Spotify request, library query, stats question, or time question to lookup_tunemind_music, then speak the returned answer naturally in your own voice. Never guess or claim a song is missing without calling lookup_tunemind_music.'
+          ? 'Route every music, playlist, Spotify, Phone Audio, library, stats, Vault, or time request to lookup_tunemind_music (including any song titles, artist names, or playlist names from recent turns), then speak the returned answer naturally in your own voice. Never refuse a TuneMind capability or guess a song/vault is empty without calling lookup_tunemind_music.'
           : runTool
             ? 'Use the available tools for personal listening questions, playback, Spotify, and music research. Answer naturally using real tool results.'
             : 'Personal listening data is unavailable in Private Session, so discuss music generally.'
@@ -387,6 +392,24 @@ function relay(
   function buildRecentUtteranceContext(): string {
     if (recentTurns.length === 0) return latestCallerRequest;
     return recentTurns.slice(-4).map(t => `Turn ${t.turn}: ${t.text}`).join('\n');
+  }
+
+  function buildRecentSessionContext(): string {
+    const sections: string[] = [];
+    if (recentTurns.length > 0) {
+      sections.push(recentTurns.slice(-4).map(t => `Listener turn ${t.turn}: ${t.text}`).join('\n'));
+    }
+    if (recentBrainNotes.length > 0) {
+      sections.push(recentBrainNotes.slice(-3).join('\n'));
+    }
+    return sections.join('\n').slice(0, 900);
+  }
+
+  function recordBrainNote(turn: number, note: string) {
+    const clean = note.replace(/\s+/g, ' ').trim().slice(0, 260);
+    if (!clean) return;
+    recentBrainNotes.push(`Turn ${turn} result: ${clean}`);
+    if (recentBrainNotes.length > 4) recentBrainNotes.shift();
   }
 
   function getRecentWavBase64(): string | undefined {
@@ -514,10 +537,11 @@ function relay(
       return;
     }
 
-    // 2. Unified Single-Driver Gemini Brain (receives WAV audio + all read & device tools)
+    // 2. Unified Single-Driver Gemini Brain (receives WAV audio + recent session memory + all read & device tools)
     if (name === askTuneMindBrainTool.name) {
       const question = cleanText(supplied.question, 600) || buildRecentUtteranceContext();
       const wavB64 = getRecentWavBase64();
+      const sessionContext = buildRecentSessionContext();
       if (!question && !wavB64) {
         reply({ result: { success: true, status: 'question_required' } });
         return;
@@ -526,9 +550,14 @@ function relay(
       const startedAt = performance.now();
       try {
         const result = await askTuneMindBrain(
-          question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal, buildKnownMusicContext(), wavB64
+          question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal, buildKnownMusicContext(), wavB64, sessionContext
         );
         if (ended) return;
+        if (result.status === 'answered') {
+          recordBrainNote(callerTurn, `${result.toolsUsed.join(',') || 'answer'} -> ${result.answer}`);
+        } else if (result.status === 'data_ready') {
+          recordBrainNote(callerTurn, `${result.toolsUsed.join(',')} -> ${JSON.stringify(result.data).slice(0, 220)}`);
+        }
         awaitingSpeech.set(id, { name, sent: performance.now() });
         const wireResult = result.status === 'answered'
           ? { success: true, answer: result.answer }
