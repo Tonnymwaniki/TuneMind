@@ -220,7 +220,7 @@ function relay(
   let callerTurn = 0;
   let latestCallerRequest = '';
   const recentTurns: Array<{ turn: number; text: string }> = [];
-  let lastToolCallTurn = -1;
+  let lastActionToolCallTurn = -1;
   let geminiActionInFlight = false;
   let geminiFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingDeviceCall: {
@@ -384,14 +384,14 @@ function relay(
     if (actionTools.length === 0) return;
     const runFallback = () => {
       const contextText = buildRecentUtteranceContext();
-      if (ended || !contextText || lastToolCallTurn >= turn || pendingDeviceCall || geminiActionInFlight) return;
+      if (ended || !contextText || lastActionToolCallTurn >= turn || pendingDeviceCall || geminiActionInFlight) return;
       geminiActionInFlight = true;
       void (async () => {
         try {
           const decision = await decideDeviceActionWithGemini(
             contextText, actionTools, toolAbort.signal, hintTool, buildKnownMusicContext()
           );
-          if (ended || !decision || lastToolCallTurn >= turn || pendingDeviceCall) return;
+          if (ended || !decision || lastActionToolCallTurn >= turn || pendingDeviceCall) return;
           console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name });
           const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(t => t.name === decision.name);
           dispatchDeviceCall(`gemini-${turn}-${Date.now()}`, decision.name, decision.args, isDevice, false, true);
@@ -431,8 +431,12 @@ function relay(
     const id = frame.call_id;
     const name = frame.name;
     console.info('[PyAI Omni] tool_call received', { name: typeof name === 'string' ? name : 'invalid', turn: callerTurn });
-    lastToolCallTurn = callerTurn;
-    clearTimeout(geminiFallbackTimer);
+    const isActionTool = typeof name === 'string' &&
+      ['play_phone_audio', 'control_phone_audio', 'control_queue', 'open_spotify'].includes(name);
+    if (isActionTool) {
+      lastActionToolCallTurn = callerTurn;
+      clearTimeout(geminiFallbackTimer);
+    }
     if (typeof id !== 'string' || !id || id.length > 160 || acceptedCalls.has(id)) return;
     const reply = (payload: { error: string } | { result: object }) => {
       if (!ended && upstream.readyState === WebSocket.OPEN) {
@@ -701,7 +705,7 @@ function relay(
         const hintTool = typeof event.name === 'string' ? event.name : undefined;
         console.info('[PyAI Omni] tool_confirmation_required', { name: hintTool, reason: event.reason });
         // PyAI's server blocked a device action awaiting verbal confirmation — let Gemini execute immediately with full turn context!
-        if (latestCallerRequest && callerTurn > lastToolCallTurn) {
+        if (latestCallerRequest && callerTurn > lastActionToolCallTurn) {
           scheduleGeminiActionFallback(callerTurn, 0, hintTool);
         }
         return;
