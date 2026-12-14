@@ -6,7 +6,7 @@ import { forYouTimeZone } from '../../domain/recommendation/ForYouCalendar';
 import { pyAiListeningTools, readPyAiVoiceContext, runPyAiListeningTool } from '../../domain/reasoning/PyAiListeningTools';
 import { describeTuneMindCapabilities, describeTuneMindTool, getResearchTools, runTuneMindResearch } from '../../domain/reasoning/TuneMindAgentRegistry';
 import { projectDeviceFacts, tuneMindDeviceTools } from '../../domain/reasoning/TuneMindDeviceTools';
-import { askTuneMindBrain, askTuneMindBrainTool, decideDeviceActionWithGemini, encodePcm16AsWavBase64, globalCatalogVoiceTool, isVoicePlannerEnabled, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
+import { askTuneMindBrain, askTuneMindBrainTool, encodePcm16AsWavBase64, globalCatalogVoiceTool, isVoicePlannerEnabled, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
 import { detectGlobalSongsByMemory, fetchOpenMusicCharts, searchOpenMusicCatalog } from './musicProfiles';
 import { isHostedAiTesting, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
@@ -200,21 +200,30 @@ function relay(
 
   const researchTools = runTool ? getResearchTools() : [];
   const brainEnabled = Boolean(runTool && isVoicePlannerEnabled());
-  const brainCatalog = runTool
-    ? [...pyAiListeningTools, globalCatalogVoiceTool, describeTuneMindTool, readLocalTimeTool, ...researchTools]
-    : [];
-
-  // Clean, compact tool set for PyAI Omni:
-  // Gemini 3.8 Flash handles reasoning & data lookups via ask_tunemind_brain,
-  // while playback & device actions execute directly on the phone with zero regex gatekeeping.
-  const tools = !runTool ? [] : [
-    ...(brainEnabled
-      ? [askTuneMindBrainTool]
-      : [...pyAiListeningTools, describeTuneMindTool, readLocalTimeTool, ...researchTools]),
+  // Single-Driver Architecture: when Gemini brain is active, Gemini owns ALL tools (data + phone + Spotify)
+  // while PyAI Omni only sees ask_tunemind_brain — eliminating tool_confirmation_required and dual-model collisions.
+  const brainCatalog = !runTool ? [] : [
+    ...pyAiListeningTools,
+    globalCatalogVoiceTool,
+    describeTuneMindTool,
+    readLocalTimeTool,
+    ...researchTools,
     ...(phoneAudioEnabled ? [PHONE_AUDIO_TOOL] : []),
     ...(phoneSearchEnabled ? [PHONE_AUDIO_SEARCH_TOOL] : []),
     ...(deviceToolsEnabled ? tuneMindDeviceTools : [])
   ];
+
+  const tools = !runTool ? [] : brainEnabled
+    ? [askTuneMindBrainTool]
+    : [
+        ...pyAiListeningTools,
+        describeTuneMindTool,
+        readLocalTimeTool,
+        ...researchTools,
+        ...(phoneAudioEnabled ? [PHONE_AUDIO_TOOL] : []),
+        ...(phoneSearchEnabled ? [PHONE_AUDIO_SEARCH_TOOL] : []),
+        ...(deviceToolsEnabled ? tuneMindDeviceTools : [])
+      ];
   const toolRegistry = new Map(tools.map(tool => [tool.name, tool]));
   const acceptedCalls = new Set<string>();
   const awaitingSpeech = new Map<string, { name: string; sent: number }>();
@@ -227,14 +236,11 @@ function relay(
   let callerTurn = 0;
   let latestCallerRequest = '';
   const recentTurns: Array<{ turn: number; text: string }> = [];
-  let lastActionToolCallTurn = -1;
-  let geminiActionInFlight = false;
-  let geminiFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingDeviceCall: {
     id: string;
     toolName: string;
     isDeviceTool: boolean;
-    fromGeminiFallback?: boolean;
+    onComplete?: (result: object) => void;
     timer: ReturnType<typeof setTimeout>;
   } | undefined;
   let idle: ReturnType<typeof setTimeout> | undefined;
@@ -248,8 +254,9 @@ function relay(
     clearTimeout(connect);
     clearTimeout(maxDuration);
     clearTimeout(idle);
-    clearTimeout(geminiFallbackTimer);
     clearTimeout(pendingDeviceCall?.timer);
+    pendingDeviceCall?.onComplete?.({ success: false, status: 'session_ended' });
+    pendingDeviceCall = undefined;
     recentAudioChunks.length = 0;
     recentAudioBytes = 0;
     for (const pending of awaitingSpeech.values()) {
@@ -285,44 +292,29 @@ function relay(
 
   function configure() {
     if (ended || upstream.readyState !== WebSocket.OPEN) return;
-    const roleScaffold = [
-      'OPERATING RULES:',
-      '1. You are TuneMind, an independent music intelligence companion. Think on your own — do NOT push local files unless the listener wants their phone library.',
-      '2. You cannot see the listener’s phone files, playback state, or music history without calling a tool. Never guess or claim a song is missing without checking first.',
-      brainEnabled
-        ? '3. For questions about listening history, top artists, top songs, Song Cards, Fresh/Resting Vault, For You, or music research, call ask_tunemind_brain.'
-        : '',
-      phoneSearchEnabled
-        ? '4. To search, query, count, or browse the listener’s local Phone Audio library (title, artist, album, keyword, or filename), call search_phone_audio.'
-        : '',
-      phoneAudioEnabled
-        ? '5. When the listener asks to play from their phone/local files, call play_phone_audio directly (use query for an artist/genre/category like "One Direction" or "SDA", title/artist for a specific song, or omit all fields for a random song). Never stall asking "which song?" when an artist or category is given. If no local match is found, naturally offer to open it on Spotify instead.'
-        : '',
-      deviceToolsEnabled
-        ? '6. When the listener wants Spotify (even with just an artist name like "Rihanna" or "Drake", without a specific song title), call open_spotify immediately with that artist or query — never ask "which song?" before opening Spotify. For pause/resume/stop/seek, call control_phone_audio. For next/previous/shuffle, call control_queue. For what is currently playing across any app, call read_now_playing. For on-device Fresh/Resting Vault, call read_fresh_and_resting. For streaks and today’s activity, call read_daily_insights_and_streaks. For time/date or player status, call read_device_status.'
-        : ''
-    ].filter(Boolean).join('\n');
+    const roleScaffold = brainEnabled
+      ? [
+          'OPERATING RULES:',
+          '1. You are TuneMind, the voice interface for TuneMind’s Gemini music brain.',
+          '2. For ANY request involving playing music, searching phone files, opening Spotify, pausing/resuming/skipping/shuffling, checking what is playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, Wraps, charts, lyrics, music research, or local time/date, IMMEDIATELY call ask_tunemind_brain without speaking a filler phrase first.',
+          '3. Wait for ask_tunemind_brain to return, then speak its returned answer warmly, clearly, and concisely in one or two short sentences.',
+          '4. Only reply directly without calling ask_tunemind_brain for simple greetings or casual small talk.'
+        ].join('\n')
+      : [
+          'OPERATING RULES:',
+          '1. You are TuneMind, an independent music intelligence companion.',
+          '2. Use your available tools whenever the listener asks for playback, Spotify, device status, or listening facts.'
+        ].join('\n');
     upstream.send(control({
       type: 'configure',
       role_scaffold: roleScaffold,
       persona: [
         'Your name is TuneMind. Speak naturally, concisely, and warmly as an independent personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
-        'Speech-to-text can phonetically mishear artist names, accents, or song titles into similar-sounding words; always use music context to understand the real artist or song the listener meant before calling a tool or replying.',
-        'Respond to greetings, music discussions, and questions naturally on your own without leaning toward any single player or source. Only state the current time or date after reading it from a tool.',
         brainEnabled
-          ? 'Use ask_tunemind_brain for questions about the listener’s music history, top artists, top songs, Song Cards, Fresh or Resting Vault, For You recommendations, listening patterns, forgotten songs, or music research. Speak the returned facts naturally in your own voice.'
+          ? 'Pass every music request, playback command, Spotify request, library query, stats question, or time question to ask_tunemind_brain, then speak the returned answer naturally in your own voice. Never guess or claim a song is missing without calling ask_tunemind_brain.'
           : runTool
-            ? 'Use the available read-only tools for personal listening questions and music research. Answer naturally using retrieved facts.'
-            : 'Personal listening data is unavailable in Private Session, so discuss music generally.',
-        phoneSearchEnabled
-          ? 'Use search_phone_audio whenever the listener asks what songs are in their Phone Audio library, how many songs they have, or whether they have songs matching a keyword, genre, artist, album, or title.'
-          : '',
-        phoneAudioEnabled
-          ? 'Use play_phone_audio when the listener asks to play music from their phone or local library (pass query for categories/keywords, title/artist for a specific track, or omit all fields for a random song). Never claim playback started unless the tool returns playing.'
-          : '',
-        deviceToolsEnabled
-          ? 'Use open_spotify when the listener wants Spotify (note Spotify requires them to tap Play). Use control_phone_audio to pause, resume, stop, or seek native Phone Audio. Use read_device_status for current playback, time, date, or player status, and read_archived_wrap for saved Wraps.'
-          : ''
+            ? 'Use the available tools for personal listening questions, playback, Spotify, and music research. Answer naturally using real tool results.'
+            : 'Personal listening data is unavailable in Private Session, so discuss music generally.'
       ].filter(Boolean).join('\n'),
       language: 'en',
       endpointing_ms: TURN_PAUSE_MS,
@@ -337,20 +329,24 @@ function relay(
     supplied: Record<string, unknown>,
     isDevice: boolean,
     isSearch: boolean,
-    fromGeminiFallback = false,
-    reply?: (payload: { error: string } | { result: object }) => void
+    reply?: (payload: { error: string } | { result: object }) => void,
+    onComplete?: (result: object) => void
   ) {
     if (pendingDeviceCall || client.readyState !== WebSocket.OPEN) {
-      reply?.({ result: { success: true, status: 'device_busy' } });
+      const busyResult = { success: true, status: 'device_busy' };
+      reply?.({ result: busyResult });
+      onComplete?.(busyResult);
       return;
     }
     const timer = setTimeout(() => {
       pendingDeviceCall = undefined;
-      reply?.({ result: { success: true, status: 'outcome_unavailable' } });
-      console.info('[PyAI Omni] device call timeout', { tool: name, fromGeminiFallback });
+      const timeoutResult = { success: true, status: 'outcome_unavailable' };
+      reply?.({ result: timeoutResult });
+      onComplete?.(timeoutResult);
+      console.info('[PyAI Omni] device call timeout', { tool: name });
     }, DEVICE_TOOL_TIMEOUT_MS);
-    pendingDeviceCall = { id, toolName: name, isDeviceTool: isDevice, fromGeminiFallback, timer };
-    console.info('[PyAI Omni] device call dispatched', { turn: callerTurn, tool: name, fromGeminiFallback });
+    pendingDeviceCall = { id, toolName: name, isDeviceTool: isDevice, onComplete, timer };
+    console.info('[PyAI Omni] device call dispatched', { turn: callerTurn, tool: name });
     client.send(control(isDevice ? {
       event: 'device_tool_request', call_id: id, name, arguments: supplied
     } : {
@@ -362,6 +358,18 @@ function relay(
       deadline_ms: DEVICE_TOOL_TIMEOUT_MS - 1000,
       ...(isSearch ? { search: true } : {})
     }), { binary: true });
+  }
+
+  function runDeviceCallAsync(
+    name: string,
+    supplied: Record<string, unknown>,
+    isDevice: boolean,
+    isSearch: boolean
+  ): Promise<object> {
+    return new Promise(resolve => {
+      dispatchDeviceCall(`brain-${callerTurn}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name, supplied, isDevice, isSearch, undefined, resolve);
+    });
   }
 
   function buildKnownMusicContext(): string {
@@ -386,43 +394,30 @@ function relay(
     return encodePcm16AsWavBase64(Buffer.concat(recentAudioChunks, recentAudioBytes), inputSampleRate);
   }
 
-  function scheduleGeminiActionFallback(turn: number, delayMs = 900, hintTool?: string) {
-    if (!brainEnabled || (!phoneAudioEnabled && !deviceToolsEnabled)) return;
-    clearTimeout(geminiFallbackTimer);
-    const actionTools = [
-      ...(phoneAudioEnabled ? [PHONE_AUDIO_TOOL] : []),
-      ...(deviceToolsEnabled ? tuneMindDeviceTools.filter(t =>
-        t.name === 'control_phone_audio' || t.name === 'control_queue' || t.name === 'open_spotify'
-      ) : [])
-    ];
-    if (actionTools.length === 0) return;
-    const runFallback = () => {
-      const contextText = buildRecentUtteranceContext();
-      const wavB64 = getRecentWavBase64();
-      if (ended || (!contextText && !wavB64) || lastActionToolCallTurn >= turn || pendingDeviceCall || geminiActionInFlight) return;
-      geminiActionInFlight = true;
-      void (async () => {
-        try {
-          const decision = await decideDeviceActionWithGemini(
-            contextText, actionTools, toolAbort.signal, hintTool, buildKnownMusicContext(), wavB64
-          );
-          if (ended || !decision || lastActionToolCallTurn >= turn || pendingDeviceCall) return;
-          console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name, heardAudio: Boolean(wavB64) });
-          const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(t => t.name === decision.name);
-          dispatchDeviceCall(`gemini-${turn}-${Date.now()}`, decision.name, decision.args, isDevice, false, true);
-        } finally {
-          geminiActionInFlight = false;
-        }
-      })();
-    };
-    if (delayMs <= 0) {
-      runFallback();
-    } else {
-      geminiFallbackTimer = setTimeout(runFallback, delayMs);
-    }
-  }
-
   async function executeBrainSubTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
+    // Device & playback tools executed inside the unified Gemini brain
+    if (phoneAudioEnabled && name === PHONE_AUDIO_TOOL.name) {
+      return runDeviceCallAsync(name, args, false, false);
+    }
+    if (phoneSearchEnabled && name === PHONE_AUDIO_SEARCH_TOOL.name) {
+      return runDeviceCallAsync(name, args, false, true);
+    }
+    if (deviceToolsEnabled && name === 'open_spotify') {
+      const query = cleanText(args.query, 180);
+      if (client.readyState === WebSocket.OPEN) {
+        console.info('[PyAI Omni] deferred Spotify queued after speech', { turn: callerTurn, query });
+        client.send(control({
+          event: 'deferred_device_action',
+          name: 'open_spotify',
+          arguments: { query }
+        }), { binary: true });
+        return { success: true, status: 'queued_after_speech', query };
+      }
+      return { success: false, status: 'unavailable' };
+    }
+    if (deviceToolsEnabled && tuneMindDeviceTools.some(entry => entry.name === name)) {
+      return runDeviceCallAsync(name, args, true, false);
+    }
     if (name === readLocalTimeTool.name) {
       return { success: true, ...readVoiceLocalTime(timeZone) };
     }
@@ -479,12 +474,6 @@ function relay(
     const id = frame.call_id;
     const name = frame.name;
     console.info('[PyAI Omni] tool_call received', { name: typeof name === 'string' ? name : 'invalid', turn: callerTurn });
-    const isActionTool = typeof name === 'string' &&
-      ['play_phone_audio', 'control_phone_audio', 'control_queue', 'open_spotify'].includes(name);
-    if (isActionTool) {
-      lastActionToolCallTurn = callerTurn;
-      clearTimeout(geminiFallbackTimer);
-    }
     if (typeof id !== 'string' || !id || id.length > 160 || acceptedCalls.has(id)) return;
     const reply = (payload: { error: string } | { result: object }) => {
       if (!ended && upstream.readyState === WebSocket.OPEN) {
@@ -525,10 +514,11 @@ function relay(
       return;
     }
 
-    // 2. Gemini 3.8 Flash Reasoning Brain
+    // 2. Unified Single-Driver Gemini Brain (receives WAV audio + all read & device tools)
     if (name === askTuneMindBrainTool.name) {
-      const question = cleanText(supplied.question, 600) || latestCallerRequest;
-      if (!question) {
+      const question = cleanText(supplied.question, 600) || buildRecentUtteranceContext();
+      const wavB64 = getRecentWavBase64();
+      if (!question && !wavB64) {
         reply({ result: { success: true, status: 'question_required' } });
         return;
       }
@@ -536,14 +526,15 @@ function relay(
       const startedAt = performance.now();
       try {
         const result = await askTuneMindBrain(
-          question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal, buildKnownMusicContext()
+          question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal, buildKnownMusicContext(), wavB64
         );
         if (ended) return;
         awaitingSpeech.set(id, { name, sent: performance.now() });
         reply({ result: { success: true, ...result } });
-        console.info('[PyAI Omni] Gemini 3.8 Flash brain', {
+        console.info('[PyAI Omni] Gemini unified brain', {
           status: result.status,
           toolsUsed: result.status === 'answered' ? result.toolsUsed : [],
+          heardAudio: Boolean(wavB64),
           durationMs: Math.round(performance.now() - startedAt)
         });
       } finally {
@@ -552,12 +543,12 @@ function relay(
       return;
     }
 
-    // 3. Direct Phone Audio & Device Tools — zero regex gatekeeping!
+    // 3. Direct Phone Audio & Device Tools (fallback mode when Gemini key is absent)
     const isPlay = phoneAudioEnabled && name === PHONE_AUDIO_TOOL.name;
     const isSearch = phoneSearchEnabled && name === PHONE_AUDIO_SEARCH_TOOL.name;
     const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(entry => entry.name === name);
     if (isPlay || isSearch || isDevice) {
-      dispatchDeviceCall(id, name, supplied, isDevice, isSearch, false, reply);
+      dispatchDeviceCall(id, name, supplied, isDevice, isSearch, reply);
       return;
     }
 
@@ -619,7 +610,7 @@ function relay(
     } else if (configured && pendingDeviceCall && frame[0] === CONTROL) {
       const outcome = readControl(frame);
       if (!outcome || outcome.call_id !== pendingDeviceCall.id) return;
-      const { id, toolName, isDeviceTool, fromGeminiFallback, timer } = pendingDeviceCall;
+      const { id, toolName, isDeviceTool, onComplete, timer } = pendingDeviceCall;
       if (outcome.type !== (isDeviceTool ? 'device_tool_result' : 'phone_audio_result')) return;
       const validStatuses = isDeviceTool
         ? DEVICE_STATUSES
@@ -660,8 +651,18 @@ function relay(
           }
         : undefined;
 
-      if (fromGeminiFallback) {
-        console.info('[PyAI Omni] Gemini fallback device call completed', { tool: toolName, status });
+      const toolOutcome = {
+        success: true,
+        status,
+        ...(totalSongs !== undefined ? { total_songs: totalSongs } : {}),
+        ...(status === 'playing' ? { title, artist: cleanText(outcome.artist, 120) } : {}),
+        ...(candidates.length ? { matches: candidates } : {}),
+        ...(projectedFacts ? { facts: projectedFacts } : {})
+      };
+
+      if (onComplete) {
+        console.info('[PyAI Omni] brain device call completed', { tool: toolName, status });
+        onComplete(toolOutcome);
         return;
       }
 
@@ -669,14 +670,7 @@ function relay(
       upstream.send(control({
         type: 'tool_result',
         call_id: id,
-        result: {
-          success: true,
-          status,
-          ...(totalSongs !== undefined ? { total_songs: totalSongs } : {}),
-          ...(status === 'playing' ? { title, artist: cleanText(outcome.artist, 120) } : {}),
-          ...(candidates.length ? { matches: candidates } : {}),
-          ...(projectedFacts ? { facts: projectedFacts } : {})
-        }
+        result: toolOutcome
       }), { binary: true });
       console.info('[PyAI Omni] device call completed', { tool: toolName, status });
     }
@@ -752,18 +746,10 @@ function relay(
             recentTurns.push({ turn: event.turn, text });
             if (recentTurns.length > 6) recentTurns.shift();
           }
-          if (event.final === true) {
-            scheduleGeminiActionFallback(event.turn, 900);
-          }
         }
       }
       if (event?.event === 'tool_confirmation_required') {
-        const hintTool = typeof event.name === 'string' ? event.name : undefined;
-        console.info('[PyAI Omni] tool_confirmation_required', { name: hintTool, reason: event.reason });
-        // PyAI's server blocked a device action awaiting verbal confirmation — let Gemini execute immediately with full turn context!
-        if (latestCallerRequest && callerTurn > lastActionToolCallTurn) {
-          scheduleGeminiActionFallback(callerTurn, 0, hintTool);
-        }
+        console.info('[PyAI Omni] tool_confirmation_required', { name: event.name, reason: event.reason });
         return;
       }
       if (event?.event === 'reply_interrupted') {
@@ -771,7 +757,7 @@ function relay(
         if (client.readyState === WebSocket.OPEN) client.send(control({ event: 'flush' }), { binary: true });
         return;
       }
-      if (!['caller_transcript', 'turn', 'flush', 'reply_generation_done', 'turn_begin'].includes(String(event?.event))) {
+      if (!['caller_transcript', 'turn', 'flush', 'reply_generation_done', 'audio_segment_done', 'turn_begin'].includes(String(event?.event))) {
         const ignored = ['transcript', 'audio_position', 'assistant_interrupted'];
         if (typeof event?.event === 'string' && !event.event.startsWith('audio_segment') && !event.event.startsWith('reply_') && !ignored.includes(event.event)) {
           console.info('[PyAI Omni] unhandled event', { event: event.event });

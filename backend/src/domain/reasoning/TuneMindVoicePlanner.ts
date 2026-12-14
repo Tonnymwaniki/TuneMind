@@ -88,7 +88,7 @@ export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string 
 
 export const askTuneMindBrainTool = {
   name: 'ask_tunemind_brain',
-  description: 'Ask TuneMind’s Gemini 3.8 Flash music brain to reason and answer any question about the listener’s history, top artists, top songs, Song Cards, Fresh/Resting Vault, For You picks, listening patterns, artist journeys, forgotten songs, or music research. Pass the listener’s full question.',
+  description: 'Send any listener music request to TuneMind’s Gemini brain. Handles ALL actions and questions: playing or searching local Phone Audio files, opening/searching Spotify, pausing/resuming/skipping/shuffling playback, reading what is currently playing, checking Fresh/Resting Vault, streaks, daily insights, archived Wraps, listening history, top artists/songs, Song Cards, For You picks, global charts, lyrics detective, music research, and local time/date.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
@@ -157,20 +157,26 @@ export async function askTuneMindBrain(
   tools: BrainToolDeclaration[],
   executeTool: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<object>,
   signal: AbortSignal,
-  knownMusicContext = ''
+  knownMusicContext = '',
+  audioWavBase64?: string
 ): Promise<{ status: 'answered'; answer: string; toolsUsed: string[] } | { status: 'brain_unavailable' }> {
   const apiKey = getGeminiApiKey();
   const trimmed = question.trim().slice(0, 600);
-  if (!apiKey || !trimmed) return { status: 'brain_unavailable' };
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(BRAIN_DEADLINE_MS)]);
+  if (!apiKey || (!trimmed && !audioWavBase64)) return { status: 'brain_unavailable' };
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(9500)]);
   const allowedTools = new Set(tools.map(t => t.name));
   const functionDeclarations = tools.map(tool => ({
     name: tool.name,
     description: tool.description,
     parameters: sanitizeSchemaForGemini(tool.parameters)
   }));
+  const firstUserParts: Array<Record<string, unknown>> = [];
+  if (audioWavBase64) {
+    firstUserParts.push({ inlineData: { mimeType: 'audio/wav', data: audioWavBase64 } });
+  }
+  firstUserParts.push({ text: trimmed || 'Listen to the attached audio clip and fulfill the listener’s request.' });
   const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [
-    { role: 'user', parts: [{ text: trimmed }] }
+    { role: 'user', parts: firstUserParts }
   ];
   const toolsUsed: string[] = [];
 
@@ -180,19 +186,24 @@ export async function askTuneMindBrain(
         systemInstruction: {
           parts: [{
             text: [
-              'You are TuneMind’s music reasoning brain supporting a live voice assistant.',
+              'You are TuneMind’s unified music intelligence brain supporting a live voice assistant. Think independently and naturally — never bias toward local files unless the listener wants their phone library.',
               `The listener’s local time zone is ${timeZone}.`,
-              'Reason naturally about what the listener is asking and call whichever read-only tools you need.',
-              'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
+              audioWavBase64
+                ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
+                : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
               knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
-              'Synthesize a concise, natural, factually grounded answer (1–3 short spoken sentences) using only retrieved facts and verified music knowledge.',
-              'Never claim you started playback or modified settings—only answer questions and report facts.'
-            ].join(' ')
+              'Choose and call whichever tools are needed: listening stats/history/Song Cards, global catalog/charts/lyrics, on-device Fresh/Resting Vault, streaks, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
+              'For artist-only requests (like "play a Rihanna song on Spotify" or "play a One Direction song from my files"), execute open_spotify or play_phone_audio directly with that artist/query — never stall asking "which song?".',
+              'If play_phone_audio finds no match, naturally offer to open it on Spotify.',
+              'If open_spotify returns status="queued_after_speech", keep your spoken reply short and natural (one sentence, e.g. "Opening Spotify for Drake — tap Play there.") because Spotify will open right after you finish speaking.',
+              'If play_phone_audio returns status="playing", reply concisely with the started song (music is already playing).',
+              'Synthesize a concise, natural, factually grounded spoken reply (1–2 short sentences) using only real tool results.'
+            ].filter(Boolean).join(' ')
           }]
         },
         contents,
         tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
-        generationConfig: { maxOutputTokens: 320 }
+        generationConfig: { maxOutputTokens: 280 }
       }, deadline, '[TuneMind Voice Brain] Gemini request');
       if (!attempt) return { status: 'brain_unavailable' };
       const data = await attempt.response.json() as {

@@ -298,24 +298,13 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     hostedProvider.send(control({ event: 'hello', audio_out: 'pcm16@24000' }));
     const [hostedConfiguration] = await hostedConfig as [Buffer];
     const hostedTools = JSON.parse(hostedConfiguration.toString('utf8', 1)).tools.map((t: { name: string }) => t.name);
-    expect(hostedTools).toEqual([
-      'ask_tunemind_brain',
-      'play_phone_audio',
-      'search_phone_audio',
-      'read_device_status',
-      'read_now_playing',
-      'control_phone_audio',
-      'control_queue',
-      'open_spotify',
-      'read_fresh_and_resting',
-      'read_daily_insights_and_streaks',
-      'read_archived_wrap'
-    ]);
+    // Single-Driver Architecture: PyAI only sees ask_tunemind_brain so PyAI never triggers tool_confirmation_required
+    expect(hostedTools).toEqual(['ask_tunemind_brain']);
     const hostedReady = once(client, 'message');
     hostedProvider.send(control({ event: 'configured' }));
     await hostedReady;
 
-    // Mock Gemini 3.8 Flash: Round 1 requests read_listening_history functionCall; Round 2 returns natural answer
+    // Mock Gemini 3.8 Flash: Round 1 requests read_listening_history; Round 2 returns natural answer
     let geminiCallCount = 0;
     flashRequest = jest.spyOn(global, 'fetch').mockImplementation(async () => {
       geminiCallCount++;
@@ -362,38 +351,50 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
     expect(firstOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
 
-    // When PyAI blocks with tool_confirmation_required AND gemini-3.8-flash returns 503,
-    // fallback to gemini-2.5-flash executes play_phone_audio immediately!
+    // Single-Driver Deferred Spotify: Gemini calls open_spotify -> backend sends deferred_device_action
+    // to Android (speak first, then open Spotify!) and returns clean spoken answer to PyAI.
     flashRequest
-      .mockImplementationOnce(async () => new Response(null, { status: 503 }))
       .mockImplementationOnce(async () => new Response(JSON.stringify({
         candidates: [{
           content: {
             role: 'model',
-            parts: [{ functionCall: { name: 'play_phone_audio', args: {} } }]
+            parts: [{ functionCall: { name: 'open_spotify', args: { query: 'Drake' } } }]
+          }
+        }]
+      }), { status: 200 }))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{ text: 'Opening Spotify for Drake — tap Play there.' }]
           }
         }]
       }), { status: 200 }));
-    const fallbackTranscript = once(client, 'message');
+
+    const deferredSpotify = once(client, 'message');
+    const spotifyBrainResult = once(hostedProvider, 'message');
     hostedProvider.send(control({
-      event: 'caller_transcript',
-      role: 'user',
-      text: 'Just play for me a random song from my files',
-      final: true,
-      turn: 1
+      event: 'tool_call',
+      call_id: 'brain-spotify',
+      name: 'ask_tunemind_brain',
+      arguments: { question: 'Play a Drake song on Spotify' }
     }));
-    await fallbackTranscript;
-    hostedProvider.send(control({
-      event: 'tool_confirmation_required',
-      name: 'play_phone_audio',
-      reason: 'needs_confirmation'
-    }));
-    const fallbackPlay = once(client, 'message');
-    const [fallbackPlayFrame] = await fallbackPlay as [Buffer];
-    expect(JSON.parse(fallbackPlayFrame.toString('utf8', 1))).toMatchObject({
-      event: 'phone_audio_request',
-      title: '',
-      artist: ''
+    const [deferredFrame] = await deferredSpotify as [Buffer];
+    expect(JSON.parse(deferredFrame.toString('utf8', 1))).toEqual({
+      event: 'deferred_device_action',
+      name: 'open_spotify',
+      arguments: { query: 'Drake' }
+    });
+    const [spotifyBrainFrame] = await spotifyBrainResult as [Buffer];
+    expect(JSON.parse(spotifyBrainFrame.toString('utf8', 1))).toEqual({
+      type: 'tool_result',
+      call_id: 'brain-spotify',
+      result: {
+        success: true,
+        status: 'answered',
+        answer: 'Opening Spotify for Drake — tap Play there.',
+        toolsUsed: ['open_spotify']
+      }
     });
 
     const hostedClosed = Promise.all([
