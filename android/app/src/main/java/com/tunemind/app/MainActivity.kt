@@ -1123,6 +1123,11 @@ open class MainActivity : ComponentActivity() {
 
         var selectedAgentModeTab by remember { mutableStateOf(com.tunemind.app.ui.screens.AgentModeTab.CHAT) }
         var awaitingOrbPermission by remember { mutableStateOf(false) }
+        LaunchedEffect(showAgentCompanionScreen, selectedAgentModeTab, chatOwner) {
+            if (showAgentCompanionScreen && selectedAgentModeTab == com.tunemind.app.ui.screens.AgentModeTab.VOICE &&
+                chatOwner != null
+            ) realtimeVoiceAgent.prepareConnection()
+        }
         LaunchedEffect(showAgentCompanionScreen) {
             if (!showAgentCompanionScreen) {
                 selectedAgentModeTab = com.tunemind.app.ui.screens.AgentModeTab.CHAT

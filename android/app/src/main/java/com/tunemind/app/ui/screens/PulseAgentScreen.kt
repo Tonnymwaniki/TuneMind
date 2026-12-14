@@ -202,6 +202,9 @@ fun PulseAgentScreen(
         hasPendingApproval -> "Track queued for your approval"
         realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING ->
             if (isRealtimeMicCapturing) "Mic on · Connecting to TuneMind…" else "Connecting to TuneMind…"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.WAKING -> "Starting TuneMind’s server…"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.RECONNECTING -> "Reconnecting…"
+        realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.MUSIC_FOLLOW_UP -> "Music playing · Tap to talk"
         realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> if (canHearVoice) "Listening…" else "Starting microphone…"
         realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
             activeToolStatus.ifBlank { "Preparing a reply…" }
@@ -903,6 +906,9 @@ fun AgentCompanionOverlay(
                     hasPendingApproval -> "Waiting for approval"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.CONNECTING ->
                         if (isRealtimeMicCapturing) "Mic on · Connecting to TuneMind…" else "Connecting to TuneMind…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.WAKING -> "Starting TuneMind’s server…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.RECONNECTING -> "Reconnecting…"
+                    realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.MUSIC_FOLLOW_UP -> "Music playing · Tap to talk"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.LISTENING -> if (canHearVoice) "Listening…" else "Starting microphone…"
                     realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.THINKING_CALLING_TOOLS ->
                         activeToolStatus.ifBlank { "Preparing a reply…" }

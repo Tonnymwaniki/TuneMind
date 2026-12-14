@@ -17,6 +17,8 @@ const TRANSCRIPT = 2;
 const CONTROL = 3;
 const MAX_FRAME = 32 * 1024;
 const MAX_BUFFER = 128 * 1024;
+const OMNI_INPUT_SAMPLES_PER_MS = 24;
+const TURN_PAUSE_MS = 2000;
 const SESSION_MS = 180_000;
 const IDLE_MS = 45_000;
 const CONNECT_MS = 10_000;
@@ -127,7 +129,10 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
       if (socket.destroyed) return;
       if (!user) { reject('401 Unauthorized'); return; }
       if (local ? user.id !== founderId : !hostedTesting && !hostedIds.includes(user.id)) { reject('403 Forbidden'); return; }
-      if (busy) { reject('429 Too Many Requests'); return; }
+      if (busy) {
+        socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nX-TuneMind-Voice-Status: busy\r\n\r\n');
+        return;
+      }
       busy = reserved = true;
       if (hosted && !hostedTesting) {
         if (!isPremiumAiEnabled()) { reject('503 Service Unavailable'); return; }
@@ -154,7 +159,8 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             toolsEnabled ? signal => readContext(user.id, timeZone, signal) : undefined,
             toolsEnabled && ['1', '2', '3'].includes(String(phoneAudioVersion)),
             toolsEnabled && ['2', '3'].includes(String(phoneAudioVersion)),
-            toolsEnabled && phoneAudioVersion === '3');
+            toolsEnabled && phoneAudioVersion === '3',
+            request.headers['x-tunemind-voice-lifecycle'] === '1');
         } catch {
           busy = false;
           client.close(1011, 'voice_unavailable');
@@ -175,11 +181,13 @@ function relay(
   readContext?: (signal: AbortSignal) => ReturnType<typeof readPyAiVoiceContext>,
   phoneAudioEnabled = false,
   phoneSearchEnabled = false,
-  deviceToolsEnabled = false
+  deviceToolsEnabled = false,
+  deviceManagesIdle = false
 ) {
   const start = performance.now();
   let upstreamOpenedAt: number | undefined;
   let configuredAt: number | undefined;
+  let firstMicFrameMs: number | undefined;
   let firstCallerTurnMs: number | undefined;
   let firstAudioMs: number | undefined;
   let configSent = false;
@@ -207,6 +215,8 @@ function relay(
   const awaitingSpeech = new Map<string, { name: string; sent: number }>();
   let inFlight = 0;
   let micFrames = 0;
+  let earlyMicFrames = 0;
+  let micSamples = 0;
   let peakMicSample = 0;
   let callerTurn = 0;
   let latestCallerRequest = '';
@@ -248,16 +258,24 @@ function relay(
     if (upstreamOpenedAt !== undefined) {
       const durationMs = Math.round(performance.now() - upstreamOpenedAt);
       console.info('[PyAI Omni] test usage', {
-        durationMs, firstAudioMs, firstCallerTurnMs, setupMs: configuredAt, endReason: reason,
-        micFrames, peakMicSample, lastCallerTurn: callerTurn,
+        durationMs, firstMicFrameMs, firstCallerTurnMs, firstAudioMs, setupMs: configuredAt, endReason: reason,
+        earlyMicFrames, micFrames, micAudioMs: Math.round(micSamples / OMNI_INPUT_SAMPLES_PER_MS),
+        peakMicSample, lastCallerTurn: callerTurn,
         estimatedUsd: Number((durationMs / 60_000 * ESTIMATED_USD_PER_MINUTE).toFixed(4))
       });
     }
   }
 
   function resetIdle() {
+    if (deviceManagesIdle) return;
     clearTimeout(idle);
     idle = setTimeout(() => end(1000, 'idle_timeout', true), IDLE_MS);
+  }
+
+  function indicateWaitingForChoice() {
+    if (deviceManagesIdle && client.readyState === WebSocket.OPEN) {
+      client.send(control({ event: 'waiting_for_song_choice' }), { binary: true });
+    }
   }
 
   function configure() {
@@ -282,7 +300,7 @@ function relay(
           : '',
         'Spotify playback requires the listener to tap Play.'
       ].filter(Boolean).join('\n'),
-      language: 'en', endpointing_ms: 2000, idle_check_in: 'off',
+      language: 'en', endpointing_ms: TURN_PAUSE_MS, idle_check_in: 'off',
       ...(tools.length ? { tools } : {})
     }), { binary: true });
   }
@@ -352,6 +370,7 @@ function relay(
     if (playback || search || device) {
       const writesPlayer = playback || name === 'control_phone_audio';
       if (playback && callerTurn === phoneAudioChoice?.turn) {
+        indicateWaitingForChoice();
         reply({ result: { success: true, status: 'awaiting_song_choice' } });
         return;
       }
@@ -374,6 +393,7 @@ function relay(
         const status = !playbackIntent.requested && !confirmedChoice ? 'awaiting_play_request' :
           !title && !artist && !playbackIntent.allowsUnspecified ? 'needs_song_details' : undefined;
         if (status) {
+          if (status === 'needs_song_details') indicateWaitingForChoice();
           console.info('[PyAI Omni] Phone Audio', { turn: callerTurn, tool: name, status });
           reply({ result: { success: true, status } });
           return;
@@ -441,6 +461,7 @@ function relay(
   upstream.once('open', () => { upstreamOpenedAt = performance.now(); });
   upstream.on('error', () => end(1011, 'voice_unavailable'));
   upstream.once('close', code => {
+    if (!ended) console.info('[PyAI Omni] provider close', { code, configured });
     end(code === 1000 ? 1000 : 1011, 'provider_closed');
     release();
   });
@@ -449,10 +470,16 @@ function relay(
     if (ended || !binary || !Buffer.isBuffer(frame)) return;
     if (frame.equals(ENDING)) {
       end(1000, 'client_ended', true);
-    } else if (configured && frame[0] === AUDIO && frame.length > 1 && frame.length % 2 === 1) {
+    } else if (frame[0] === AUDIO && frame.length > 1 && frame.length % 2 === 1) {
+      if (!configured) {
+        earlyMicFrames++;
+        return;
+      }
       if (upstream.bufferedAmount > MAX_BUFFER) end(1011, 'network_slow');
       else if (upstream.readyState === WebSocket.OPEN) {
+        firstMicFrameMs ??= Math.round(performance.now() - start);
         micFrames++;
+        micSamples += (frame.length - 1) / 2;
         for (let i = 1; i + 1 < frame.length; i += 8) {
           peakMicSample = Math.max(peakMicSample, Math.abs(frame.readInt16LE(i)));
         }
@@ -504,6 +531,7 @@ function relay(
       if (turn === callerTurn && (resultStatus === 'awaiting_song_choice' || status === 'ambiguous' ||
           (status === 'no_match' && (playbackSearch || toolName === PHONE_AUDIO_TOOL.name || resolvingPlayback)))) {
         phoneAudioChoice = { turn, titles: candidates.map(candidate => playbackWords(candidate.title)) };
+        indicateWaitingForChoice();
       }
       clearTimeout(timer);
       pendingPlayback = undefined;
@@ -537,6 +565,8 @@ function relay(
         }
       }
       if (event?.event === 'error' || event?.event === 'reply_failed') {
+        const code = typeof event.code === 'string' && /^[a-z0-9_-]{1,60}$/i.test(event.code) ? event.code : undefined;
+        console.info('[PyAI Omni] provider failure', { event: event.event, code, configured });
         end(1011, 'provider_error');
         return;
       }
@@ -548,14 +578,21 @@ function relay(
         configured = true;
         configuredAt = Math.round(performance.now() - start);
         const controls = event.conversation_controls as { endpointing_ms?: boolean } | undefined;
+        const effectivePauseMs = typeof event.endpointing_ms === 'number' && Number.isFinite(event.endpointing_ms) &&
+          event.endpointing_ms >= 50 && event.endpointing_ms <= 5000 ? event.endpointing_ms : undefined;
         console.info('[PyAI Omni] turn timing', {
-          endpointingMs: typeof event.endpointing_ms === 'number' ? event.endpointing_ms : null,
-          supported: controls?.endpointing_ms ?? null
+          requestedMs: TURN_PAUSE_MS, effectiveMs: effectivePauseMs ?? null,
+          supported: typeof controls?.endpointing_ms === 'boolean' ? controls.endpointing_ms : null,
+          setupMs: configuredAt
         });
         clearTimeout(connect);
         resetIdle();
         if (client.readyState === WebSocket.OPEN) {
-          client.send(control({ event: 'configured', ...(phoneAudioEnabled ? { phone_audio: true } : {}) }), { binary: true });
+          client.send(control({
+            event: 'configured',
+            ...(phoneAudioEnabled ? { phone_audio: true } : {}),
+            ...(effectivePauseMs === undefined ? {} : { endpointing_ms: effectivePauseMs })
+          }), { binary: true });
         }
         return;
       }

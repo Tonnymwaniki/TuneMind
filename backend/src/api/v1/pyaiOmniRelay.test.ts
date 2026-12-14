@@ -23,13 +23,14 @@ function signedToken(subject: string): string {
   return body + '.' + createHmac('sha256', signingSecret).update(body).digest('base64url');
 }
 
-async function rejection(url: string, accessToken?: string): Promise<number | undefined> {
+async function rejection(url: string, accessToken?: string, expectBusy = false): Promise<number | undefined> {
   const socket = new WebSocket(url, {
     headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
   });
   return new Promise(resolve => {
     socket.on('error', () => {});
     socket.on('unexpected-response', (_request, response) => {
+      if (expectBusy) expect(response.headers['x-tunemind-voice-status']).toBe('busy');
       response.resume();
       socket.terminate();
       resolve(response.statusCode);
@@ -105,7 +106,7 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     await once(client, 'open');
     const [provider] = await connect as [WebSocket];
     expect(dial).toHaveBeenCalledWith('wss://api.pyai.com/v1/omni?format=pcm16&rate=24000', ['pyai.v1', `pyai-key.${upstreamKey}`]);
-    expect(await rejection(url, token)).toBe(429);
+    expect(await rejection(url, token, true)).toBe(429);
 
     const configuredByClient = once(provider, 'message');
     client.send(Buffer.of(1, 0, 0));
@@ -127,8 +128,10 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     expect(configuration).not.toHaveProperty('greeting');
     expect(readContext).toHaveBeenCalledWith(founder, 'Africa/Nairobi', expect.any(AbortSignal));
     const ready = once(client, 'message');
-    provider.send(control({ event: 'configured' }));
-    expect((await ready)[0]).toEqual(control({ event: 'configured', phone_audio: true }));
+    provider.send(control({
+      event: 'configured', endpointing_ms: 1800, conversation_controls: { endpointing_ms: true }
+    }));
+    expect((await ready)[0]).toEqual(control({ event: 'configured', phone_audio: true, endpointing_ms: 1800 }));
 
     const clockAnswer = once(provider, 'message');
     provider.send(control({ event: 'tool_call', call_id: 'clock', name: 'read_local_time' }));
@@ -138,7 +141,10 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
       result: { success: true, time: expect.any(String), timeZone: 'Africa/Nairobi' }
     });
 
-    const mic = Buffer.of(1, 0x9a, 0x03);
+    const mic = Buffer.alloc(961);
+    mic[0] = 1;
+    mic.writeInt16LE(1, 1); // A quiet first sample still reaches Omni unchanged.
+    mic.writeInt16LE(-922, 959);
     const sent = once(provider, 'message');
     client.send(control({ type: 'configure', kb_endpoint: 'https://example.invalid' }));
     client.send(mic);
@@ -146,7 +152,7 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     releaseContext(accountContext);
 
     // Caller pauses still reach Omni as PCM silence so its turn detector sees real timing.
-    const silence = Buffer.alloc(1921);
+    const silence = Buffer.alloc(961);
     silence[0] = 1;
     const paused = once(provider, 'message');
     client.send(silence);
@@ -384,7 +390,7 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     expect(await rejection(url)).toBe(401);
     const hostedConnect = once(upstream, 'connection');
     client = new WebSocket(url, { headers: {
-      Authorization: `Bearer ${regularAccount}`, 'X-TuneMind-Phone-Audio': '3'
+      Authorization: `Bearer ${regularAccount}`, 'X-TuneMind-Phone-Audio': '3', 'X-TuneMind-Voice-Lifecycle': '1'
     } });
     const [[hostedProvider]] = await Promise.all([hostedConnect as Promise<[WebSocket]>, once(client, 'open')]);
     expect(dial).toHaveBeenCalledTimes(3);
@@ -401,10 +407,12 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
     }));
     await sentTurn;
     const missingTitle = once(hostedProvider, 'message');
+    const waitingForTitle = once(client, 'message');
     hostedProvider.send(control({ event: 'tool_call', call_id: 'lost-title', name: 'play_phone_audio', arguments: {} }));
     expect((await missingTitle)[0]).toEqual(control({
       type: 'tool_result', call_id: 'lost-title', result: { success: true, status: 'needs_song_details' }
     }));
+    expect((await waitingForTitle)[0]).toEqual(control({ event: 'waiting_for_song_choice' }));
 
     const initialRequest = once(client, 'message');
     hostedProvider.send(control({
@@ -414,6 +422,7 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
       event: 'phone_audio_request', call_id: 'mistaken-title', title: 'Evening Radio', artist: ''
     }));
     const suggestion = once(hostedProvider, 'message');
+    const waitingForSelection = once(client, 'message');
     client.send(control({
       type: 'phone_audio_result', call_id: 'mistaken-title', status: 'ambiguous',
       matches: [{ title: 'Evening Radiant', artist: 'Indigo Street', match: 'suggestion' }]
@@ -422,6 +431,7 @@ test('relays Omni for the signed-in founder only and preserves audio and interru
       type: 'tool_result', call_id: 'mistaken-title', result: { success: true, status: 'ambiguous',
         matches: [{ title: 'Evening Radiant', artist: 'Indigo Street', match: 'suggestion' }] }
     }));
+    expect((await waitingForSelection)[0]).toEqual(control({ event: 'waiting_for_song_choice' }));
 
     const selectionTurn = once(client, 'message');
     hostedProvider.send(control({
