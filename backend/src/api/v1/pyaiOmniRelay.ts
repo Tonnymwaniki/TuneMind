@@ -6,18 +6,18 @@ import { forYouTimeZone } from '../../domain/recommendation/ForYouCalendar';
 import { pyAiListeningTools, readPyAiVoiceContext, runPyAiListeningTool } from '../../domain/reasoning/PyAiListeningTools';
 import { describeTuneMindCapabilities, describeTuneMindTool, getResearchTools, runTuneMindResearch } from '../../domain/reasoning/TuneMindAgentRegistry';
 import { projectDeviceFacts, tuneMindDeviceTools } from '../../domain/reasoning/TuneMindDeviceTools';
-import { askTuneMindBrain, askTuneMindBrainTool, decideDeviceActionWithGemini, isVoicePlannerEnabled, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
+import { askTuneMindBrain, askTuneMindBrainTool, decideDeviceActionWithGemini, encodePcm16AsWavBase64, globalCatalogVoiceTool, isVoicePlannerEnabled, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
+import { detectGlobalSongsByMemory, fetchOpenMusicCharts, searchOpenMusicCatalog } from './musicProfiles';
 import { isHostedAiTesting, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
 import { hasActivePremiumAccess } from '../../middleware/requirePremium';
 
-const OMNI_URL = 'wss://api.pyai.com/v1/omni?format=pcm16&rate=24000';
+const OMNI_URL_BASE = 'wss://api.pyai.com/v1/omni?format=pcm16&rate=';
 const AUDIO = 1;
 const TRANSCRIPT = 2;
 const CONTROL = 3;
 const MAX_FRAME = 32 * 1024;
 const MAX_BUFFER = 128 * 1024;
-const OMNI_INPUT_SAMPLES_PER_MS = 24;
 const TURN_PAUSE_MS = 750;
 const SESSION_MS = 180_000;
 const IDLE_MS = 45_000;
@@ -138,9 +138,10 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
           const timeZone = forYouTimeZone(request.headers['x-tunemind-time-zone']);
           const toolsEnabled = request.headers['x-tunemind-private-session'] !== 'true';
           const phoneAudioVersion = request.headers['x-tunemind-phone-audio'];
+          const inputSampleRate = request.headers['x-tunemind-audio-rate'] === '16000' ? 16000 : 24000;
           relay(
             client,
-            dial(OMNI_URL, ['pyai.v1', `pyai-key.${key}`]),
+            dial(`${OMNI_URL_BASE}${inputSampleRate}`, ['pyai.v1', `pyai-key.${key}`]),
             () => { busy = false; },
             timeZone,
             toolsEnabled ? (name, args, signal) => runTool(user.id, timeZone, name, args, signal) : undefined,
@@ -148,7 +149,8 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             toolsEnabled && ['1', '2', '3'].includes(String(phoneAudioVersion)),
             toolsEnabled && ['2', '3'].includes(String(phoneAudioVersion)),
             toolsEnabled && phoneAudioVersion === '3',
-            request.headers['x-tunemind-voice-lifecycle'] === '1'
+            request.headers['x-tunemind-voice-lifecycle'] === '1',
+            inputSampleRate
           );
         } catch {
           busy = false;
@@ -174,9 +176,14 @@ function relay(
   phoneAudioEnabled = false,
   phoneSearchEnabled = false,
   deviceToolsEnabled = false,
-  deviceManagesIdle = false
+  deviceManagesIdle = false,
+  inputSampleRate = 24000
 ) {
   const start = performance.now();
+  const inputSamplesPerMs = inputSampleRate / 1000;
+  const maxAudioBufferBytes = inputSampleRate * 2 * 6; // Rolling 6-second PCM clip for native Gemini audio hearing.
+  const recentAudioChunks: Buffer[] = [];
+  let recentAudioBytes = 0;
   let upstreamOpenedAt: number | undefined;
   let configuredAt: number | undefined;
   let firstMicFrameMs: number | undefined;
@@ -194,7 +201,7 @@ function relay(
   const researchTools = runTool ? getResearchTools() : [];
   const brainEnabled = Boolean(runTool && isVoicePlannerEnabled());
   const brainCatalog = runTool
-    ? [...pyAiListeningTools, describeTuneMindTool, readLocalTimeTool, ...researchTools]
+    ? [...pyAiListeningTools, globalCatalogVoiceTool, describeTuneMindTool, readLocalTimeTool, ...researchTools]
     : [];
 
   // Clean, compact tool set for PyAI Omni:
@@ -243,6 +250,8 @@ function relay(
     clearTimeout(idle);
     clearTimeout(geminiFallbackTimer);
     clearTimeout(pendingDeviceCall?.timer);
+    recentAudioChunks.length = 0;
+    recentAudioBytes = 0;
     for (const pending of awaitingSpeech.values()) {
       console.info('[PyAI Omni] tool audio', { name: pending.name, status: 'no_audio_after_result' });
     }
@@ -261,8 +270,8 @@ function relay(
       const durationMs = Math.round(performance.now() - upstreamOpenedAt);
       console.info('[PyAI Omni] usage', {
         durationMs, firstMicFrameMs, firstCallerTurnMs, firstAudioMs, setupMs: configuredAt, endReason: reason,
-        earlyMicFrames, micFrames, micAudioMs: Math.round(micSamples / OMNI_INPUT_SAMPLES_PER_MS),
-        peakMicSample, lastCallerTurn: callerTurn,
+        earlyMicFrames, micFrames, micAudioMs: Math.round(micSamples / inputSamplesPerMs),
+        peakMicSample, lastCallerTurn: callerTurn, inputSampleRate,
         estimatedUsd: Number((durationMs / 60_000 * ESTIMATED_USD_PER_MINUTE).toFixed(4))
       });
     }
@@ -372,6 +381,11 @@ function relay(
     return recentTurns.slice(-4).map(t => `Turn ${t.turn}: ${t.text}`).join('\n');
   }
 
+  function getRecentWavBase64(): string | undefined {
+    if (!runTool || recentAudioBytes < inputSampleRate) return undefined; // Need at least 0.5s of audio.
+    return encodePcm16AsWavBase64(Buffer.concat(recentAudioChunks, recentAudioBytes), inputSampleRate);
+  }
+
   function scheduleGeminiActionFallback(turn: number, delayMs = 900, hintTool?: string) {
     if (!brainEnabled || (!phoneAudioEnabled && !deviceToolsEnabled)) return;
     clearTimeout(geminiFallbackTimer);
@@ -384,15 +398,16 @@ function relay(
     if (actionTools.length === 0) return;
     const runFallback = () => {
       const contextText = buildRecentUtteranceContext();
-      if (ended || !contextText || lastActionToolCallTurn >= turn || pendingDeviceCall || geminiActionInFlight) return;
+      const wavB64 = getRecentWavBase64();
+      if (ended || (!contextText && !wavB64) || lastActionToolCallTurn >= turn || pendingDeviceCall || geminiActionInFlight) return;
       geminiActionInFlight = true;
       void (async () => {
         try {
           const decision = await decideDeviceActionWithGemini(
-            contextText, actionTools, toolAbort.signal, hintTool, buildKnownMusicContext()
+            contextText, actionTools, toolAbort.signal, hintTool, buildKnownMusicContext(), wavB64
           );
           if (ended || !decision || lastActionToolCallTurn >= turn || pendingDeviceCall) return;
-          console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name });
+          console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name, heardAudio: Boolean(wavB64) });
           const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(t => t.name === decision.name);
           dispatchDeviceCall(`gemini-${turn}-${Date.now()}`, decision.name, decision.args, isDevice, false, true);
         } finally {
@@ -410,6 +425,39 @@ function relay(
   async function executeBrainSubTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
     if (name === readLocalTimeTool.name) {
       return { success: true, ...readVoiceLocalTime(timeZone) };
+    }
+    if (name === globalCatalogVoiceTool.name) {
+      const mode = typeof args.mode === 'string' ? args.mode : 'song_search';
+      const query = cleanText(args.query, 180);
+      const artist = cleanText(args.artist, 120);
+      if (mode === 'charts') {
+        const chart = await fetchOpenMusicCharts({
+          country: cleanText(args.country, 60) || 'Global',
+          genre: cleanText(args.genre, 60) || undefined,
+          limit: 8
+        });
+        return {
+          success: true,
+          chartName: chart.chartName,
+          country: chart.country,
+          entries: chart.entries.slice(0, 8).map(e => ({ rank: e.rank, title: e.title, artist: e.artist }))
+        };
+      }
+      if (mode === 'lyrics_detective' && query) {
+        const matches = await detectGlobalSongsByMemory({ query, lyricsHint: query, artistHint: artist || undefined });
+        return {
+          success: true,
+          matches: matches.slice(0, 5).map(m => ({ title: m.title, artist: m.artist, album: m.album }))
+        };
+      }
+      if (query) {
+        const catalog = await searchOpenMusicCatalog(query, 'track', artist || undefined, 6);
+        return {
+          success: true,
+          tracks: catalog.tracks.slice(0, 6).map(t => ({ title: t.title, artist: t.artist, album: t.album }))
+        };
+      }
+      return { success: true, tracks: [] };
     }
     if (name === describeTuneMindTool.name) {
       return { ...describeTuneMindCapabilities(args.feature, new Set(brainCatalog.map(t => t.name))), success: true };
@@ -557,6 +605,14 @@ function relay(
         micSamples += (frame.length - 1) / 2;
         for (let i = 1; i + 1 < frame.length; i += 8) {
           peakMicSample = Math.max(peakMicSample, Math.abs(frame.readInt16LE(i)));
+        }
+        if (runTool) {
+          const pcmChunk = frame.subarray(1);
+          recentAudioChunks.push(Buffer.from(pcmChunk));
+          recentAudioBytes += pcmChunk.length;
+          while (recentAudioBytes > maxAudioBufferBytes && recentAudioChunks.length > 1) {
+            recentAudioBytes -= recentAudioChunks.shift()!.length;
+          }
         }
         upstream.send(frame, { binary: true });
       }

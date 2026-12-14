@@ -53,6 +53,39 @@ export type BrainToolDeclaration = {
   parameters: { type: string; properties?: Record<string, unknown>; required?: string[] };
 };
 
+export const globalCatalogVoiceTool: BrainToolDeclaration = {
+  name: 'search_global_songs_and_charts',
+  description: 'Search the open global music catalog (iTunes, MusicBrainz, Audius, YouTube, Songlink) to verify real songs/artists, solve remembered lyrics/clues (mode="lyrics_detective"), or read live Top Charts (mode="charts", e.g. Kenya, Nigeria, Global, US, UK, South Africa).',
+  parameters: {
+    type: 'object',
+    properties: {
+      mode: { type: 'string', enum: ['song_search', 'lyrics_detective', 'charts'] },
+      query: { type: 'string', maxLength: 180 },
+      artist: { type: 'string', maxLength: 120 },
+      country: { type: 'string', maxLength: 60 },
+      genre: { type: 'string', maxLength: 60 }
+    },
+    required: ['mode']
+  }
+};
+
+export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]).toString('base64');
+}
+
 export const askTuneMindBrainTool = {
   name: 'ask_tunemind_brain',
   description: 'Ask TuneMind’s Gemini 3.8 Flash music brain to reason and answer any question about the listener’s history, top artists, top songs, Song Cards, Fresh/Resting Vault, For You picks, listening patterns, artist journeys, forgotten songs, or music research. Pass the listener’s full question.',
@@ -209,10 +242,11 @@ export async function decideDeviceActionWithGemini(
   actionTools: readonly BrainToolDeclaration[],
   signal: AbortSignal,
   hintTool?: string,
-  knownMusicContext = ''
+  knownMusicContext = '',
+  audioWavBase64?: string
 ): Promise<{ name: string; args: Record<string, unknown> } | null> {
   const apiKey = getGeminiApiKey();
-  if (!apiKey || !utterance.trim() || actionTools.length === 0) return null;
+  if (!apiKey || (!utterance.trim() && !audioWavBase64) || actionTools.length === 0) return null;
   const allowedNames = new Set(actionTools.map(t => t.name));
   const functionDeclarations = actionTools.map(tool => ({
     name: tool.name,
@@ -222,14 +256,21 @@ export async function decideDeviceActionWithGemini(
   const hintLine = hintTool && allowedNames.has(hintTool)
     ? `Context: the voice frontend already tried to invoke ${hintTool} for this turn.`
     : '';
+  const userParts: Array<Record<string, unknown>> = [];
+  if (audioWavBase64) {
+    userParts.push({ inlineData: { mimeType: 'audio/wav', data: audioWavBase64 } });
+  }
+  userParts.push({ text: utterance.slice(0, 1200) || 'Listen to the attached audio clip and determine the requested action.' });
   try {
     const attempt = await postGeminiWithFallback(apiKey, {
       systemInstruction: {
         parts: [{
           text: [
             'You are TuneMind’s autonomous voice action brain. Think independently and naturally about what the listener actually wants — do NOT bias toward local files unless they want local playback.',
-            'You are given the listener’s most recent spoken turns in chronological order.',
-            'IMPORTANT — Phonetic Music Repair: Speech-to-text frequently mishears music artist names, accents, and song titles into similar-sounding non-music words (e.g. hearing a comic/random word when the listener clearly named a music artist or song in context). Always use world music knowledge and the listener’s known artists/songs to phonetically repair the intended artist or song title before setting query, title, or artist.',
+            audioWavBase64
+              ? 'CRITICAL — Direct Audio Listening: An actual WAV recording of the listener’s voice is attached alongside the rough speech-to-text transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names like Drake/Rihanna/Burna Boy/Sauti Sol, and song titles) over any misheard transcript.'
+              : 'You are given the listener’s most recent spoken turns in chronological order.',
+            'IMPORTANT — Phonetic Music Repair: Speech-to-text frequently mishears music artist names, accents, and song titles into similar-sounding non-music words. Always use what you hear in the audio + world music knowledge + the listener’s known artists/songs to output the exact real artist or song title.',
             knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
             'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album, or omit all fields for a random/any song.',
             'If the listener wants to pause, resume, stop, or seek the current song, call control_phone_audio.',
@@ -240,10 +281,10 @@ export async function decideDeviceActionWithGemini(
           ].filter(Boolean).join(' ')
         }]
       },
-      contents: [{ role: 'user', parts: [{ text: utterance.slice(0, 1200) }] }],
+      contents: [{ role: 'user', parts: userParts }],
       tools: [{ functionDeclarations }],
       generationConfig: { maxOutputTokens: 160 }
-    }, AbortSignal.any([signal, AbortSignal.timeout(4500)]), '[TuneMind Voice Gemini] action decision', GEMINI_FAST_ACTION_MODELS);
+    }, AbortSignal.any([signal, AbortSignal.timeout(5000)]), '[TuneMind Voice Gemini] action decision', GEMINI_FAST_ACTION_MODELS);
     if (!attempt) return null;
     const body = await attempt.response.json() as {
       candidates?: Array<{

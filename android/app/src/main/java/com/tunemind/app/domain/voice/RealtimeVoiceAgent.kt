@@ -12,7 +12,6 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Looper
@@ -91,9 +90,10 @@ data class RealtimeVoiceUiState(
 class RealtimeVoiceAgent(context: Context) {
     companion object {
         private const val TAG = "RealtimeVoiceAgent"
-        private const val SAMPLE_RATE_HZ = 24_000
+        private const val INPUT_SAMPLE_RATE_HZ = 16_000
+        private const val OUTPUT_SAMPLE_RATE_HZ = 24_000
         private const val MIC_FRAME_MS = 20L
-        private const val MIC_FRAME_BYTES = 960 // 20 ms of 24 kHz mono PCM16.
+        private const val MIC_FRAME_BYTES = 640 // 20 ms of 16 kHz mono PCM16 (official Android STT standard).
         private const val MIC_QUEUE_FRAMES = 75 // Brief scheduling delays, never a pre-connection recording.
         private const val ZERO_MIC_FALLBACK_MS = 1_200L
         private const val RELAY_READY_CACHE_MS = 25_000L
@@ -130,7 +130,6 @@ class RealtimeVoiceAgent(context: Context) {
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
-    private var gainControl: AutomaticGainControl? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private var recordJob: Job? = null
@@ -295,6 +294,7 @@ class RealtimeVoiceAgent(context: Context) {
             .header("X-TuneMind-Private-Session", AgentSettingsStore.isPrivateSessionEnabled(appContext).toString())
             .header("X-TuneMind-Phone-Audio", "3")
             .header("X-TuneMind-Voice-Lifecycle", "1")
+            .header("X-TuneMind-Audio-Rate", INPUT_SAMPLE_RATE_HZ.toString())
             .build()
         webSocket = wsClient.newBuilder().followRedirects(false).build().newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(sock: WebSocket, bytes: ByteString) {
@@ -543,8 +543,12 @@ class RealtimeVoiceAgent(context: Context) {
         val name = event.optString("name")
         val args = event.optJSONObject("arguments") ?: JSONObject()
         devicePlaybackJob = scope.launch {
-            // Clean audio handoff: silence any mid-sentence voice audio BEFORE launching Spotify or switching tracks.
-            if (name == "open_spotify" || name == "control_queue") {
+            // If TuneMind is mid-sentence before launching Spotify, let it finish speaking cleanly (up to 2.5s)
+            // instead of colliding and cutting off the voice!
+            if (name == "open_spotify" && _uiState.value.phase == RealtimePhase.SPEAKING) {
+                waitUntilAudioDrained(maxWaitMs = 2_500L)
+            }
+            if (name == "control_queue") {
                 synchronized(this@RealtimeVoiceAgent) {
                     if (sock === webSocket) {
                         settleOrDrainJob?.cancel()
@@ -784,22 +788,22 @@ class RealtimeVoiceAgent(context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun startAudioInputCapture(
-        preferredSource: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        preferredSource: Int = MediaRecorder.AudioSource.VOICE_RECOGNITION,
         allowFallback: Boolean = true
     ) {
         stopAudioInputCapture()
         val inputFrames = micFrames ?: return
         val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE_HZ,
+            INPUT_SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(MIC_FRAME_BYTES * 8)
 
-        val candidateSources = if (preferredSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+        val candidateSources = if (preferredSource == MediaRecorder.AudioSource.VOICE_RECOGNITION) {
             listOf(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION",
                 MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
-                MediaRecorder.AudioSource.MIC to "MIC"
+                MediaRecorder.AudioSource.MIC to "MIC",
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION"
             )
         } else {
             listOf(
@@ -814,7 +818,7 @@ class RealtimeVoiceAgent(context: Context) {
             val attempt = runCatching {
                 AudioRecord(
                     src,
-                    SAMPLE_RATE_HZ,
+                    INPUT_SAMPLE_RATE_HZ,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     minBuf
@@ -830,7 +834,7 @@ class RealtimeVoiceAgent(context: Context) {
         }
 
         if (rec == null) {
-            Log.e(TAG, "AudioRecord failed to initialize on all audio sources at ${SAMPLE_RATE_HZ}Hz")
+            Log.e(TAG, "AudioRecord failed to initialize on all audio sources at ${INPUT_SAMPLE_RATE_HZ}Hz")
             stopSessionInternal(
                 finalPhase = RealtimePhase.ERROR,
                 transcript = "Microphone is busy or unavailable — tap the orb to retry.",
@@ -843,14 +847,8 @@ class RealtimeVoiceAgent(context: Context) {
         if (AcousticEchoCanceler.isAvailable()) {
             echoCanceler = runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
-        // VOICE_COMMUNICATION already applies HAL voice processing; avoid double-stacking software NS
-        // which can muffle crisp consonants (like final /k/ or /t/), and attach AGC for clear consonant levels.
-        if (chosenLabel != "VOICE_COMMUNICATION" && NoiseSuppressor.isAvailable()) {
-            noiseSuppressor = runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
-        }
-        if (AutomaticGainControl.isAvailable()) {
-            gainControl = runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
-        }
+        // Official Android CDD STT capture path: VOICE_RECOGNITION @ 16 kHz Mono PCM16 + AEC only
+        // (flat frequency response, zero VoIP phase distortion, zero hard clipping).
 
         val startedOk = runCatching {
             rec.startRecording()
@@ -873,7 +871,7 @@ class RealtimeVoiceAgent(context: Context) {
             if (timing.microphoneReadyMs == null) timing.microphoneReadyMs = SystemClock.elapsedRealtime() - timing.startedAt
         }
         val micRoute = runCatching { rec.routedDevice?.type }.getOrNull()
-        Log.i(TAG, "Mic capture started (source=$chosenLabel, route=$micRoute, rate=${SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true}, ns=${noiseSuppressor?.enabled == true}, agc=${gainControl?.enabled == true})")
+        Log.i(TAG, "Mic capture started (source=$chosenLabel, route=$micRoute, rate=${INPUT_SAMPLE_RATE_HZ}Hz, frameMs=$MIC_FRAME_MS, aec=${echoCanceler?.enabled == true}, ns=${noiseSuppressor?.enabled == true})")
 
         recordJob = scope.launch {
             val frame = ByteArray(MIC_FRAME_BYTES)
@@ -959,16 +957,13 @@ class RealtimeVoiceAgent(context: Context) {
         recordJob = null
         val oldAec = echoCanceler
         val oldNs = noiseSuppressor
-        val oldAgc = gainControl
         val oldRec = audioRecord
         echoCanceler = null
         noiseSuppressor = null
-        gainControl = null
         audioRecord = null
         val releaseBlock = {
             runCatching { oldAec?.release() }
             runCatching { oldNs?.release() }
-            runCatching { oldAgc?.release() }
             runCatching { oldRec?.stop() }
             runCatching { oldRec?.release() }
             Unit
@@ -983,10 +978,10 @@ class RealtimeVoiceAgent(context: Context) {
     private fun startAudioOutputTrack() {
         stopAudioOutputTrack()
         val minBuf = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE_HZ,
+            OUTPUT_SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(MIC_FRAME_BYTES * 12)
+        ).coerceAtLeast(960 * 12)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -998,7 +993,7 @@ class RealtimeVoiceAgent(context: Context) {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SAMPLE_RATE_HZ)
+                    .setSampleRate(OUTPUT_SAMPLE_RATE_HZ)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
