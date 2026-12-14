@@ -523,16 +523,23 @@ class RealtimeVoiceAgent(context: Context) {
                                     if (toolKey.isNotBlank() && label.isNotBlank()) {
                                         val isDone = state == "done"
                                         val current = _uiState.value.toolSteps.toMutableList()
-                                        // Replace generic "thinking" step once real tool steps begin
-                                        if (toolKey != "thinking") {
+                                        if (toolKey == "thinking") {
+                                            if (isDone) {
+                                                current.removeAll { it.tool == "thinking" }
+                                            } else if (current.none { it.tool != "thinking" }) {
+                                                val idx = current.indexOfFirst { it.tool == "thinking" }
+                                                val step = VoiceToolStep(tool = toolKey, label = label, isDone = false)
+                                                if (idx >= 0) current[idx] = step else current.add(step)
+                                            }
+                                        } else {
                                             current.removeAll { it.tool == "thinking" }
+                                            val idx = current.indexOfFirst { it.tool == toolKey }
+                                            val updatedStep = VoiceToolStep(tool = toolKey, label = label, isDone = isDone)
+                                            if (idx >= 0) current[idx] = updatedStep else current.add(updatedStep)
                                         }
-                                        val idx = current.indexOfFirst { it.tool == toolKey }
-                                        val updatedStep = VoiceToolStep(tool = toolKey, label = label, isDone = isDone)
-                                        if (idx >= 0) current[idx] = updatedStep else current.add(updatedStep)
                                         val activeLabel = current.lastOrNull { !it.isDone }?.label ?: ""
                                         _uiState.value = _uiState.value.copy(
-                                            activeToolName = if (isDone) "" else toolKey,
+                                            activeToolName = if (activeLabel.isBlank()) "" else toolKey,
                                             activeToolStatus = activeLabel,
                                             toolSteps = current.takeLast(4)
                                         )

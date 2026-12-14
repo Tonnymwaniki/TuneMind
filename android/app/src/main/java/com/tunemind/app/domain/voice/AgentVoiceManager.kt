@@ -573,11 +573,27 @@ class AgentVoiceManager(
         if (activeOwner == null || activeOwner != chatOwner) return
         val now = System.currentTimeMillis()
         val last = _chatMessagesFlow.value.lastOrNull()
-        if (last != null && last.isUser == isUser && last.text.equals(clean, ignoreCase = true) && (now - last.timestampMs) < 3_500L) {
-            return
-        }
         val cleanTracks = tracks.take(8)
         val cleanPlaylist = playlistName?.trim()?.takeIf { it.isNotBlank() }
+        if (last != null && last.isFromVoice && last.isUser == isUser && (now - last.timestampMs) < 8_000L) {
+            if (last.text.equals(clean, ignoreCase = true)) return
+            // PyAI can emit incremental finalized utterances or multi-sentence assistant transcripts for one turn:
+            // merge/update the same bubble cleanly instead of creating duplicate bubbles.
+            val mergedText = if (clean.startsWith(last.text, ignoreCase = true)) clean
+                else if (last.text.startsWith(clean, ignoreCase = true)) last.text
+                else "${last.text} $clean".take(1200)
+            val updated = last.copy(
+                text = mergedText,
+                reasoningSteps = if (reasoningSteps.isNotEmpty()) reasoningSteps.take(5) else last.reasoningSteps,
+                tracks = if (cleanPlaylist == null && cleanTracks.isNotEmpty()) cleanTracks else last.tracks,
+                playlistName = cleanPlaylist ?: last.playlistName,
+                playlistTracks = if (cleanPlaylist != null && cleanTracks.isNotEmpty()) cleanTracks else last.playlistTracks,
+                timestampMs = now
+            )
+            _chatMessagesFlow.value = _chatMessagesFlow.value.dropLast(1) + updated
+            persistCurrentChatThread()
+            return
+        }
         _chatMessagesFlow.value = _chatMessagesFlow.value + AgentChatMessage(
             isUser = isUser,
             text = clean,
