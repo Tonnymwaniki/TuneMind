@@ -219,11 +219,12 @@ export async function askTuneMindBrain(
               ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
               : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
             knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
-            'Choose and call whichever tools are needed: live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist for TuneMind playlists), synced Song Cards/For You, global catalog/charts/lyrics, archived Wraps, Now Playing, Phone Audio search/play/control/queue, or Spotify.',
-            'PLAYLISTS: You CAN create and update TuneMind playlists directly on the phone using create_playlist and add_to_playlist. Pass explicit tracks ([{title, artist}]) when songs are named or present in recent session context, OR pass populate_from ("top_songs_today", "top_songs_all_time", "top_songs_7d", "top_songs_30d", "fresh", "resting") + limit to build a playlist from live listening stats or Vault in one step.',
+            'Choose and call whichever tools are needed: live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_local_song_card for any song’s live plays/minutes/state; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; manage_vault_song to rest or restore a song; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist, play_playlist for TuneMind playlists), synced For You, global catalog/charts/lyrics (search_global_songs_and_charts), archived Wraps, Now Playing, Phone Audio search/play/local mix/control/queue (search_phone_audio, play_phone_audio, play_local_mix, control_phone_audio, control_queue), or Spotify (open_spotify).',
+            'MOOD, GENRE & ZERO HALLUCINATION: You understand every music genre and mood naturally (love songs, heartbreak/sad songs, chill, gospel, Afrobeats, Bongo Flava, Amapiano, Kikuyu/East African, R&B, Hip-Hop, Pop, Rock, Jazz, Focus, Workout). NEVER invent fake user stats, fake local files, or fake playback capabilities. When asked for mood/genre songs from local phone files (e.g. "sad songs or love songs in my phone files"), call search_phone_audio to inspect real files on the phone (or play_local_mix when the real local songs are already in recent session context).',
+            'PLAYLISTS & MULTI-SONG SPOTIFY REQUESTS (SINGLE ROUND): You only have ONE tool round per turn. Only use populate_from when the listener specifically asks for their own top songs or Fresh/Resting Vault. For curated mood/genre playlists that ask to save or play songs (like "craft 4 love songs and play them on Spotify"), choose the real well-known songs directly from your music knowledge and immediately call BOTH create_playlist(name, tracks: [{title, artist}, ...]) WITHOUT populate_from AND open_spotify(query: "<Song 1 Title> <Song 1 Artist>") in parallel right now — do NOT spend the round calling search_global_songs_and_charts first! Never claim Spotify queued all 4 automatically — TuneMind saves all 4 to the playlist and starts Song 1 in Spotify.',
             'SPOTIFY: Whenever calling open_spotify for a song, artist, album, or a track referenced from recent turns (like "play it on Spotify"), ALWAYS populate query with the exact song title and/or artist name — never leave query empty unless the listener explicitly asked to just open the Spotify home screen with no song or artist.',
             'For artist-only requests (like "play a Rihanna song on Spotify" or "play a One Direction song from my files"), execute open_spotify or play_phone_audio directly with that artist/query — never stall asking "which song?".',
-            'If no tool is needed (general music knowledge question), answer concisely in 1–2 short spoken sentences.'
+            'ADVICE & RECOMMEND VS PLAY: ONLY call open_spotify, play_phone_audio, play_local_mix, or play_playlist when the listener actually asks to play, open, or queue music. When they only ask for recommendations, suggestions, or musical advice (e.g. "recommend 3 sad Afrobeats songs" or "why do songs lose their spark?"), do NOT open Spotify — answer warmly, honestly, and concisely in 2–3 short spoken sentences and offer to play or save them.'
           ].filter(Boolean).join(' ')
         }]
       },
@@ -251,7 +252,7 @@ export async function askTuneMindBrain(
       return { status: 'answered', answer: answer.slice(0, 800), toolsUsed };
     }
 
-    let fastActionMessage: string | undefined;
+    const actionMessages: string[] = [];
     const toolOutputs: Record<string, unknown> = {};
     await Promise.all(calls.slice(0, 3).map(async part => {
       const name = part.functionCall!.name!;
@@ -263,42 +264,65 @@ export async function askTuneMindBrain(
         toolOutputs[name] = output;
         if (name === 'open_spotify' && output.status === 'queued_after_speech') {
           const q = typeof output.query === 'string' && output.query.trim() ? output.query.trim() : '';
-          fastActionMessage = q
+          actionMessages.push(q
             ? `Opening Spotify for ${q}.`
-            : 'Opening Spotify on your phone.';
+            : 'Opening Spotify on your phone.');
         } else if (name === 'play_phone_audio' && output.status === 'playing') {
           const t = typeof output.title === 'string' ? output.title.trim() : '';
           const a = typeof output.artist === 'string' ? output.artist.trim() : '';
-          fastActionMessage = t
+          actionMessages.push(t
             ? `Playing ${t}${a ? ` by ${a}` : ''} from your Phone Audio.`
-            : 'Playing from your Phone Audio.';
+            : 'Playing from your Phone Audio.');
+        } else if (name === 'play_local_mix' && output.status === 'applied') {
+          const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+          const t = typeof facts.title === 'string' ? facts.title.trim() : '';
+          const a = typeof facts.artist === 'string' ? facts.artist.trim() : '';
+          const qCount = typeof facts.queued_count === 'number' ? facts.queued_count : 1;
+          actionMessages.push(t
+            ? `Queued ${qCount} songs from your phone and starting with ${t}${a ? ` by ${a}` : ''}.`
+            : `Started playing your ${qCount}-song local mix.`);
+        } else if (name === 'play_playlist' && output.status === 'applied') {
+          const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+          const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
+          const t = typeof facts.title === 'string' ? facts.title.trim() : '';
+          const qCount = typeof facts.queued_count === 'number' ? facts.queued_count : 1;
+          actionMessages.push(`Playing ${pName} (${qCount} local ${qCount === 1 ? 'song' : 'songs'}), starting with ${t || 'track one'}.`);
+        } else if (name === 'manage_vault_song' && output.status === 'applied') {
+          const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
+          const t = typeof facts.title === 'string' ? facts.title.trim() : 'that song';
+          const act = facts.vault_action === 'rest' ? 'placed in your Resting Vault' : 'restored to Fresh';
+          actionMessages.push(`Done — ${t} has been ${act}.`);
         } else if (name === 'control_queue' && output.status === 'applied') {
           const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
           const t = typeof facts.title === 'string' ? facts.title.trim() : '';
-          fastActionMessage = t ? `Now playing ${t}.` : 'Switched track.';
+          actionMessages.push(t ? `Now playing ${t}.` : 'Switched track.');
         } else if (name === 'create_playlist' && output.status === 'applied') {
           const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
           const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
           const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
-          fastActionMessage = count > 0
-            ? `Created playlist ${pName} with ${count} ${count === 1 ? 'song' : 'songs'}.`
-            : `Created playlist ${pName}.`;
+          actionMessages.push(count > 0
+            ? `Saved ${count} ${count === 1 ? 'song' : 'songs'} to playlist ${pName}.`
+            : `Created playlist ${pName}.`);
         } else if (name === 'add_to_playlist' && output.status === 'applied') {
           const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
           const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
           const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
-          fastActionMessage = `Added to ${pName}. It now has ${count} ${count === 1 ? 'song' : 'songs'}.`;
+          actionMessages.push(`Added to ${pName}. It now has ${count} ${count === 1 ? 'song' : 'songs'}.`);
         } else if (name === 'control_phone_audio' && output.status === 'applied') {
           const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
           const act = typeof facts.action === 'string' ? facts.action : 'updated';
-          fastActionMessage = `Playback ${act}d.`;
+          actionMessages.push(`Playback ${act}d.`);
         }
       } catch {
         toolOutputs[name] = { error: 'Lookup temporarily unavailable' };
       }
     }));
-    if (fastActionMessage) {
-      return { status: 'answered', answer: fastActionMessage, toolsUsed };
+    if (actionMessages.length > 0) {
+      const hasBothPlaylistAndSpotify = toolsUsed.includes('create_playlist') && toolsUsed.includes('open_spotify');
+      const combined = hasBothPlaylistAndSpotify
+        ? `${actionMessages.join(' ')} Spotify plays one launched track at a time, so ask for the next song or tap it in your playlist anytime.`
+        : actionMessages.join(' ');
+      return { status: 'answered', answer: combined, toolsUsed };
     }
     if (Object.keys(toolOutputs).length > 0) {
       return { status: 'data_ready', data: toolOutputs, toolsUsed };

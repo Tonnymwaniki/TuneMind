@@ -11,6 +11,7 @@ import com.tunemind.app.data.local.TuneMindDatabase
 import com.tunemind.app.data.local.TuneMindPlaylistEntity
 import com.tunemind.app.data.local.TuneMindPlaylistTrackEntity
 import com.tunemind.app.domain.vault.DopamineVaultEngine
+import com.tunemind.app.domain.vault.VaultSongStateEntity
 import com.tunemind.app.domain.wrap.WrapPeriodType
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.provider.MusicProviderRegistry
@@ -37,6 +38,10 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         "read_playlists" -> readPlaylists(args)
         "create_playlist" -> createPlaylist(args)
         "add_to_playlist" -> addToPlaylist(args)
+        "play_playlist" -> playPlaylist(args)
+        "play_local_mix" -> playLocalMix(args)
+        "manage_vault_song" -> manageVaultSong(args)
+        "read_local_song_card" -> readLocalSongCard(args)
         "read_device_context" -> readDeviceContext()
         "read_phone_playback" -> withContext(Dispatchers.Main.immediate) { readPlayback() }
         "control_phone_audio" -> withContext(Dispatchers.Main.immediate) { controlPlayback(args) }
@@ -367,6 +372,23 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         }
         val action = args.optString("action").trim().lowercase()
         if (action !in setOf("next", "previous", "shuffle")) return Result("invalid_request")
+        // Respect active curated local mix / playlist queue first on next/previous
+        if (action == "next" || action == "previous") {
+            val queued = withContext(Dispatchers.Main.immediate) {
+                if (action == "next") TuneMindInAppPlayer.playNextInQueue(context)
+                else TuneMindInAppPlayer.playPreviousInQueue(context)
+            }
+            if (queued != null) {
+                return Result(
+                    "applied",
+                    JSONObject()
+                        .put("action", action)
+                        .put("title", queued.title.take(180))
+                        .put("artist", queued.artist.take(120))
+                        .put("state", "playing")
+                )
+            }
+        }
         val library = withContext(Dispatchers.IO) {
             TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 200)
         }
@@ -419,6 +441,12 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         val freshList = mutableListOf<VaultVoiceTrack>()
         val seenKeys = HashSet<String>()
         fun normKey(title: String, artist: String) = DopamineVaultEngine.normalizeTrackKey(title, artist)
+        fun isNoiseAd(title: String, artist: String): Boolean {
+            val combined = "$title $artist".lowercase()
+            return title.equals("Spotify", ignoreCase = true) ||
+                combined.contains("advertisement") ||
+                combined.contains("sponsored")
+        }
 
         // 1. Authoritative Room vault_song_states (matches DopamineVaultScreen & FreshRestingWidget)
         // Recompute real-time exponential decay since lastCalculatedAtMs so recovery_percent is always live & accurate!
@@ -426,7 +454,7 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         val cfg = DopamineVaultEngine.DEFAULT_CONFIG
         for (st in roomStates.filter { it.currentState.equals("RESTING", ignoreCase = true) }
             .sortedByDescending { it.recoveryProgress }) {
-            if (st.title.isBlank() || !seenKeys.add(normKey(st.title, st.artist))) continue
+            if (st.title.isBlank() || isNoiseAd(st.title, st.artist) || !seenKeys.add(normKey(st.title, st.artist))) continue
             val elapsedDays = if (st.lastCalculatedAtMs > 0L && nowMs > st.lastCalculatedAtMs) {
                 (nowMs - st.lastCalculatedAtMs).toDouble() / DopamineVaultEngine.DAY_MS.toDouble()
             } else 0.0
@@ -501,7 +529,7 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         // 3. Fresh states from Room vault_song_states
         for (st in roomStates.filter { it.currentState.equals("FRESH", ignoreCase = true) }
             .sortedByDescending { it.freshnessScore }) {
-            if (st.title.isBlank() || !seenKeys.add(normKey(st.title, st.artist))) continue
+            if (st.title.isBlank() || isNoiseAd(st.title, st.artist) || !seenKeys.add(normKey(st.title, st.artist))) continue
             freshList.add(
                 VaultVoiceTrack(
                     title = st.title,
@@ -719,5 +747,253 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
             else -> return Result("invalid_request")
         }
         return Result("found", facts)
+    }
+
+    private suspend fun playLocalMix(args: JSONObject): Result {
+        if (!PermissionUtils.hasAudioStoragePermission(context)) return Result("unavailable")
+        val tracksJson = args.optJSONArray("tracks")
+        if (tracksJson == null || tracksJson.length() == 0) return Result("invalid_request")
+        val resolved = withContext(Dispatchers.IO) {
+            val picked = mutableListOf<com.tunemind.app.provider.LocalAudioMatch>()
+            val seenUris = HashSet<String>()
+            val cap = minOf(tracksJson.length(), 10)
+            for (i in 0 until cap) {
+                val item = tracksJson.optJSONObject(i) ?: continue
+                val title = item.optString("title").trim()
+                val artist = item.optString("artist").trim()
+                if (title.isBlank() && artist.isBlank()) continue
+                val res = TuneMindInAppPlayer.browseOrSearchPhoneAudio(
+                    context = context,
+                    query = "$title $artist".trim(),
+                    title = title,
+                    artist = artist,
+                    limit = 5,
+                    fallbackCatalogSample = false
+                )
+                val match = res.matches.firstOrNull { seenUris.add(it.track.contentUri.toString()) }?.track
+                if (match != null) picked.add(match)
+            }
+            picked
+        }
+        if (resolved.isEmpty()) return Result("missing")
+        val started = withContext(Dispatchers.Main.immediate) {
+            TuneMindInAppPlayer.playLocalQueue(context, resolved)
+        } ?: return Result("unavailable")
+        val items = JSONArray(resolved.take(8).map {
+            JSONObject().put("title", it.title.take(180)).put("artist", it.artist.take(120))
+        })
+        return Result("applied", JSONObject()
+            .put("title", started.title.take(180))
+            .put("artist", started.artist.take(120))
+            .put("queued_count", resolved.size)
+            .put("state", "playing")
+            .put("items", items))
+    }
+
+    private suspend fun playPlaylist(args: JSONObject): Result {
+        val targetName = args.optString("name").trim().take(120)
+        if (targetName.isBlank()) return Result("invalid_request")
+        val (playlist, tracks) = withContext(Dispatchers.IO) {
+            val dao = TuneMindDatabase.getInstance(context).tuneMindPlaylistDao()
+            val all = runCatching { dao.getAllPlaylistsOnce() }.getOrDefault(emptyList())
+            val found = all.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
+                ?: all.firstOrNull { it.name.contains(targetName, ignoreCase = true) }
+            if (found == null) null to emptyList()
+            else found to runCatching { dao.getTracksForPlaylistOnce(found.playlistId) }.getOrDefault(emptyList())
+        }
+        if (playlist == null || tracks.isEmpty()) return Result("missing")
+
+        val localMatches = if (PermissionUtils.hasAudioStoragePermission(context)) {
+            withContext(Dispatchers.IO) {
+                val out = mutableListOf<com.tunemind.app.provider.LocalAudioMatch>()
+                val seen = HashSet<String>()
+                for (t in tracks.take(15)) {
+                    val uriStr = t.externalUri.trim()
+                    if (uriStr.startsWith("content://media/") && seen.add(uriStr)) {
+                        out.add(com.tunemind.app.provider.LocalAudioMatch(Uri.parse(uriStr), t.title, t.artist, "", 0L))
+                    } else {
+                        val res = TuneMindInAppPlayer.browseOrSearchPhoneAudio(
+                            context, "${t.title} ${t.artist}".trim(), t.title, t.artist, limit = 3, fallbackCatalogSample = false
+                        )
+                        val match = res.matches.firstOrNull { seen.add(it.track.contentUri.toString()) }?.track
+                        if (match != null) out.add(match)
+                    }
+                }
+                out
+            }
+        } else emptyList()
+
+        if (localMatches.isNotEmpty()) {
+            val started = withContext(Dispatchers.Main.immediate) {
+                TuneMindInAppPlayer.playLocalQueue(context, localMatches)
+            }
+            if (started != null) {
+                return Result("applied", JSONObject()
+                    .put("playlist_name", playlist.name.take(120))
+                    .put("title", started.title.take(180))
+                    .put("artist", started.artist.take(120))
+                    .put("queued_count", localMatches.size)
+                    .put("source", "Phone Audio")
+                    .put("state", "playing"))
+            }
+        }
+
+        // Playlist contains streaming tracks (e.g. Spotify) — return its tracks cleanly so Voice can play track 1 on Spotify
+        val first = tracks.first()
+        val items = JSONArray(tracks.take(8).map {
+            JSONObject().put("title", it.title.take(180)).put("artist", it.artist.take(120))
+        })
+        return Result("found", JSONObject()
+            .put("playlist_name", playlist.name.take(120))
+            .put("track_count", tracks.size)
+            .put("first_song", first.title.take(180))
+            .put("first_artist", first.artist.take(120))
+            .put("source", "streaming")
+            .put("items", items))
+    }
+
+    private suspend fun manageVaultSong(args: JSONObject): Result = withContext(Dispatchers.IO) {
+        val action = args.optString("action").trim().lowercase()
+        val title = args.optString("title").trim().take(180)
+        val artist = args.optString("artist").trim().take(120)
+        if (title.isBlank() || action !in setOf("rest", "restore")) return@withContext Result("invalid_request")
+
+        val db = TuneMindDatabase.getInstance(context)
+        val userId = runCatching {
+            TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.userId
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "local_device_user"
+        val nowMs = System.currentTimeMillis()
+        val cfg = DopamineVaultEngine.DEFAULT_CONFIG
+        val allStates = runCatching {
+            val u = db.dopamineVaultDao().getStatesForUserSnapshot(userId)
+            u.ifEmpty { db.dopamineVaultDao().getAllStatesSnapshot() }
+        }.getOrDefault(emptyList())
+        val existing = allStates.firstOrNull {
+            it.title.equals(title, ignoreCase = true) &&
+                (artist.isBlank() || it.artist.contains(artist, ignoreCase = true))
+        } ?: allStates.firstOrNull { it.title.contains(title, ignoreCase = true) }
+
+        val targetTitle = existing?.title ?: title
+        val targetArtist = existing?.artist?.ifBlank { artist } ?: artist.ifBlank { "Unknown Artist" }
+        val canonicalKey = existing?.canonicalTrackKey ?: DopamineVaultEngine.normalizeTrackKey(targetTitle, targetArtist)
+        val recId = existing?.recordingId ?: com.tunemind.app.domain.model.TrackIdentityResolver.resolveCanonicalTrackId(
+            trackId = null, spotifyUri = null, title = targetTitle, artist = targetArtist
+        )
+
+        val newState = if (action == "rest") DopamineVaultEngine.VaultSongState.RESTING else DopamineVaultEngine.VaultSongState.FRESH
+        val newFreshness = if (action == "rest") 18 else 96
+        val newExposure = if (action == "rest") cfg.eMax * 0.82f else 0.05f
+        val newProgress = if (action == "rest") 0f else 1f
+        val updatedEntity = VaultSongStateEntity(
+            userId = existing?.userId ?: userId,
+            recordingId = recId,
+            canonicalTrackKey = canonicalKey,
+            title = targetTitle,
+            artist = targetArtist,
+            spotifyUri = existing?.spotifyUri,
+            albumArtUrl = existing?.albumArtUrl,
+            sourcePackage = existing?.sourcePackage ?: "unknown_player",
+            currentState = newState.name,
+            exposureLoad = newExposure,
+            manualAnchorExposure = if (action == "rest") newExposure else 0f,
+            freshnessScore = newFreshness,
+            recoveryProgress = newProgress,
+            statusLabel = if (action == "rest") "Resting" else "Fresh",
+            totalListeningMs = existing?.totalListeningMs ?: 0L,
+            recentListeningCount = existing?.recentListeningCount ?: 0,
+            listeningSinceTransitionCount = 0,
+            lastPlayedAtMs = existing?.lastPlayedAtMs ?: nowMs,
+            enteredCurrentStateAtMs = nowMs,
+            entryFreshnessScore = newFreshness,
+            recoveryRate = existing?.recoveryRate ?: cfg.defaultRecoveryRateLambdaPerDay,
+            modelVersion = cfg.modelVersion,
+            lastCalculatedAtMs = nowMs,
+            lastEvidenceQuality = existing?.lastEvidenceQuality ?: DopamineVaultEngine.EvidenceQuality.OBSERVED_SESSION.name,
+            explanationSummary = if (action == "rest") "Placed in Resting Vault via TuneMind Voice." else "Restored to Fresh via TuneMind Voice.",
+            pinnedManualFresh = action == "restore"
+        )
+        runCatching { db.dopamineVaultDao().upsertState(updatedEntity) }
+
+        // Keep legacy vault_items SharedPreferences in sync with DopamineVaultScreen
+        runCatching {
+            val prefs = TuneMindAccountStorage.getUserPrefs(context, "tunemind_vault_prefs")
+            val raw = prefs.getString("vault_items", null)
+            val arr = if (!raw.isNullOrBlank()) JSONArray(raw) else JSONArray()
+            val nextArr = JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val t = obj.optString("title")
+                if (!t.equals(targetTitle, ignoreCase = true)) nextArr.put(obj)
+            }
+            if (action == "rest") {
+                nextArr.put(JSONObject()
+                    .put("id", "vault-$recId-$nowMs")
+                    .put("title", targetTitle)
+                    .put("artist", targetArtist)
+                    .put("quarantinedAtMs", nowMs)
+                    .put("totalDays", 4)
+                    .put("satietyScore", 82)
+                    .put("entryReason", "Rested via Voice")
+                    .put("updatedAtMs", nowMs)
+                    .put("trackId", recId))
+            }
+            prefs.edit().putString("vault_items", nextArr.toString()).apply()
+        }
+
+        Result("applied", JSONObject()
+            .put("vault_action", action)
+            .put("title", targetTitle.take(180))
+            .put("artist", targetArtist.take(120))
+            .put("state", if (action == "rest") "resting" else "fresh"))
+    }
+
+    private suspend fun readLocalSongCard(args: JSONObject): Result = withContext(Dispatchers.IO) {
+        val queryTitle = args.optString("title").trim()
+        val queryArtist = args.optString("artist").trim()
+        if (queryTitle.isBlank()) return@withContext Result("invalid_request")
+
+        val db = TuneMindDatabase.getInstance(context)
+        val library = runCatching { db.crossAppLibraryDao().getAllLibraryTracksOnce() }.getOrDefault(emptyList())
+        val track = library.firstOrNull {
+            it.title.equals(queryTitle, ignoreCase = true) &&
+                (queryArtist.isBlank() || it.artist.contains(queryArtist, ignoreCase = true))
+        } ?: library.firstOrNull {
+            it.title.contains(queryTitle, ignoreCase = true) &&
+                (queryArtist.isBlank() || it.artist.contains(queryArtist, ignoreCase = true))
+        }
+        if (track == null) return@withContext Result("missing")
+
+        val userId = runCatching {
+            TuneMindAuthSessionManager.getInstance(context).sessionFlow.value.userId
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "local_device_user"
+        val vaultStates = runCatching {
+            val u = db.dopamineVaultDao().getStatesForUserSnapshot(userId)
+            u.ifEmpty { db.dopamineVaultDao().getAllStatesSnapshot() }
+        }.getOrDefault(emptyList())
+        val vault = vaultStates.filter { it.title.equals(track.title, ignoreCase = true) }
+            .maxByOrNull { it.lastCalculatedAtMs }
+        val lastPlayedDate = if (track.lastPlayedAtMs > 0L) {
+            Instant.ofEpochMilli(track.lastPlayedAtMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+        } else ""
+        val sourceLabel = when {
+            track.primarySourcePackage.contains("spotify", true) -> "Spotify"
+            track.primarySourcePackage.contains("youtube.music", true) -> "YouTube Music"
+            track.primarySourcePackage.contains("apple", true) -> "Apple Music"
+            track.primarySourcePackage.contains("audiomack", true) -> "Audiomack"
+            track.primarySourcePackage.contains("boomplay", true) -> "Boomplay"
+            track.primarySourcePackage.contains("tunemind", true) -> "Phone Audio"
+            else -> "TuneMind"
+        }
+        val facts = JSONObject()
+            .put("title", track.title.take(180))
+            .put("artist", track.artist.take(120))
+            .put("plays", track.playCount)
+            .put("minutes", (track.totalListenedMs.coerceAtLeast(0L) / 60_000L).toInt())
+            .put("source", sourceLabel)
+            .put("last_played", lastPlayedDate)
+            .put("state", vault?.currentState?.lowercase() ?: if (track.isInVault) "resting" else "fresh")
+            .put("freshness_percent", vault?.freshnessScore ?: 90)
+            .put("recovery_percent", ((vault?.recoveryProgress ?: 1f) * 100f).toInt().coerceIn(0, 100))
+        Result("found", facts)
     }
 }

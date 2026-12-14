@@ -40,6 +40,25 @@ export const tuneMindDeviceTools = [
       populate_from: { type: 'string', enum: ['top_songs_all_time', 'top_songs_today', 'top_songs_7d', 'top_songs_30d', 'fresh', 'resting'] },
       limit: { type: 'integer', minimum: 1, maximum: 25 }
     }, ['playlist_name']),
+  description('play_playlist',
+    'Play a saved TuneMind playlist by name. Plays local Phone Audio tracks back-to-back in-app, or returns the playlist tracks if they are streaming tracks.', {
+      name: { type: 'string', maxLength: 120 }
+    }, ['name']),
+  description('play_local_mix',
+    'Queue and play 2 to 10 songs from the listener’s local Phone Audio library one after the other automatically inside TuneMind (ideal for crafted local mood/genre mixes like love songs, sad songs, or chill mixes).', {
+      tracks: { type: 'array', items: playlistTrackItem, maxItems: 10 }
+    }, ['tracks']),
+  description('manage_vault_song',
+    'Place an overplayed song into the Resting Vault (action="rest") or restore a resting song back to Fresh (action="restore") directly on the phone.', {
+      action: { type: 'string', enum: ['rest', 'restore'] },
+      title: { type: 'string', maxLength: 180 },
+      artist: { type: 'string', maxLength: 120 }
+    }, ['action', 'title']),
+  description('read_local_song_card',
+    'Read the live on-device Song Card for any song from this phone’s TuneMind database: exact play count, total listening minutes, last played date, source app, and Fresh/Resting state.', {
+      title: { type: 'string', maxLength: 180 },
+      artist: { type: 'string', maxLength: 120 }
+    }, ['title']),
   description('control_phone_audio',
     'Pause, resume, stop, or seek within the current native Phone Audio song.', {
       action: { type: 'string', enum: ['pause', 'resume', 'stop', 'seek'] },
@@ -74,7 +93,8 @@ const factFields = [
   'query', 'opened', 'time', 'date', 'timeZone',
   'resting_count', 'fresh_count', 'freshness_percent', 'recovery_percent', 'status_label',
   'streak_days', 'plays_today', 'minutes_today', 'unique_artists_today', 'plays_last_7_days',
-  'playlist_name', 'track_count', 'playlist_count', 'description'
+  'playlist_name', 'track_count', 'playlist_count', 'description',
+  'queued_count', 'first_song', 'first_artist', 'last_played', 'vault_action'
 ] as const;
 
 export function projectDeviceFacts(input: unknown): object {

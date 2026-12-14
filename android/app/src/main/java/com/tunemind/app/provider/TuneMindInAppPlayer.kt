@@ -120,6 +120,75 @@ object TuneMindInAppPlayer {
     @Volatile
     private var lastProgressPersistedAtMs: Long = 0L
 
+    private val queueLock = Any()
+    private val localQueue = mutableListOf<LocalAudioMatch>()
+    @Volatile
+    private var localQueueIndex: Int = -1
+
+    fun playLocalQueue(context: Context, tracks: List<LocalAudioMatch>): LocalAudioMatch? {
+        val clean = tracks.filter { it.title.isNotBlank() }
+        if (clean.isEmpty()) return null
+        val first = synchronized(queueLock) {
+            localQueue.clear()
+            localQueue.addAll(clean)
+            localQueueIndex = 0
+            localQueue[0]
+        }
+        val started = playLocalUriInternal(
+            context = context,
+            uri = first.contentUri,
+            title = first.title,
+            artist = first.artist,
+            album = first.album,
+            expectedDurationMs = first.durationMs,
+            preserveQueue = true
+        )
+        return if (started) first else null
+    }
+
+    fun playNextInQueue(context: Context): LocalAudioMatch? {
+        val next = synchronized(queueLock) {
+            if (localQueue.isEmpty() || localQueueIndex + 1 >= localQueue.size) return null
+            localQueueIndex++
+            localQueue[localQueueIndex]
+        }
+        val started = playLocalUriInternal(
+            context = context,
+            uri = next.contentUri,
+            title = next.title,
+            artist = next.artist,
+            album = next.album,
+            expectedDurationMs = next.durationMs,
+            preserveQueue = true
+        )
+        return if (started) next else null
+    }
+
+    fun playPreviousInQueue(context: Context): LocalAudioMatch? {
+        val prev = synchronized(queueLock) {
+            if (localQueue.isEmpty() || localQueueIndex <= 0) return null
+            localQueueIndex--
+            localQueue[localQueueIndex]
+        }
+        val started = playLocalUriInternal(
+            context = context,
+            uri = prev.contentUri,
+            title = prev.title,
+            artist = prev.artist,
+            album = prev.album,
+            expectedDurationMs = prev.durationMs,
+            preserveQueue = true
+        )
+        return if (started) prev else null
+    }
+
+    fun clearLocalQueue() {
+        synchronized(queueLock) {
+            localQueue.clear()
+            localQueueIndex = -1
+        }
+    }
+
     private val progressTicker = object : Runnable {
         override fun run() {
             val mp = mediaPlayer
@@ -310,7 +379,8 @@ object TuneMindInAppPlayer {
         query: String = "",
         title: String = "",
         artist: String = "",
-        limit: Int = 20
+        limit: Int = 20,
+        fallbackCatalogSample: Boolean = false
     ): PhoneAudioLibraryQueryResult {
         if (limit <= 0 || !PermissionUtils.hasAudioStoragePermission(context)) {
             return PhoneAudioLibraryQueryResult(0, emptyList())
@@ -349,6 +419,7 @@ object TuneMindInAppPlayer {
 
             var totalSongs = 0
             val results = mutableListOf<PhoneAudioCandidate>()
+            val catalogSample = mutableListOf<PhoneAudioCandidate>()
             cursor.use { c ->
                 val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
                 val titleIdx = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
@@ -370,6 +441,15 @@ object TuneMindInAppPlayer {
                     if (lowerTitle.startsWith("aud-") || lowerTitle.startsWith("ptt-") || lowerTitle.contains("call_rec")) continue
 
                     totalSongs++
+                    if (fallbackCatalogSample && catalogSample.size < limit) {
+                        val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(idIdx))
+                        catalogSample.add(
+                            PhoneAudioCandidate(
+                                LocalAudioMatch(contentUri, fileTitle, fileArtist, fileAlbum, durMs),
+                                PhoneAudioMetadataMatch.Quality.SUGGESTION
+                            )
+                        )
+                    }
 
                     val quality: PhoneAudioMetadataMatch.Quality? = if (meaningfulTokens.isEmpty() && !hasStructured) {
                         PhoneAudioMetadataMatch.Quality.EXACT
@@ -400,7 +480,8 @@ object TuneMindInAppPlayer {
                     if (results.size > limit) results.removeAt(limit)
                 }
             }
-            PhoneAudioLibraryQueryResult(totalSongs, results)
+            val finalMatches = if (results.isNotEmpty()) results else if (fallbackCatalogSample) catalogSample else emptyList()
+            PhoneAudioLibraryQueryResult(totalSongs, finalMatches)
         } catch (e: Exception) {
             Log.d(TAG, "browseOrSearchPhoneAudio notice: ${e.message}")
             PhoneAudioLibraryQueryResult(0, emptyList())
@@ -495,7 +576,26 @@ object TuneMindInAppPlayer {
         artist: String = "",
         album: String? = null,
         expectedDurationMs: Long = 0L
+    ): Boolean = playLocalUriInternal(
+        context = context,
+        uri = uri,
+        title = title,
+        artist = artist,
+        album = album,
+        expectedDurationMs = expectedDurationMs,
+        preserveQueue = false
+    )
+
+    private fun playLocalUriInternal(
+        context: Context,
+        uri: Uri,
+        title: String,
+        artist: String = "",
+        album: String? = null,
+        expectedDurationMs: Long = 0L,
+        preserveQueue: Boolean
     ): Boolean {
+        if (!preserveQueue) clearLocalQueue()
         val appContext = context.applicationContext
         appPackageName = appContext.packageName
         _isPreviewFlow.value = false
@@ -623,6 +723,11 @@ object TuneMindInAppPlayer {
                 onTrackCompletedListener?.invoke(doneTitle, doneArtist, appPackageName)
                 trackCompletedListeners.forEach { listener ->
                     runCatching { listener.invoke(doneTitle, doneArtist, appPackageName) }
+                }
+                // Auto-advance ordered local mix/playlist queue if another track is waiting
+                val nextQueued = playNextInQueue(appContext)
+                if (nextQueued != null) {
+                    Log.i(TAG, "Auto-advanced local queue to: ${nextQueued.title} - ${nextQueued.artist}")
                 }
             }
 
@@ -804,6 +909,7 @@ object TuneMindInAppPlayer {
     }
 
     fun stop(clearYouTube: Boolean = false) {
+        clearLocalQueue()
         if (clearYouTube) {
             runCatching { TuneMindYouTubeEmbedController.stop(clearMetadata = true) }
         }

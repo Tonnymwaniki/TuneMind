@@ -224,6 +224,11 @@ fun DopamineVaultScreen(
         }
 
         fun claimTrackSlot(title: String, artist: String): Boolean {
+            val lowerCombined = "$title $artist".lowercase()
+            if (title.trim().equals("Spotify", ignoreCase = true) ||
+                lowerCombined.contains("advertisement") ||
+                lowerCombined.contains("sponsored")
+            ) return false
             val cKey = com.tunemind.app.domain.memory.ListeningPlayDeduplicator.canonicalTrackKey(title, artist)
             if (cKey.isBlank() || cKey == "|") return false
             val normTitle = cKey.substringBefore('|', "")

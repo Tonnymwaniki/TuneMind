@@ -169,6 +169,7 @@ class RealtimeVoiceAgent(context: Context) {
     private val lastSpeechAt = AtomicLong(0L)
     @Volatile private var isCapturingAudio = false
     @Volatile private var assistantReplyGenerating = false
+    @Volatile private var lastAudioChunkReceivedAtMs = 0L
     @Volatile private var pendingSpotifyQuery: String? = null
     private var deferredSpotifyJob: Job? = null
     private var thinkingTimeoutJob: Job? = null
@@ -347,6 +348,7 @@ class RealtimeVoiceAgent(context: Context) {
                                 }
                             }
                             _uiState.value = _uiState.value.copy(phase = RealtimePhase.SPEAKING)
+                            lastAudioChunkReceivedAtMs = SystemClock.elapsedRealtime()
                             val audio = VoiceAudio(bytes.substring(1).toByteArray(), omniPlaybackEpoch.get())
                             if (playbackChannel.trySend(audio).isFailure) {
                                 stopOmniWithError("Voice audio fell behind. Tap the orb to retry.")
@@ -721,8 +723,9 @@ class RealtimeVoiceAgent(context: Context) {
         }
         devicePlaybackJob = scope.launch {
             val allowed = PermissionUtils.hasAudioStoragePermission(appContext)
-            val result = if (allowed) TuneMindInAppPlayer.browseOrSearchPhoneAudio(appContext, query, title, artist, limit = 20)
-                else TuneMindInAppPlayer.PhoneAudioLibraryQueryResult(0, emptyList())
+            val result = if (allowed) TuneMindInAppPlayer.browseOrSearchPhoneAudio(
+                appContext, query, title, artist, limit = 35, fallbackCatalogSample = true
+            ) else TuneMindInAppPlayer.PhoneAudioLibraryQueryResult(0, emptyList())
             synchronized(this@RealtimeVoiceAgent) {
                 if (sock !== webSocket) return@synchronized
                 devicePlaybackJob = null
@@ -1169,12 +1172,14 @@ class RealtimeVoiceAgent(context: Context) {
             val headFrames = runCatching { tr.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
             val writtenFrames = totalFramesWritten.get()
             val remainingFrames = writtenFrames - headFrames
-            if (!assistantReplyGenerating && playbackChannel.isEmpty && remainingFrames <= 480L) {
+            val audioQuietMs = SystemClock.elapsedRealtime() - lastAudioChunkReceivedAtMs
+            val generationFinished = !assistantReplyGenerating || (lastAudioChunkReceivedAtMs > 0L && audioQuietMs >= 850L)
+            if (generationFinished && playbackChannel.isEmpty && remainingFrames <= 480L) {
                 break
             }
             delay(60L)
         }
-        delay(350L)
+        delay(220L)
     }
 
     private fun flushAudioOutputBuffer() {

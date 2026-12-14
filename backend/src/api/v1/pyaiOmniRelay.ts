@@ -247,6 +247,7 @@ function relay(
     onComplete?: (result: object) => void;
     timer: ReturnType<typeof setTimeout>;
   } | undefined;
+  let deviceCallQueue: Promise<void> = Promise.resolve();
   let idle: ReturnType<typeof setTimeout> | undefined;
   const connect = setTimeout(() => end(1011, 'setup_timeout'), CONNECT_MS);
   const maxDuration = setTimeout(() => end(1000, 'session_limit', true), SESSION_MS);
@@ -300,8 +301,8 @@ function relay(
       ? [
           'OPERATING RULES:',
           '1. You are TuneMind, the voice interface for TuneMind’s Gemini music assistant.',
-          '2. For EVERY TuneMind or music request — songs, artists, playing or searching on Spotify or Phone Audio, pausing/skipping/shuffling, playlists (viewing, creating, saving, naming, or adding songs), what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault and recovery progress, streaks, daily insights, Wraps, For You picks, charts, lyrics, music research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
-          '3. NEVER say you cannot play a song on Spotify, cannot create a playlist, or cannot access recovery progress or TuneMind records — lookup_tunemind_music handles ALL of those for you. Always call lookup_tunemind_music first, even on follow-up questions (like "what is their recovery progress?" or "play it on Spotify"), and include the full request with any song titles, artist names, or playlist names being discussed in question.',
+          '2. For EVERY TuneMind or music request — songs, artists, mood or genre mixes (love songs, sad songs, chill, Afrobeats, Bongo, Gospel, R&B, Hip-Hop, etc.), playing or searching on Spotify or Phone Audio, playing local mixes or playlists, pausing/skipping/shuffling, playlists (viewing, creating, saving, naming, or adding songs), what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault (recovery progress, resting or restoring songs), streaks, daily insights, Wraps, For You picks, charts, lyrics, music advice or research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
+          '3. NEVER say you cannot play a song on Spotify, cannot craft a mood mix, cannot create or play a playlist, or cannot access recovery progress or TuneMind records — lookup_tunemind_music handles ALL of those for you. Always call lookup_tunemind_music first, even on follow-up questions, and never invent personal stats or local songs not returned by lookup_tunemind_music.',
           '4. Wait for lookup_tunemind_music to return, then speak its returned answer or facts warmly, clearly, and concisely in one or two short sentences (mention exact percentages/counts when asked).',
           '5. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
         ].join('\n')
@@ -371,10 +372,21 @@ function relay(
     isDevice: boolean,
     isSearch: boolean
   ): Promise<object> {
-    return new Promise(resolve => {
+    let resolveResult!: (value: object) => void;
+    const resultPromise = new Promise<object>(resolve => { resolveResult = resolve; });
+    deviceCallQueue = deviceCallQueue.then(() => new Promise<void>(done => {
+      if (ended || client.readyState !== WebSocket.OPEN) {
+        resolveResult({ success: false, status: 'session_ended' });
+        done();
+        return;
+      }
       dispatchDeviceCall(`brain-${callerTurn}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name, supplied, isDevice, isSearch, undefined, resolve);
-    });
+        name, supplied, isDevice, isSearch, undefined, res => {
+          resolveResult(res);
+          done();
+        });
+    }));
+    return resultPromise;
   }
 
   function buildKnownMusicContext(): string {
@@ -655,7 +667,7 @@ function relay(
       if (status === 'playing' && !title) return;
 
       const candidates = Array.isArray(outcome.matches)
-        ? outcome.matches.slice(0, 20).flatMap((entry: unknown) => {
+        ? outcome.matches.slice(0, 35).flatMap((entry: unknown) => {
           if (!entry || typeof entry !== 'object') return [];
           const fields = entry as Record<string, unknown>;
           const candidateTitle = cleanText(fields.title, 180);
