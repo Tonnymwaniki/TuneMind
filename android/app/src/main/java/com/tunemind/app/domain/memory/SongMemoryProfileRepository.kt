@@ -203,11 +203,11 @@ object SongMemoryProfileRepository {
             roomTrack?.primarySourcePackage ?: sourcePackageHint
         )
 
-        val localPlayCount = maxOf(
-            roomTrack?.playCount ?: 0,
-            nonSkippedLogs.size,
-            fallbackPlayCount
-        )
+        val localPlayCount = if (roomLogs.isNotEmpty()) {
+            nonSkippedLogs.size
+        } else {
+            maxOf(roomTrack?.playCount ?: 0, fallbackPlayCount)
+        }
         val lastPlayedPlatform = latestLogPlatform
             ?: if ((roomTrack?.lastPlayedAtMs ?: 0L) > 0L || localPlayCount > 0) fallbackReliablePlat else null
         val mostOftenPlayedPlatform = perPlatform.firstOrNull()?.displayName

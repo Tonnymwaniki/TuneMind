@@ -874,7 +874,7 @@ fun RhythmDnaScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(artistTracks.subList(start, end), key = { it.canonicalTrackKey }) { tr ->
-                            val plays = resolvePlayCount(tr.title, tr.artist, null).coerceAtLeast(tr.playCount)
+                            val plays = resolvePlayCount(tr.title, tr.artist, null)
                             val vStatus = resolveTrackVaultStatus(tr.title, tr.artist, null, tr.trackId)
                             TuneMindTrackCard(
                                 title = tr.title,

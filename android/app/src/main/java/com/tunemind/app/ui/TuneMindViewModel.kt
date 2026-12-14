@@ -626,7 +626,7 @@ class TuneMindViewModel : ViewModel() {
         if (serviceSnap?.isAdvertisement == true) {
             playbackInterruptedAt.merge(serviceSnap.packageName, nowMs, ::maxOf)
         }
-        if (serviceSnap != null && !serviceSnap.isAdvertisement && serviceSnap.isPlaying && serviceSnap.title.isNotBlank()) {
+        if (serviceSnap != null && !serviceSnap.isAdvertisement && serviceSnap.title.isNotBlank()) {
             AppHolder.context?.let { ctx ->
                 CrossAppPlayRecorder.getInstance(ctx).onLiveSnapshotHeartbeat(serviceSnap)
             }
@@ -821,7 +821,7 @@ class TuneMindViewModel : ViewModel() {
                 return
             }
 
-            if (incomingSnap.isPlaying && incomingSnap.title.isNotBlank()) {
+            if (!incomingSnap.isAdvertisement && incomingSnap.title.isNotBlank()) {
                 AppHolder.context?.let { ctx ->
                     CrossAppPlayRecorder.getInstance(ctx).onLiveSnapshotHeartbeat(incomingSnap)
                 }
@@ -1983,7 +1983,7 @@ class TuneMindViewModel : ViewModel() {
             .sortedWith(compareByDescending<CrossAppTrackEntity> { it.isLiked }.thenByDescending { it.lastPlayedAtMs })
             .take(80)
             .forEach { lib ->
-                val resolvedPlays = resolvePlayCount(lib.title, lib.artist, null, lib.trackId).coerceAtLeast(lib.playCount)
+                val resolvedPlays = resolvePlayCount(lib.title, lib.artist, null, lib.trackId)
                 val vStatus = resolveTrackVaultStatus(lib.title, lib.artist, null, lib.trackId)
                 if (vStatus.isInVault || vStatus.isCoolingDown) return@forEach
                 val playerLabel = CrossAppPlayRecorder.resolveFriendlyPlayerName(lib.primarySourcePackage)
@@ -2373,7 +2373,7 @@ class TuneMindViewModel : ViewModel() {
             .sortedWith(compareByDescending<CrossAppTrackEntity> { it.isLiked }.thenByDescending { it.lastPlayedAtMs })
             .take(50)
             .forEach { lib ->
-                val plays = resolvePlayCount(lib.title, lib.artist, null, lib.trackId).coerceAtLeast(lib.playCount)
+                val plays = resolvePlayCount(lib.title, lib.artist, null, lib.trackId)
                 val playerLabel = CrossAppPlayRecorder.resolveFriendlyPlayerName(lib.primarySourcePackage)
                 val link = lib.ytmVideoId?.takeIf { it.isNotBlank() }?.let { "https://music.youtube.com/watch?v=$it" }
                     ?: lib.deezerUrl?.takeIf { it.isNotBlank() }

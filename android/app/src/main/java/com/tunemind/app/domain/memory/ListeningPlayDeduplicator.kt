@@ -144,8 +144,8 @@ data class DeduplicatedListeningSnapshot(
 object ListeningPlayDeduplicator {
 
     private const val MERGE_WINDOW_MS = 240_000L // 4 minutes collapse window
-    private const val MIN_REAL_PLAY_DWELL_MS = 20_000L
-    private const val QUICK_SKIP_THRESHOLD_MS = 14_000L
+    private const val MIN_REAL_PLAY_DWELL_MS = 15_000L
+    private const val QUICK_SKIP_THRESHOLD_MS = 12_000L
     private const val MAX_SESSION_ESTIMATE_MS = 600_000L
 
     private const val CROSS_APP_MIRROR_WINDOW_MS = 90_000L
@@ -274,8 +274,12 @@ object ListeningPlayDeduplicator {
         val startMs: Long,
         var endMs: Long,
         var durationMs: Long,
+        var initialPositionMs: Long,
+        var lastPositionMs: Long,
         var maxObservedPositionMs: Long,
+        var observedPositionProgressMs: Long = 0L,
         var activeDwellMs: Long,
+        var everObservedPlaying: Boolean = false,
         var lastPlaybackStateCode: Int? = null,
         var hadPauseGap: Boolean = false,
         var hadTransitionOut: Boolean = false,
@@ -341,16 +345,40 @@ object ListeningPlayDeduplicator {
             val obsDur = (obs.durationMs ?: 0L).coerceAtLeast(0L)
             val obsPos = (obs.positionMs ?: 0L).coerceAtLeast(0L)
             val obsState = obs.playbackStateCode
+            val obsIsPlaying = obsState == 3
 
-            if (prev != null &&
-                isSameTrack(prev.title, prev.artist, prev.spotifyUri, title, artist, obsUri) &&
-                (obs.eventTimeMs - prev.endMs) <= MERGE_WINDOW_MS
-            ) {
+            val isSameAsPrev = prev != null &&
+                isSameTrack(prev.title, prev.artist, prev.spotifyUri, title, artist, obsUri)
+            val gapSincePrevEnd = if (prev != null) (obs.eventTimeMs - prev.endMs).coerceAtLeast(0L) else 0L
+            val isGenuineRestart = isSameAsPrev &&
+                obsIsPlaying &&
+                prev.everObservedPlaying &&
+                (
+                    (prev.lastPositionMs >= 20_000L && obsPos <= 15_000L && (prev.lastPositionMs - obsPos) >= 15_000L) ||
+                        (gapSincePrevEnd > MERGE_WINDOW_MS && obsPos <= 15_000L)
+                )
+            val shouldContinuePrev = isSameAsPrev && !isGenuineRestart && (
+                gapSincePrevEnd <= MERGE_WINDOW_MS ||
+                    !obsIsPlaying || // Paused/stopped/idle refreshes on the same track never start a new play
+                    obsPos >= (prev.lastPositionMs - 5_000L).coerceAtLeast(15_000L) // Resuming paused track
+                )
+
+            if (shouldContinuePrev) {
                 val delta = (obs.eventTimeMs - prev.endMs).coerceIn(0L, MAX_SESSION_ESTIMATE_MS)
-                val wasActivelyPlaying = prev.lastPlaybackStateCode == 3 ||
-                    (prev.lastPlaybackStateCode == null && (obsState == 3 || obsPos > prev.maxObservedPositionMs))
+                val wasActivelyPlaying = prev.lastPlaybackStateCode == 3
                 if (wasActivelyPlaying && delta > 0L) {
-                    prev.activeDwellMs += delta
+                    val capDuration = prev.durationMs.takeIf { it > 0L } ?: 210_000L
+                    prev.activeDwellMs += minOf(delta, capDuration)
+                }
+                if ((wasActivelyPlaying || obsIsPlaying) && obsPos > prev.lastPositionMs) {
+                    val posDelta = obsPos - prev.lastPositionMs
+                    val maxPlausibleDelta = maxOf(delta + 5_000L, 10_000L)
+                    if (posDelta <= maxPlausibleDelta) {
+                        prev.observedPositionProgressMs += posDelta
+                    }
+                }
+                if (obsIsPlaying) {
+                    prev.everObservedPlaying = true
                 }
                 if (obsState == 2 || obsState == 1 || obsState == 0) {
                     prev.hadPauseGap = true
@@ -370,6 +398,7 @@ object ListeningPlayDeduplicator {
                 }
                 prev.endMs = maxOf(prev.endMs, obs.eventTimeMs)
                 if (obsDur > 0L) prev.durationMs = maxOf(prev.durationMs, obsDur)
+                prev.lastPositionMs = obsPos
                 prev.maxObservedPositionMs = maxOf(prev.maxObservedPositionMs, obsPos)
                 if (obsState != null) {
                     prev.lastPlaybackStateCode = obsState
@@ -377,8 +406,7 @@ object ListeningPlayDeduplicator {
             } else {
                 if (prev != null) {
                     // Close previous track segment cleanly without adding paused idle time
-                    val gapSincePrevEnd = (obs.eventTimeMs - prev.endMs).coerceAtLeast(0L)
-                    val prevWasPlaying = prev.lastPlaybackStateCode == 3 || prev.lastPlaybackStateCode == null
+                    val prevWasPlaying = prev.lastPlaybackStateCode == 3
                     if (prevWasPlaying && gapSincePrevEnd in 1..MAX_SESSION_ESTIMATE_MS && obs.sourcePackage == prev.sourcePackage) {
                         val capDuration = prev.durationMs.takeIf { it > 0L } ?: 210_000L
                         val remainingAllowance = (capDuration - prev.activeDwellMs).coerceAtLeast(0L)
@@ -397,8 +425,12 @@ object ListeningPlayDeduplicator {
                     startMs = obs.eventTimeMs,
                     endMs = obs.eventTimeMs,
                     durationMs = obsDur,
+                    initialPositionMs = obsPos,
+                    lastPositionMs = obsPos,
                     maxObservedPositionMs = obsPos,
+                    observedPositionProgressMs = 0L,
                     activeDwellMs = 0L,
+                    everObservedPlaying = obsIsPlaying,
                     lastPlaybackStateCode = obsState,
                     hadPauseGap = (obsState == 2 || obsState == 1 || obsState == 0)
                 )
@@ -432,17 +464,27 @@ object ListeningPlayDeduplicator {
             )
             val finalDuration = segDuration.takeIf { it > 0L } ?: 195_000L
 
-            val liveWallDwellMs = if (isCurrentlyActiveSeg && isMusicPlayingNow && seg.lastPlaybackStateCode != 2 && seg.lastPlaybackStateCode != 1) {
+            // Never turn a paused/idle metadata observation (zero observed active playback) into a play or skip!
+            if (!seg.everObservedPlaying) {
+                continue
+            }
+
+            val liveWallDwellMs = if (isCurrentlyActiveSeg && isMusicPlayingNow && seg.lastPlaybackStateCode == 3) {
                 seg.activeDwellMs + (nowMs - seg.endMs).coerceIn(0L, MAX_SESSION_ESTIMATE_MS)
             } else {
                 seg.activeDwellMs
             }
 
+            val livePosProgressMs = if (isCurrentlyActiveSeg && isMusicPlayingNow && liveEffectivePosMs > seg.lastPositionMs) {
+                (liveEffectivePosMs - seg.lastPositionMs).coerceAtMost(MAX_SESSION_ESTIMATE_MS)
+            } else {
+                0L
+            }
+
             val estimatedListenedMs = maxOf(
                 seg.activeDwellMs,
-                seg.maxObservedPositionMs,
-                liveWallDwellMs,
-                if (isCurrentlyActiveSeg) liveEffectivePosMs else 0L
+                seg.observedPositionProgressMs + livePosProgressMs,
+                liveWallDwellMs
             )
 
             val isQuickSkip = seg.hadTransitionOut &&
@@ -455,15 +497,9 @@ object ListeningPlayDeduplicator {
                 continue
             }
 
-            // Require verified playback: never turn a 0ms paused/idle metadata notification into a play!
-            val qualifiesAsPlay = if (seg.hadTransitionOut) {
-                estimatedListenedMs >= MIN_REAL_PLAY_DWELL_MS ||
-                    (seg.durationMs in 1L..45_000L && estimatedListenedMs >= seg.durationMs / 2)
-            } else {
-                (isCurrentlyActiveSeg && isMusicPlayingNow) ||
-                    estimatedListenedMs >= MIN_REAL_PLAY_DWELL_MS ||
-                    (seg.durationMs in 1L..45_000L && estimatedListenedMs >= seg.durationMs / 2)
-            }
+            // Require verified active playback dwell (never credit frozen paused position).
+            val qualifiesAsPlay = estimatedListenedMs >= MIN_REAL_PLAY_DWELL_MS ||
+                (seg.durationMs in 1L..45_000L && estimatedListenedMs >= seg.durationMs / 2)
 
             if (!qualifiesAsPlay) {
                 if (!seg.interrupted && (isQuickSkip || estimatedListenedMs > 0L)) {
@@ -738,7 +774,9 @@ object ListeningPlayDeduplicator {
 
         val sensitivity = repetitionSensitivity.coerceIn(0.2f, 1.0f)
 
-        val groupedByTrack = groupEventsByCanonicalTrack(finalTimeline)
+        // Exclude provisional (<15s live-only) entries from verified counts & historical aggregates
+        val verifiedTimeline = finalTimeline.filterNot { it.isProvisional }
+        val groupedByTrack = groupEventsByCanonicalTrack(verifiedTimeline)
         val unifiedTracks = groupedByTrack.map { (key, events) ->
             val latest = events.maxByOrNull { it.playedAtMs } ?: events.first()
             val bestNamedEvent = events
@@ -860,14 +898,14 @@ object ListeningPlayDeduplicator {
         val sevenDaysStart = dayStart(-6)
         val thirtyDaysStart = dayStart(-29)
 
-        val todayMs = finalTimeline.filter { it.playedAtMs >= calStartOfToday }.sumOf { it.listenedMs }
-        val sevenDayMs = finalTimeline.filter { it.playedAtMs >= sevenDaysStart }.sumOf { it.listenedMs }
-        val thirtyDayMs = finalTimeline.filter { it.playedAtMs >= thirtyDaysStart }.sumOf { it.listenedMs }
-        val allTimeMs = finalTimeline.sumOf { it.listenedMs }
+        val todayMs = verifiedTimeline.filter { it.playedAtMs >= calStartOfToday }.sumOf { it.listenedMs }
+        val sevenDayMs = verifiedTimeline.filter { it.playedAtMs >= sevenDaysStart }.sumOf { it.listenedMs }
+        val thirtyDayMs = verifiedTimeline.filter { it.playedAtMs >= thirtyDaysStart }.sumOf { it.listenedMs }
+        val allTimeMs = verifiedTimeline.sumOf { it.listenedMs }
 
         val hourlyCounts = IntArray(24)
         val cal = Calendar.getInstance()
-        for (ev in finalTimeline) {
+        for (ev in verifiedTimeline) {
             cal.timeInMillis = ev.playedAtMs
             val hr = cal.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23)
             hourlyCounts[hr]++
@@ -895,7 +933,7 @@ object ListeningPlayDeduplicator {
             val dStart = dayStart(-offset.toLong())
             val dEnd = dayStart(1L - offset)
             dayCal.timeInMillis = dStart
-            val dayEvents = finalTimeline.filter { it.playedAtMs in dStart until dEnd }
+            val dayEvents = verifiedTimeline.filter { it.playedAtMs in dStart until dEnd }
             dailyBuckets += DailyListeningBucket(
                 label = if (offset == 0) "Today" else dayFmt.format(dayCal.time),
                 listeningMs = dayEvents.sumOf { it.listenedMs },
@@ -904,7 +942,7 @@ object ListeningPlayDeduplicator {
         }
 
         // Cross-app breakdown across ALL observed apps
-        val appGroups = finalTimeline.groupBy { it.sourcePackage }
+        val appGroups = verifiedTimeline.groupBy { it.sourcePackage }
         val totalTimelineListenMs = allTimeMs.coerceAtLeast(1L)
         val appBreakdown = appGroups.map { (pkg, events) ->
             val appMs = events.sumOf { it.listenedMs }
@@ -920,7 +958,7 @@ object ListeningPlayDeduplicator {
         }.sortedByDescending { it.listeningMs }
 
         // Top artists
-        val artistStats = finalTimeline
+        val artistStats = verifiedTimeline
             .filter { it.artist.isNotBlank() && !it.artist.equals("Unknown Artist", ignoreCase = true) }
             .groupBy { normalizeText(it.artist) }
             .map { (_, events) ->
@@ -933,7 +971,7 @@ object ListeningPlayDeduplicator {
             }
             .sortedWith(compareByDescending<ArtistListeningStats> { it.playCount }.thenByDescending { it.listeningMs })
 
-        val totalPlays = finalTimeline.size
+        val totalPlays = verifiedTimeline.size
         val totalAttempts = (totalPlays + skippedCount).coerceAtLeast(1)
         val completionPct = if (totalPlays == 0) 0 else ((totalPlays.toFloat() / totalAttempts.toFloat()) * 100f).toInt()
         val freshPlays = unifiedTracks.count { it.verifiedPlayCount <= 2 }
@@ -997,7 +1035,7 @@ object ListeningPlayDeduplicator {
             StatsTimeWindow.ALL_TIME -> Long.MIN_VALUE
         }
 
-        val availableEvents = cleanPlayHistory.filter { it.playedAtMs <= nowMs }
+        val availableEvents = cleanPlayHistory.filter { !it.isProvisional && it.playedAtMs <= nowMs }
         val filteredEvents = availableEvents.filter { it.playedAtMs >= cutoffMs }
 
         val totalListenMs = filteredEvents.sumOf { it.listenedMs }

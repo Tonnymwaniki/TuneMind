@@ -67,6 +67,13 @@ class MediaSessionObserver(
     @Volatile
     private var lastDispatchedSnapshotKey: String? = null
     private val lastObservedStateByToken = ConcurrentHashMap<MediaSession.Token, String>()
+    private data class PersistedObsMarker(
+        val title: String,
+        val artist: String,
+        val stateCode: Int,
+        val positionMs: Long
+    )
+    private val lastPersistedObsByToken = ConcurrentHashMap<MediaSession.Token, PersistedObsMarker>()
 
     private fun ensureCallbackHandler(): Handler {
         val existing = callbackHandler
@@ -535,6 +542,7 @@ class MediaSessionObserver(
             controllers.clear()
             orderedTokens = emptyList()
             lastObservedStateByToken.clear()
+            lastPersistedObsByToken.clear()
             lastDispatchedSnapshotKey = null
             copy
         }
@@ -579,6 +587,7 @@ class MediaSessionObserver(
             val staleTokens = controllers.keys - activeByToken.keys
             staleTokens.forEach { token ->
                 lastObservedStateByToken.remove(token)
+                lastPersistedObsByToken.remove(token)
                 controllers.remove(token)?.let { removedEntries.add(it) }
             }
 
@@ -598,6 +607,7 @@ class MediaSessionObserver(
                         override fun onSessionDestroyed() {
                             synchronized(controllersLock) {
                                 lastObservedStateByToken.remove(token)
+                                lastPersistedObsByToken.remove(token)
                                 controllers.remove(token)?.let { removed ->
                                     runCatching { removed.controller.unregisterCallback(this) }
                                 }
@@ -816,6 +826,31 @@ class MediaSessionObserver(
                 }
             }
         }
+        val obsTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+        val obsArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+        val obsPos = (state?.position ?: 0L).coerceAtLeast(0L)
+        if (eventType == ObservationEventType.SESSION_DESTROYED) {
+            lastPersistedObsByToken.remove(entry.controller.sessionToken)
+        } else if (stateCode != android.media.session.PlaybackState.STATE_PLAYING) {
+            // UI snapshot was already dispatched above so Now Playing stays accurate.
+            // Never flood event_queue / CrossAppPlayRecorder with already-paused attach events
+            // or repeated unchanged paused/stopped heartbeats from Spotify or polling refreshes.
+            if (eventType == ObservationEventType.SESSION_CREATED) {
+                return
+            }
+            val lastPersisted = lastPersistedObsByToken[entry.controller.sessionToken]
+            if (lastPersisted == null) {
+                return
+            }
+            val unchangedNonPlaying = lastPersisted.stateCode == stateCode &&
+                lastPersisted.title == obsTitle &&
+                lastPersisted.artist == obsArtist &&
+                kotlin.math.abs(obsPos - lastPersisted.positionMs) < 2_000L
+            if (unchangedNonPlaying) {
+                return
+            }
+        }
+
         val fingerprint = callbackFingerprint(
             controllerKey = entry.controller.sessionToken.toString(),
             type = eventType,
@@ -824,6 +859,14 @@ class MediaSessionObserver(
             state = state,
         )
         if (!deduplicator.shouldAccept(fingerprint, SystemClock.elapsedRealtime())) return
+        if (eventType != ObservationEventType.SESSION_DESTROYED) {
+            lastPersistedObsByToken[entry.controller.sessionToken] = PersistedObsMarker(
+                title = obsTitle,
+                artist = obsArtist,
+                stateCode = stateCode,
+                positionMs = obsPos
+            )
+        }
         val observation = adapter.extractObservation(
             eventId = ObservationIdentity.newEventId(),
             eventType = eventType,
