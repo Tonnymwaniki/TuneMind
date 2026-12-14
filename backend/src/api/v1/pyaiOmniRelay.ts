@@ -181,7 +181,7 @@ function relay(
 ) {
   const start = performance.now();
   const inputSamplesPerMs = inputSampleRate / 1000;
-  const maxAudioBufferBytes = inputSampleRate * 2 * 4; // Rolling 4-second PCM clip for fast native Gemini audio hearing.
+  const maxAudioBufferBytes = Math.round(inputSampleRate * 2 * 3.0); // Rolling 3-second PCM clip (downsampled to 8 kHz WAV for fast Gemini hearing).
   const recentAudioChunks: Buffer[] = [];
   let recentAudioBytes = 0;
   let upstreamOpenedAt: number | undefined;
@@ -300,9 +300,9 @@ function relay(
       ? [
           'OPERATING RULES:',
           '1. You are TuneMind, the voice interface for TuneMind’s Gemini music assistant.',
-          '2. For ANY TuneMind or music request — songs, artists, local Phone Audio, Spotify, playback/queue requests, playlists (viewing, building, saving, naming, or adding songs to playlists), what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, Wraps, charts, lyrics, music research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
-          '3. Always pass the listener’s full request in question, including any exact song titles, artist names, or playlist names being discussed. NEVER claim you cannot handle a TuneMind feature (like playlists, Spotify, playback, stats, or Resting Vault) without calling lookup_tunemind_music first.',
-          '4. Wait for lookup_tunemind_music to return, then speak its returned answer or facts warmly, clearly, and concisely in one or two short sentences.',
+          '2. For EVERY TuneMind or music request — songs, artists, playing or searching on Spotify or Phone Audio, pausing/skipping/shuffling, playlists (viewing, creating, saving, naming, or adding songs), what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault and recovery progress, streaks, daily insights, Wraps, For You picks, charts, lyrics, music research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
+          '3. NEVER say you cannot play a song on Spotify, cannot create a playlist, or cannot access recovery progress or TuneMind records — lookup_tunemind_music handles ALL of those for you. Always call lookup_tunemind_music first, even on follow-up questions (like "what is their recovery progress?" or "play it on Spotify"), and include the full request with any song titles, artist names, or playlist names being discussed in question.',
+          '4. Wait for lookup_tunemind_music to return, then speak its returned answer or facts warmly, clearly, and concisely in one or two short sentences (mention exact percentages/counts when asked).',
           '5. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
         ].join('\n')
       : [
@@ -316,7 +316,7 @@ function relay(
       persona: [
         'Your name is TuneMind. Speak naturally, concisely, and warmly as an independent personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
         brainEnabled
-          ? 'Route every music, playlist, Spotify, Phone Audio, library, stats, Vault, or time request to lookup_tunemind_music (including any song titles, artist names, or playlist names from recent turns), then speak the returned answer naturally in your own voice. Never refuse a TuneMind capability or guess a song/vault is empty without calling lookup_tunemind_music.'
+          ? 'Route EVERY music, Spotify playback, Phone Audio, playlist, library, stats, Resting Vault, recovery progress, Wrap, For You, or time request to lookup_tunemind_music (including any song titles, artist names, or playlist names from recent turns), then speak the returned answer naturally in your own voice. NEVER refuse a TuneMind capability or say you cannot access recovery progress or play on Spotify without calling lookup_tunemind_music.'
           : runTool
             ? 'Use the available tools for personal listening questions, playback, Spotify, and music research. Answer naturally using real tool results.'
             : 'Personal listening data is unavailable in Private Session, so discuss music generally.'
@@ -406,7 +406,7 @@ function relay(
   }
 
   function recordBrainNote(turn: number, note: string) {
-    const clean = note.replace(/\s+/g, ' ').trim().slice(0, 260);
+    const clean = note.replace(/\s+/g, ' ').trim().slice(0, 420);
     if (!clean) return;
     recentBrainNotes.push(`Turn ${turn} result: ${clean}`);
     if (recentBrainNotes.length > 4) recentBrainNotes.shift();
@@ -556,7 +556,7 @@ function relay(
         if (result.status === 'answered') {
           recordBrainNote(callerTurn, `${result.toolsUsed.join(',') || 'answer'} -> ${result.answer}`);
         } else if (result.status === 'data_ready') {
-          recordBrainNote(callerTurn, `${result.toolsUsed.join(',')} -> ${JSON.stringify(result.data).slice(0, 220)}`);
+          recordBrainNote(callerTurn, `${result.toolsUsed.join(',')} -> ${JSON.stringify(result.data).slice(0, 380)}`);
         }
         awaitingSpeech.set(id, { name, sent: performance.now() });
         const wireResult = result.status === 'answered'

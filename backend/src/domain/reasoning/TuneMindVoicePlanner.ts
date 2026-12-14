@@ -70,25 +70,41 @@ export const globalCatalogVoiceTool: BrainToolDeclaration = {
 };
 
 export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string {
+  // Downsample 16 kHz+ audio 2:1 to 8 kHz for Gemini voice hearing — cuts upload payload & latency ~2-3x
+  // while preserving full 4 kHz telephony speech bandwidth (crystal-clear accents, artist names, song titles).
+  let outPcm = pcm;
+  let outRate = sampleRate;
+  if (sampleRate >= 16000 && pcm.length >= 4) {
+    const sampleCount = Math.floor(pcm.length / 2);
+    const downCount = Math.floor(sampleCount / 2);
+    const down = Buffer.allocUnsafe(downCount * 2);
+    for (let i = 0; i < downCount; i++) {
+      const a = pcm.readInt16LE(i * 4);
+      const b = pcm.readInt16LE(i * 4 + 2);
+      down.writeInt16LE((a + b) >> 1, i * 2);
+    }
+    outPcm = down;
+    outRate = Math.round(sampleRate / 2);
+  }
   const header = Buffer.alloc(44);
   header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
+  header.writeUInt32LE(36 + outPcm.length, 4);
   header.write('WAVEfmt ', 8);
   header.writeUInt32LE(16, 16);
   header.writeUInt16LE(1, 20);
   header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt32LE(outRate, 24);
+  header.writeUInt32LE(outRate * 2, 28);
   header.writeUInt16LE(2, 32);
   header.writeUInt16LE(16, 34);
   header.write('data', 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]).toString('base64');
+  header.writeUInt32LE(outPcm.length, 40);
+  return Buffer.concat([header, outPcm]).toString('base64');
 }
 
 export const askTuneMindBrainTool = {
   name: 'lookup_tunemind_music',
-  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library lookup, Spotify lookup, TuneMind playlists, all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
+  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library, Spotify tracks and artists, TuneMind playlists, all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault songs and recovery progress, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
@@ -248,8 +264,8 @@ export async function askTuneMindBrain(
         if (name === 'open_spotify' && output.status === 'queued_after_speech') {
           const q = typeof output.query === 'string' && output.query.trim() ? output.query.trim() : '';
           fastActionMessage = q
-            ? `Spotify is ready for ${q}. Tap Play in Spotify.`
-            : 'Spotify is ready on your phone. Tap Play there.';
+            ? `Opening Spotify for ${q}.`
+            : 'Opening Spotify on your phone.';
         } else if (name === 'play_phone_audio' && output.status === 'playing') {
           const t = typeof output.title === 'string' ? output.title.trim() : '';
           const a = typeof output.artist === 'string' ? output.artist.trim() : '';

@@ -1,8 +1,10 @@
 package com.tunemind.app.domain.voice
 
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import com.tunemind.app.data.auth.TuneMindAccountStorage
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.local.TuneMindDatabase
@@ -419,25 +421,42 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
         fun normKey(title: String, artist: String) = DopamineVaultEngine.normalizeTrackKey(title, artist)
 
         // 1. Authoritative Room vault_song_states (matches DopamineVaultScreen & FreshRestingWidget)
+        // Recompute real-time exponential decay since lastCalculatedAtMs so recovery_percent is always live & accurate!
+        val nowMs = System.currentTimeMillis()
+        val cfg = DopamineVaultEngine.DEFAULT_CONFIG
         for (st in roomStates.filter { it.currentState.equals("RESTING", ignoreCase = true) }
             .sortedByDescending { it.recoveryProgress }) {
             if (st.title.isBlank() || !seenKeys.add(normKey(st.title, st.artist))) continue
+            val elapsedDays = if (st.lastCalculatedAtMs > 0L && nowMs > st.lastCalculatedAtMs) {
+                (nowMs - st.lastCalculatedAtMs).toDouble() / DopamineVaultEngine.DAY_MS.toDouble()
+            } else 0.0
+            val rate = st.recoveryRate.takeIf { it > 0.01f } ?: cfg.defaultRecoveryRateLambdaPerDay
+            val liveExposure = (st.exposureLoad * kotlin.math.exp(-rate.toDouble() * elapsedDays)).toFloat().coerceAtLeast(0f)
+            val liveFreshness = DopamineVaultEngine.computeFreshnessScore(liveExposure, cfg.eMax)
+            val liveProgress = DopamineVaultEngine.computeRecoveryProgress(
+                liveFreshness,
+                DopamineVaultEngine.VaultSongState.RESTING,
+                st.entryFreshnessScore.coerceIn(1, cfg.enterRestingFreshnessThreshold),
+                cfg
+            ).coerceAtLeast(st.recoveryProgress.coerceIn(0f, 1f))
+            val pct = (liveProgress * 100f).toInt().coerceIn(0, 100)
+            val liveLabel = DopamineVaultEngine.computeStatusLabel(
+                DopamineVaultEngine.VaultSongState.RESTING, liveFreshness, liveProgress
+            )
             restingList.add(
                 VaultVoiceTrack(
                     title = st.title,
                     artist = st.artist,
                     state = "resting",
                     plays = st.recentListeningCount,
-                    freshnessPercent = st.freshnessScore.coerceIn(0, 100),
-                    recoveryPercent = (st.recoveryProgress * 100f).toInt().coerceIn(0, 100),
-                    statusLabel = st.statusLabel
+                    freshnessPercent = liveFreshness.coerceIn(0, 100),
+                    recoveryPercent = pct,
+                    statusLabel = "$liveLabel ($pct% recovered)"
                 )
             )
         }
 
         // 2. Active legacy/manual SharedPreferences vault_items (same fallback DopamineVaultScreen merges)
-        val nowMs = System.currentTimeMillis()
-        val cfg = DopamineVaultEngine.DEFAULT_CONFIG
         val rawVaultPrefs = runCatching {
             TuneMindAccountStorage.getUserPrefs(context, "tunemind_vault_prefs").getString("vault_items", null)
         }.getOrNull()
@@ -587,17 +606,39 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
     private fun openSpotify(args: JSONObject): Result {
         val query = args.optString("query").trim().take(180)
         val pkg = SpotifyMusicProvider.SPOTIFY_PACKAGE
-        val intent = if (query.isBlank()) {
-            context.packageManager.getLaunchIntentForPackage(pkg)
-        } else {
-            Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(query)}")).setPackage(pkg)
+        if (query.isBlank()) {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                ?: return Result("unavailable", JSONObject().put("opened", false).put("query", ""))
+            val opened = runCatching {
+                context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.isSuccess
+            return Result(if (opened) "applied" else "unavailable", JSONObject().put("opened", opened).put("query", ""))
         }
-        if (intent == null) {
-            return Result("unavailable", JSONObject().put("opened", false).put("query", query))
+
+        // 1. Prefer Android's official MEDIA_PLAY_FROM_SEARCH targeted at Spotify (same as MusicPlayerAutoLauncher)
+        // so Spotify plays or opens directly to the requested song/artist instead of stopping on an empty screen.
+        val mediaPlayIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, query)
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+            putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        val opened = runCatching {
-            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.isSuccess
+        val startedMediaPlay = runCatching {
+            if (mediaPlayIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(mediaPlayIntent)
+                true
+            } else false
+        }.getOrDefault(false)
+        if (startedMediaPlay) {
+            return Result("applied", JSONObject().put("opened", true).put("query", query))
+        }
+
+        // 2. Fallback: Spotify direct search URI
+        val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(query)}"))
+            .setPackage(pkg)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opened = runCatching { context.startActivity(searchIntent) }.isSuccess
         return Result(
             if (opened) "applied" else "unavailable",
             JSONObject().put("opened", opened).put("query", query)
@@ -645,7 +686,11 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
 
     private suspend fun readArchivedWrap(args: JSONObject): Result {
         val type = args.optString("type").let { raw -> WrapPeriodType.entries.find { it.wireValue == raw } }
-        val period = args.optString("period").trim().take(60)
+        val rawPeriod = args.optString("period").trim().take(60)
+        val period = if (rawPeriod.lowercase() in setOf(
+                "latest", "recent", "last", "current", "newest", "this week", "this month", "this year", "all"
+            )
+        ) "" else rawPeriod
         val wraps = WrapRepository(context).listArchivedWraps(type).map { it.payload }
             .filter { period.isEmpty() || it.period.periodKey.equals(period, true) ||
                 it.period.label.contains(period, ignoreCase = true) }

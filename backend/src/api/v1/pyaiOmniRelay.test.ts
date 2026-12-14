@@ -370,7 +370,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
       call_id: 'brain-spotify',
       result: {
         success: true,
-        answer: 'Spotify is ready for Drake. Tap Play in Spotify.'
+        answer: 'Opening Spotify for Drake.'
       }
     });
 
