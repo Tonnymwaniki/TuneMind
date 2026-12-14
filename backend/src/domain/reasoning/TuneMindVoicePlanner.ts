@@ -201,7 +201,8 @@ export async function askTuneMindBrain(
 export async function decideDeviceActionWithGemini(
   utterance: string,
   actionTools: readonly BrainToolDeclaration[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  hintTool?: string
 ): Promise<{ name: string; args: Record<string, unknown> } | null> {
   const apiKey = getGeminiApiKey();
   if (!apiKey || !utterance.trim() || actionTools.length === 0) return null;
@@ -211,21 +212,25 @@ export async function decideDeviceActionWithGemini(
     description: tool.description,
     parameters: sanitizeSchemaForGemini(tool.parameters)
   }));
+  const hintLine = hintTool && allowedNames.has(hintTool)
+    ? `Context: the voice frontend already tried to invoke ${hintTool} for this turn.`
+    : '';
   try {
     const attempt = await postGeminiWithFallback(apiKey, {
       systemInstruction: {
         parts: [{
           text: [
             'You are TuneMind’s autonomous voice action brain. Think independently and naturally about what the listener actually wants — do NOT bias toward local files unless they want local playback.',
-            'Read the listener’s natural spoken transcript (ignore speech-to-text typos, stutters, or restarts).',
+            'You are given the listener’s most recent spoken turns in chronological order (ignore speech-to-text typos, stutters, or restarts).',
             'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album (e.g. "SDA" or "gospel"), or omit all fields for a random/any song.',
             'If the listener wants to pause, resume, stop, or seek the current song, call control_phone_audio.',
             'If the listener wants Spotify (opening Spotify or playing/searching something on Spotify), call open_spotify.',
-            'If the listener is chatting, asking a question, asking for recommendations, or asking to browse/search without playing, do NOT call any playback tool — reply "no_action".'
-          ].join(' ')
+            'If the listener is chatting, asking a question, asking for recommendations, or asking to browse/search without playing, do NOT call any playback tool — reply "no_action".',
+            hintLine
+          ].filter(Boolean).join(' ')
         }]
       },
-      contents: [{ role: 'user', parts: [{ text: utterance.slice(0, 600) }] }],
+      contents: [{ role: 'user', parts: [{ text: utterance.slice(0, 1200) }] }],
       tools: [{ functionDeclarations }],
       generationConfig: { maxOutputTokens: 160 }
     }, AbortSignal.any([signal, AbortSignal.timeout(4500)]), '[TuneMind Voice Gemini] action decision');
@@ -238,7 +243,10 @@ export async function decideDeviceActionWithGemini(
       }>;
     };
     const call = body.candidates?.[0]?.content?.parts?.find(p => p.functionCall?.name)?.functionCall;
-    if (!call?.name || !allowedNames.has(call.name)) return null;
+    if (!call?.name || !allowedNames.has(call.name)) {
+      console.info('[TuneMind Voice Gemini] action decision', { decision: 'no_action', hintTool: hintTool ?? null });
+      return null;
+    }
     const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
     return { name: call.name, args };
   } catch {

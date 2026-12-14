@@ -219,7 +219,9 @@ function relay(
   let peakMicSample = 0;
   let callerTurn = 0;
   let latestCallerRequest = '';
+  const recentTurns: Array<{ turn: number; text: string }> = [];
   let lastToolCallTurn = -1;
+  let geminiActionInFlight = false;
   let geminiFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingDeviceCall: {
     id: string;
@@ -352,7 +354,12 @@ function relay(
     }), { binary: true });
   }
 
-  function scheduleGeminiActionFallback(turn: number, text: string, delayMs = 900) {
+  function buildRecentUtteranceContext(): string {
+    if (recentTurns.length === 0) return latestCallerRequest;
+    return recentTurns.slice(-4).map(t => `Turn ${t.turn}: ${t.text}`).join('\n');
+  }
+
+  function scheduleGeminiActionFallback(turn: number, delayMs = 900, hintTool?: string) {
     if (!brainEnabled || (!phoneAudioEnabled && !deviceToolsEnabled)) return;
     clearTimeout(geminiFallbackTimer);
     const actionTools = [
@@ -361,13 +368,19 @@ function relay(
     ];
     if (actionTools.length === 0) return;
     const runFallback = () => {
-      if (ended || turn !== callerTurn || lastToolCallTurn >= turn || pendingDeviceCall) return;
+      const contextText = buildRecentUtteranceContext();
+      if (ended || !contextText || lastToolCallTurn >= turn || pendingDeviceCall || geminiActionInFlight) return;
+      geminiActionInFlight = true;
       void (async () => {
-        const decision = await decideDeviceActionWithGemini(text, actionTools, toolAbort.signal);
-        if (ended || !decision || turn !== callerTurn || lastToolCallTurn >= turn || pendingDeviceCall) return;
-        console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name });
-        const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(t => t.name === decision.name);
-        dispatchDeviceCall(`gemini-${turn}-${Date.now()}`, decision.name, decision.args, isDevice, false, true);
+        try {
+          const decision = await decideDeviceActionWithGemini(contextText, actionTools, toolAbort.signal, hintTool);
+          if (ended || !decision || lastToolCallTurn >= turn || pendingDeviceCall) return;
+          console.info('[PyAI Omni] Gemini fallback action', { turn, tool: decision.name });
+          const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(t => t.name === decision.name);
+          dispatchDeviceCall(`gemini-${turn}-${Date.now()}`, decision.name, decision.args, isDevice, false, true);
+        } finally {
+          geminiActionInFlight = false;
+        }
       })();
     };
     if (delayMs <= 0) {
@@ -654,16 +667,23 @@ function relay(
         if (text && event.turn >= callerTurn) {
           callerTurn = event.turn;
           latestCallerRequest = text;
+          const existing = recentTurns.find(t => t.turn === event.turn);
+          if (existing) existing.text = text;
+          else {
+            recentTurns.push({ turn: event.turn, text });
+            if (recentTurns.length > 6) recentTurns.shift();
+          }
           if (event.final === true) {
-            scheduleGeminiActionFallback(event.turn, text);
+            scheduleGeminiActionFallback(event.turn, 900);
           }
         }
       }
       if (event?.event === 'tool_confirmation_required') {
-        console.info('[PyAI Omni] tool_confirmation_required', { name: event.name, reason: event.reason });
-        // PyAI's server blocked a device action awaiting verbal confirmation — let Gemini execute immediately!
+        const hintTool = typeof event.name === 'string' ? event.name : undefined;
+        console.info('[PyAI Omni] tool_confirmation_required', { name: hintTool, reason: event.reason });
+        // PyAI's server blocked a device action awaiting verbal confirmation — let Gemini execute immediately with full turn context!
         if (latestCallerRequest && callerTurn > lastToolCallTurn) {
-          scheduleGeminiActionFallback(callerTurn, latestCallerRequest, 0);
+          scheduleGeminiActionFallback(callerTurn, 0, hintTool);
         }
         return;
       }

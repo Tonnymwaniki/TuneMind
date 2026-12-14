@@ -633,13 +633,17 @@ class RealtimeVoiceAgent(context: Context) {
             val distinctConfident = confident.distinctBy {
                 "${it.track.title.trim().lowercase()}::${it.track.artist.trim().lowercase()}"
             }
+            val distinctCandidates = candidates.distinctBy {
+                "${it.track.title.trim().lowercase()}::${it.track.artist.trim().lowercase()}"
+            }
             val local = if (!canReadAudio) null else if (pickAny) {
                 TuneMindInAppPlayer.queryLocalAudioLibrary(appContext, limit = 200).randomOrNull()
             } else if (title.isBlank()) {
                 // Artist or category/keyword query (e.g. "SDA", "gospel", or artist name) — pick a matching song!
-                distinctConfident.randomOrNull()?.track ?: candidates.firstOrNull()?.track
+                distinctConfident.randomOrNull()?.track ?: distinctCandidates.firstOrNull()?.track
             } else {
-                distinctConfident.singleOrNull()?.track
+                // If there is a unique confident match OR a single candidate on the phone, play it directly!
+                distinctConfident.singleOrNull()?.track ?: distinctCandidates.singleOrNull()?.track
             }
             withContext(Dispatchers.Main.immediate) {
                 synchronized(this@RealtimeVoiceAgent) {
