@@ -4,17 +4,19 @@ const description = (name: string, text: string, properties: object = {}, requir
 });
 
 export const tuneMindDeviceTools = [
-  description('read_device_context',
-    'Read the preferred music player, installed provider labels, and present Phone Audio and tracking permission status on this Android device. Does not change settings.'),
-  description('read_phone_playback',
-    'Check the current native Phone Audio track, playback state, position and duration. Does not include external streaming playback.'),
+  description('read_device_status',
+    'Read current native Phone Audio playback (title, artist, state, position, duration), preferred music player, permissions, and current local time/date.'),
   description('control_phone_audio',
-    'For an explicit request, pause, resume, stop or seek within the current native Phone Audio song. Do not use on streaming apps.', {
+    'Pause, resume, stop, or seek within the current native Phone Audio song.', {
       action: { type: 'string', enum: ['pause', 'resume', 'stop', 'seek'] },
       position_seconds: { type: 'integer', minimum: 0, maximum: 86400 }
     }, ['action']),
+  description('open_spotify',
+    'Open Spotify on the listener’s Android phone, or open Spotify search for a song, artist, or query when the listener wants Spotify.', {
+      query: { type: 'string', maxLength: 180 }
+    }),
   description('read_archived_wrap',
-    'List archived Wraps on this phone, or read one saved Wrap summary, highlights, or Musical DNA. Does not generate a new Wrap.', {
+    'List archived Wraps on this phone, or read one saved Wrap summary, highlights, or Musical DNA.', {
       type: { type: 'string', enum: ['mini', 'sunday', 'monthly', 'yearly'] },
       period: { type: 'string', maxLength: 60 },
       view: { type: 'string', enum: ['list', 'summary', 'insights', 'dna'] }
@@ -24,7 +26,8 @@ export const tuneMindDeviceTools = [
 const factFields = [
   'preferred_provider', 'phone_audio_permission', 'tracking_permission', 'state', 'title', 'artist',
   'position_seconds', 'duration_seconds', 'action', 'label', 'period', 'type', 'plays', 'minutes',
-  'unique_songs', 'unique_artists', 'top_song', 'top_artist', 'headline', 'value', 'unit', 'name'
+  'unique_songs', 'unique_artists', 'top_song', 'top_artist', 'headline', 'value', 'unit', 'name',
+  'query', 'opened', 'time', 'date', 'timeZone'
 ] as const;
 
 export function projectDeviceFacts(input: unknown): object {

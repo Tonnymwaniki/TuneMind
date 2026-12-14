@@ -6,7 +6,7 @@ import { forYouTimeZone } from '../../domain/recommendation/ForYouCalendar';
 import { pyAiListeningTools, readPyAiVoiceContext, runPyAiListeningTool } from '../../domain/reasoning/PyAiListeningTools';
 import { describeTuneMindCapabilities, describeTuneMindTool, getResearchTools, runTuneMindResearch } from '../../domain/reasoning/TuneMindAgentRegistry';
 import { projectDeviceFacts, tuneMindDeviceTools } from '../../domain/reasoning/TuneMindDeviceTools';
-import { isVoicePlannerEnabled, planMusicRequest, planMusicRequestTool, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
+import { askTuneMindBrain, askTuneMindBrainTool, isVoicePlannerEnabled, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
 import { isHostedAiTesting, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
 import { hasActivePremiumAccess } from '../../middleware/requirePremium';
@@ -22,60 +22,44 @@ const TURN_PAUSE_MS = 2000;
 const SESSION_MS = 180_000;
 const IDLE_MS = 45_000;
 const CONNECT_MS = 10_000;
+const DEVICE_TOOL_TIMEOUT_MS = 7_000;
 const ESTIMATED_USD_PER_MINUTE = 0.05;
 const ENDING = control({ type: 'session_ending' });
+
 const PHONE_AUDIO_TOOL = {
   name: 'play_phone_audio',
-  description: 'For an explicit request to play music from this phone or its local files, start playback in TuneMind. Omit title to pick any song, or pass the specific requested title and optional artist. The phone reports the actual outcome.',
-  execution: 'client',
+  description: 'Play a song from the listener’s local Phone Audio library in TuneMind. Pass title and/or artist for a specific song, or omit both to play a song from their phone. The phone executes playback and returns the real outcome.',
+  execution: 'client' as const,
   parameters: {
     type: 'object',
-    properties: { title: { type: 'string', maxLength: 180 }, artist: { type: 'string', maxLength: 120 } },
+    properties: {
+      title: { type: 'string', maxLength: 180 },
+      artist: { type: 'string', maxLength: 120 }
+    },
     additionalProperties: false
   }
 };
+
 const PHONE_AUDIO_SEARCH_TOOL = {
-  ...PHONE_AUDIO_TOOL,
   name: 'search_phone_audio',
-  description: 'Read titles and artists from the current phone’s Phone Audio library. Use for questions about songs or artists on the device, partial or uncertain names, or to offer real alternatives after playback cannot find a unique match. Supply title, artist, or both. This never starts playback.'
+  description: 'Search titles and artists stored in the listener’s local Phone Audio library without starting playback. Use to check what songs are on the phone or resolve unclear names.',
+  execution: 'client' as const,
+  parameters: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', maxLength: 180 },
+      artist: { type: 'string', maxLength: 120 }
+    },
+    additionalProperties: false
+  }
 };
+
 const PLAYBACK_STATUSES = ['playing', 'permission_required', 'no_match', 'ambiguous', 'empty_library', 'start_failed'] as const;
 const SEARCH_STATUSES = ['matches', 'permission_required', 'no_match', 'empty_library', 'start_failed'] as const;
+const DEVICE_STATUSES = ['found', 'missing', 'applied', 'unavailable', 'invalid_request'] as const;
 
-function playbackField(value: unknown, max: number): string {
+function cleanText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
-}
-
-function playbackWords(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-}
-
-const SPEECH_RESTART = /^(?:(?:i(?= (?:i|to|too|uh+|um+|play|put|start)\b|$)|to|too|uh+|um+|erm+|ah+|hmm+|well|sorry|okay|ok|actually|please|hi|hey|hello|yo|yeah|yes|now|so|just|let s|tune\s*(?:in\s+)?mind)(?: |$))+/;
-const PLAY_COMMAND = /^(?:(?:(?:can|could|would|will) (?:you|we)|i want you to|please|go ahead and|just) )*(?:play|start playing|put on|(?:i want to|i d like to|let me) (?:hear|listen to))\b/;
-const LOCAL_AUDIO = /\b(?:local (?:files|music|audio|library)|phone (?:files|music|audio|library)|(?:my|the) (?:files|downloads)|(?:on|from) (?:my|the|this) (?:phone|device))\b/;
-const UNSPECIFIED_TRACK = /^(?:(?:for )?me |us )?(?:anything|something|(?:some |any )?music|(?:a|any|some) (?:random )?(?:songs?|tracks?)|one of my songs)\b/;
-const LOCAL_SOURCE_ONLY = /^(?:from|on|in) (?:(?:my|the|this|a) )?(?:files|downloads|phone|device|(?:local|phone) (?:files|music|audio|library))(?: please)?$/;
-
-export function classifyPhoneAudioPlayback(text: string) {
-  const clauses = text.split(/[.,;:!?…\r\n]+/).map(playbackWords).filter(Boolean);
-  const request = clauses.map(clause => clause.replace(SPEECH_RESTART, '')).filter(Boolean).join(' ');
-  // A later clause can cancel a command, but an example or question cannot authorize one.
-  const cancelled = clauses.some(clause =>
-    /^(?:no|wait|stop|cancel|never mind|do not|don t)$/.test(clause) ||
-    /^(?:i (?:said|mean) |please |actually )*(?:don t|do not|never) (?:play|start|put on)\b/.test(clause));
-  const command = request.match(PLAY_COMMAND)?.[0];
-  const words = clauses.join(' ');
-  const otherPlayer = /\b(?:on|in|from|using) (?:spotify|youtube music|apple music)\b/.test(words);
-  const local = LOCAL_AUDIO.test(words) && !otherPlayer;
-  const requested = Boolean(command) && !cancelled && !otherPlayer;
-  const subject = request.slice(command?.length ?? 0).trim();
-  const genericTrack = subject.match(UNSPECIFIED_TRACK)?.[0];
-  const remainder = subject.slice(genericTrack?.length ?? 0).trim();
-  return {
-    requested, local, cancelled, otherPlayer,
-    allowsUnspecified: requested && (LOCAL_SOURCE_ONLY.test(remainder) ||
-      Boolean(genericTrack && (!remainder || /^(?:please|for me)$/.test(remainder))))
-  };
 }
 
 function control(message: object): Buffer {
@@ -87,7 +71,7 @@ function readControl(frame: Buffer): Record<string, unknown> | undefined {
     const value: unknown = JSON.parse(frame.toString('utf8', 1));
     if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
   } catch {
-    // Invalid configuration or control frames cannot be interpreted.
+    // Invalid control frame.
   }
   return undefined;
 }
@@ -150,17 +134,20 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
         socket.removeListener('error', onSocketError);
         try {
           const timeZone = forYouTimeZone(request.headers['x-tunemind-time-zone']);
-          // A private Android listening session can still use voice without sharing history.
           const toolsEnabled = request.headers['x-tunemind-private-session'] !== 'true';
           const phoneAudioVersion = request.headers['x-tunemind-phone-audio'];
-          relay(client, dial(OMNI_URL, ['pyai.v1', `pyai-key.${key}`]), () => { busy = false; },
+          relay(
+            client,
+            dial(OMNI_URL, ['pyai.v1', `pyai-key.${key}`]),
+            () => { busy = false; },
             timeZone,
             toolsEnabled ? (name, args, signal) => runTool(user.id, timeZone, name, args, signal) : undefined,
             toolsEnabled ? signal => readContext(user.id, timeZone, signal) : undefined,
             toolsEnabled && ['1', '2', '3'].includes(String(phoneAudioVersion)),
             toolsEnabled && ['2', '3'].includes(String(phoneAudioVersion)),
             toolsEnabled && phoneAudioVersion === '3',
-            request.headers['x-tunemind-voice-lifecycle'] === '1');
+            request.headers['x-tunemind-voice-lifecycle'] === '1'
+          );
         } catch {
           busy = false;
           client.close(1011, 'voice_unavailable');
@@ -176,7 +163,10 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
 }
 
 function relay(
-  client: WebSocket, upstream: WebSocket, release: () => void, timeZone: string,
+  client: WebSocket,
+  upstream: WebSocket,
+  release: () => void,
+  timeZone: string,
   runTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<object>,
   readContext?: (signal: AbortSignal) => ReturnType<typeof readPyAiVoiceContext>,
   phoneAudioEnabled = false,
@@ -195,24 +185,31 @@ function relay(
   let outputFormat: string | undefined;
   let ended = false;
   const toolAbort = new AbortController();
+
   let sessionFacts: Awaited<ReturnType<typeof readPyAiVoiceContext>> | undefined;
   void readContext?.(toolAbort.signal).then(facts => { sessionFacts = facts; }).catch(() => {});
-  const acceptedCalls = new Set<string>();
+
   const researchTools = runTool ? getResearchTools() : [];
-  const voicePlannerEnabled = Boolean(runTool && isVoicePlannerEnabled());
-  const plannerReadTools = [
-    ...pyAiListeningTools, ...researchTools, ...(phoneSearchEnabled ? [PHONE_AUDIO_SEARCH_TOOL] : []),
-    ...(deviceToolsEnabled ? tuneMindDeviceTools.filter(tool => tool.name !== 'control_phone_audio') : [])
-  ];
-  const tools = [
-    ...(runTool ? [...pyAiListeningTools, describeTuneMindTool, readLocalTimeTool, ...researchTools] : []),
-    ...(voicePlannerEnabled ? [planMusicRequestTool] : []),
+  const brainEnabled = Boolean(runTool && isVoicePlannerEnabled());
+  const brainCatalog = runTool
+    ? [...pyAiListeningTools, describeTuneMindTool, readLocalTimeTool, ...researchTools]
+    : [];
+
+  // Clean, compact tool set for PyAI Omni:
+  // Gemini 3.8 Flash handles reasoning & data lookups via ask_tunemind_brain,
+  // while playback & device actions execute directly on the phone with zero regex gatekeeping.
+  const tools = !runTool ? [] : [
+    ...(brainEnabled
+      ? [askTuneMindBrainTool]
+      : [...pyAiListeningTools, describeTuneMindTool, readLocalTimeTool, ...researchTools]),
     ...(phoneAudioEnabled ? [PHONE_AUDIO_TOOL] : []),
     ...(phoneSearchEnabled ? [PHONE_AUDIO_SEARCH_TOOL] : []),
     ...(deviceToolsEnabled ? tuneMindDeviceTools : [])
   ];
   const toolRegistry = new Map(tools.map(tool => [tool.name, tool]));
+  const acceptedCalls = new Set<string>();
   const awaitingSpeech = new Map<string, { name: string; sent: number }>();
+
   let inFlight = 0;
   let micFrames = 0;
   let earlyMicFrames = 0;
@@ -220,14 +217,11 @@ function relay(
   let peakMicSample = 0;
   let callerTurn = 0;
   let latestCallerRequest = '';
-  let playbackIntent = classifyPhoneAudioPlayback('');
-  let plannerCalls = 0;
-  let lastPlannedTurn = 0;
-  let playbackTurn = 0;
-  let phoneAudioChoice: { turn: number; titles: string[] } | undefined;
-  let pendingPlayback: {
-    id: string; toolName: string; turn: number; deadline: number;
-    timer: ReturnType<typeof setTimeout>; resolvingPlayback?: boolean
+  let pendingDeviceCall: {
+    id: string;
+    toolName: string;
+    isDeviceTool: boolean;
+    timer: ReturnType<typeof setTimeout>;
   } | undefined;
   let idle: ReturnType<typeof setTimeout> | undefined;
   const connect = setTimeout(() => end(1011, 'setup_timeout'), CONNECT_MS);
@@ -240,7 +234,7 @@ function relay(
     clearTimeout(connect);
     clearTimeout(maxDuration);
     clearTimeout(idle);
-    clearTimeout(pendingPlayback?.timer);
+    clearTimeout(pendingDeviceCall?.timer);
     for (const pending of awaitingSpeech.values()) {
       console.info('[PyAI Omni] tool audio', { name: pending.name, status: 'no_audio_after_result' });
     }
@@ -257,7 +251,7 @@ function relay(
     }
     if (upstreamOpenedAt !== undefined) {
       const durationMs = Math.round(performance.now() - upstreamOpenedAt);
-      console.info('[PyAI Omni] test usage', {
+      console.info('[PyAI Omni] usage', {
         durationMs, firstMicFrameMs, firstCallerTurnMs, firstAudioMs, setupMs: configuredAt, endReason: reason,
         earlyMicFrames, micFrames, micAudioMs: Math.round(micSamples / OMNI_INPUT_SAMPLES_PER_MS),
         peakMicSample, lastCallerTurn: callerTurn,
@@ -272,37 +266,50 @@ function relay(
     idle = setTimeout(() => end(1000, 'idle_timeout', true), IDLE_MS);
   }
 
-  function indicateWaitingForChoice() {
-    if (deviceManagesIdle && client.readyState === WebSocket.OPEN) {
-      client.send(control({ event: 'waiting_for_song_choice' }), { binary: true });
-    }
-  }
-
   function configure() {
     if (ended || upstream.readyState !== WebSocket.OPEN) return;
     upstream.send(control({
       type: 'configure',
       persona: [
-        'Your name is TuneMind. Have a natural conversation about the listener’s music. Treat repetitions, restarts and fillers as part of the same thought. If the request is incomplete or a name is unclear, ask one short clarifying question without guessing or commenting on how the listener speaks.',
-        'Respond to the listener’s first greeting or question without requiring a wake word or repetition. Identify yourself as TuneMind when asked. Respond to greetings even when speech recognition renders your name imperfectly.',
-        'Keep greetings brief and do not add a time of day based on what a greeting sounds like. Only state the current time or date using a clock result.',
-        runTool
-          ? 'Use the clock for time and date requests. For personal information, select the matching read-only tools. Combine results for multi-step requests. Answer aloud in your own words using retrieved facts. Respect source, date coverage, and known gaps. Never present an inferred graph relationship as a verified credit.'
-          : 'Personal listening data is unavailable for this session. You can still discuss music.',
-        voicePlannerEnabled
-          ? 'Call plan_music_request for complex music questions or when the right source is unclear. You can omit tools and let Gemini Flash choose from the enabled read-only catalog. Use the actual lookup results in your spoken answer. If planning is unavailable, use direct tools or ask one clarifying question. Use direct playback and clock tools for clear commands.'
-          : '',
+        'Your name is TuneMind. Speak naturally, concisely, and warmly as a personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
+        'Respond to greetings and questions directly without requiring a wake word. Only state the current time or date after reading it from a tool.',
+        brainEnabled
+          ? 'Use ask_tunemind_brain for any question about the listener’s music history, top artists, top songs, Song Cards, Fresh or Resting Vault, For You recommendations, listening patterns, forgotten songs, or music research. Speak the returned facts naturally in your own voice.'
+          : runTool
+            ? 'Use the available read-only tools for personal listening questions and music research. Answer naturally using retrieved facts.'
+            : 'Personal listening data is unavailable in Private Session, so discuss music generally.',
         phoneAudioEnabled
-          ? 'For an explicit Phone Audio playback request, call play_phone_audio and wait for its result. Omit title only if the listener asks for any song or specifies just an artist. Say playback started only if the phone returns playing. For needs_song_details, ask for the title or artist you missed. For an unclear match, ask which song they meant and use the candidates from the phone. If the phone finds nothing, explain that. Never claim a match without a device result.'
-          : 'Phone Audio actions, when available, are handled locally on the device.',
-        phoneSearchEnabled
-          ? 'Use search_phone_audio for questions about device songs or artists. If the listener specifies a different player, do not search Phone Audio or switch sources. If a search returns awaiting_song_choice, ask which of the candidates the listener meant. If a search returns playing, the device has already started the requested song. A clear match for an explicit local playback request does not need a second confirmation.'
+          ? 'When the listener asks to play music from their phone or local library, call play_phone_audio directly and report the real result. Omit title and artist only when they ask for any song. Use search_phone_audio to check what songs or artists exist on the phone. If a result is ambiguous, ask which match they meant. Never claim playback started unless the tool returns playing.'
           : '',
-        'Spotify playback requires the listener to tap Play.'
+        deviceToolsEnabled
+          ? 'Use control_phone_audio to pause, resume, stop, or seek native Phone Audio. Use open_spotify when the listener asks to open or play something on Spotify (note Spotify requires them to tap Play). Use read_device_status for current playback, time, date, or player status, and read_archived_wrap for saved Wraps.'
+          : ''
       ].filter(Boolean).join('\n'),
-      language: 'en', endpointing_ms: TURN_PAUSE_MS, idle_check_in: 'off',
+      language: 'en',
+      endpointing_ms: TURN_PAUSE_MS,
+      idle_check_in: 'off',
       ...(tools.length ? { tools } : {})
     }), { binary: true });
+  }
+
+  async function executeBrainSubTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
+    if (name === readLocalTimeTool.name) {
+      return { success: true, ...readVoiceLocalTime(timeZone) };
+    }
+    if (name === describeTuneMindTool.name) {
+      return { ...describeTuneMindCapabilities(args.feature, new Set(brainCatalog.map(t => t.name))), success: true };
+    }
+    if (researchTools.some(entry => entry.name === name)) {
+      return { ...(await runTuneMindResearch(name, args, signal)), success: true };
+    }
+    if (name === 'read_listening_history' && (!args.period || args.period === 'last_7_days') && sessionFacts?.recentListening) {
+      return { ...sessionFacts.recentListening, success: true };
+    }
+    if (name === 'read_top_artists' && (!args.period || args.period === 'last_30_days') && sessionFacts?.topArtists) {
+      return { ...sessionFacts.topArtists, success: true };
+    }
+    if (!runTool) return { error: 'Listening library unavailable' };
+    return { ...(await runTool(name, args, signal)), success: true };
   }
 
   async function onToolCall(frame: Record<string, unknown>) {
@@ -315,17 +322,15 @@ function relay(
     };
     const name = frame.name;
     const tool = typeof name === 'string' ? toolRegistry.get(name) : undefined;
-    const playback = phoneAudioEnabled && name === PHONE_AUDIO_TOOL.name;
-    const search = phoneSearchEnabled && name === PHONE_AUDIO_SEARCH_TOOL.name;
-    const device = deviceToolsEnabled && tuneMindDeviceTools.some(entry => entry.name === name);
     if (!tool || typeof name !== 'string') {
       reply({ error: 'This tool is unavailable.' });
       return;
     }
-    if (acceptedCalls.size >= 12 || inFlight >= 3) {
+    if (acceptedCalls.size >= 15 || inFlight >= 3) {
       reply({ error: 'Too many lookups in this voice session.' });
       return;
     }
+
     let input = frame.arguments;
     if (typeof input === 'string') {
       try {
@@ -339,134 +344,84 @@ function relay(
     }
     acceptedCalls.add(id);
     const received = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
-    const supplied = Object.fromEntries(Object.keys(tool.parameters.properties).flatMap(key =>
+    const props = (tool.parameters as { properties?: Record<string, unknown> }).properties ?? {};
+    const supplied = Object.fromEntries(Object.keys(props).flatMap(key =>
       received[key] === undefined ? [] : [[key, received[key]]]));
+
+    // 1. Instant local clock tool
     if (name === readLocalTimeTool.name) {
       reply({ result: { success: true, ...readVoiceLocalTime(timeZone) } });
       return;
     }
-    if (name === planMusicRequestTool.name) {
-      const requested = Array.isArray(supplied.tools) ? supplied.tools.slice(0, 3) : [];
-      const selected = plannerReadTools.filter(entry => !requested.length || requested.includes(entry.name))
-        .map(({ name, description }) => ({ name, description }));
-      if (!latestCallerRequest || callerTurn <= lastPlannedTurn || plannerCalls >= 2 ||
-          (playbackIntent.requested && playbackIntent.local) || selected.length === 0) {
-        reply({ result: { success: true, status: 'use_direct_tools' } });
+
+    // 2. Gemini 3.8 Flash Reasoning Brain
+    if (name === askTuneMindBrainTool.name) {
+      const question = cleanText(supplied.question, 600) || latestCallerRequest;
+      if (!question) {
+        reply({ result: { success: true, status: 'question_required' } });
         return;
       }
-      const plannedTurn = callerTurn;
-      lastPlannedTurn = plannedTurn;
-      plannerCalls++;
       inFlight++;
       const startedAt = performance.now();
       try {
-        const plan = await planMusicRequest(latestCallerRequest, selected, toolAbort.signal);
-        reply({ result: { success: true, ...(callerTurn === plannedTurn ? plan : { status: 'use_direct_tools' }) } });
-        if (!ended) console.info('[PyAI Omni] specialist planner', { status: 'status' in plan ? plan.status : 'unknown',
-          durationMs: Math.round(performance.now() - startedAt) });
+        const result = await askTuneMindBrain(question, timeZone, brainCatalog, executeBrainSubTool, toolAbort.signal);
+        if (ended) return;
+        awaitingSpeech.set(id, { name, sent: performance.now() });
+        reply({ result: { success: true, ...result } });
+        console.info('[PyAI Omni] Gemini 3.8 Flash brain', {
+          status: result.status,
+          toolsUsed: result.status === 'answered' ? result.toolsUsed : [],
+          durationMs: Math.round(performance.now() - startedAt)
+        });
       } finally {
         inFlight--;
       }
       return;
     }
-    if ((playback || search) && playbackIntent.otherPlayer) {
-      console.info('[PyAI Omni] Phone Audio', { turn: callerTurn, tool: name, status: 'different_player_requested' });
-      reply({ result: { success: true, status: 'different_player_requested' } });
-      return;
-    }
-    if (playback || search || device) {
-      // A source phrase such as "a local files" is not a title. The accepted
-      // caller turn can authorize a random pick even if Omni routes it to search.
-      const pickFromPhone = phoneAudioEnabled && (playback || search) &&
-        playbackIntent.local && playbackIntent.allowsUnspecified;
-      const startsPlayback = playback || pickFromPhone;
-      const writesPlayer = startsPlayback || name === 'control_phone_audio';
-      if (startsPlayback && callerTurn === phoneAudioChoice?.turn) {
-        indicateWaitingForChoice();
-        reply({ result: { success: true, status: 'awaiting_song_choice' } });
+
+    // 3. Direct Phone Audio & Device Tools — zero regex gatekeeping!
+    const isPlay = phoneAudioEnabled && name === PHONE_AUDIO_TOOL.name;
+    const isSearch = phoneSearchEnabled && name === PHONE_AUDIO_SEARCH_TOOL.name;
+    const isDevice = deviceToolsEnabled && tuneMindDeviceTools.some(entry => entry.name === name);
+    if (isPlay || isSearch || isDevice) {
+      if (pendingDeviceCall || client.readyState !== WebSocket.OPEN) {
+        reply({ result: { success: true, status: 'device_busy' } });
         return;
       }
-      if (pendingPlayback || callerTurn === 0 || (writesPlayer && callerTurn <= playbackTurn) ||
-          client.readyState !== WebSocket.OPEN) {
-        reply({ result: { success: true, status: 'needs_new_request' } });
-        if (!device) console.info('[PyAI Omni] Phone Audio', { turn: callerTurn, tool: name, status: 'needs_new_request' });
-        return;
-      }
-      const title = pickFromPhone ? '' : playbackField(supplied.title, 180);
-      const artist = pickFromPhone ? '' : playbackField(supplied.artist, 120);
-      if (startsPlayback) {
-        const spokenChoice = playbackWords(latestCallerRequest);
-        const selected = playbackWords(title);
-        const namedChoice = Boolean(selected) && (spokenChoice === selected || spokenChoice === `i meant ${selected}`);
-        const confirmedChoice = !playbackIntent.cancelled && phoneAudioChoice?.turn === callerTurn - 1 &&
-          (namedChoice && phoneAudioChoice.titles.filter(candidate => candidate === selected).length <= 1 ||
-            Boolean(selected) && phoneAudioChoice.titles.length === 1 && phoneAudioChoice.titles[0] === selected &&
-              /^(?:yes|yeah|yep|that one|go ahead|sure)(?: please)?$/.test(spokenChoice));
-        const status = !playbackIntent.requested && !confirmedChoice ? 'awaiting_play_request' :
-          !title && !artist && !playbackIntent.allowsUnspecified ? 'needs_song_details' : undefined;
-        if (status) {
-          if (status === 'needs_song_details') indicateWaitingForChoice();
-          console.info('[PyAI Omni] Phone Audio', { turn: callerTurn, tool: name, status });
-          reply({ result: { success: true, status } });
-          return;
-        }
-      }
-      if (writesPlayer) playbackTurn = callerTurn;
-      const turn = callerTurn;
       const timer = setTimeout(() => {
-        pendingPlayback = undefined;
+        pendingDeviceCall = undefined;
         reply({ result: { success: true, status: 'outcome_unavailable' } });
-        if (!device) console.info('[PyAI Omni] Phone Audio', { turn, tool: name, status: 'outcome_unavailable' });
-      }, 6500);
-      pendingPlayback = {
-        id, toolName: name, turn, deadline: Date.now() + 6500, timer,
-        resolvingPlayback: search && pickFromPhone
-      };
-      if (!device) console.info('[PyAI Omni] Phone Audio', {
-        turn, tool: name, status: pickFromPhone ? 'pick_sent_to_phone' : 'sent_to_phone'
-      });
-      client.send(control(device ? {
+        console.info('[PyAI Omni] device call timeout', { tool: name });
+      }, DEVICE_TOOL_TIMEOUT_MS);
+      pendingDeviceCall = { id, toolName: name, isDeviceTool: isDevice, timer };
+      console.info('[PyAI Omni] device call dispatched', { turn: callerTurn, tool: name });
+      client.send(control(isDevice ? {
         event: 'device_tool_request', call_id: id, name, arguments: supplied
       } : {
-        event: 'phone_audio_request', call_id: id,
-        title, artist,
-        ...(search && !pickFromPhone ? { search: true } : {})
+        event: 'phone_audio_request',
+        call_id: id,
+        title: cleanText(supplied.title, 180),
+        artist: cleanText(supplied.artist, 120),
+        deadline_ms: DEVICE_TOOL_TIMEOUT_MS - 1000,
+        ...(isSearch ? { search: true } : {})
       }), { binary: true });
       return;
     }
+
+    // 4. Fallback direct read-only tools (when Gemini key is not set)
     if (!runTool) return;
     inFlight++;
     const lookupStarted = performance.now();
-    const research = researchTools.some(entry => entry.name === name);
-    let researchTimeout: ReturnType<typeof setTimeout> | undefined;
-    let expired = false;
-    const researchAbort = new AbortController();
-    if (research) researchTimeout = setTimeout(() => {
-      expired = true;
-      researchAbort.abort();
-      reply({ result: { success: true, status: 'research_timed_out' } });
-    }, 3800);
     try {
-      const cached = name === 'read_listening_history' && (!supplied.period || supplied.period === 'last_7_days')
-        ? sessionFacts?.recentListening : name === 'read_top_artists' && (!supplied.period || supplied.period === 'last_30_days')
-          ? sessionFacts?.topArtists : undefined;
-      const result = name === describeTuneMindTool.name
-        ? describeTuneMindCapabilities(supplied.feature, new Set(toolRegistry.keys()))
-        : research
-          ? await runTuneMindResearch(name, supplied, AbortSignal.any([toolAbort.signal, researchAbort.signal]))
-          : cached ?? await runTool(name, supplied, toolAbort.signal);
-      if (ended || expired) return;
+      const result = await executeBrainSubTool(name, supplied, toolAbort.signal);
+      if (ended) return;
       awaitingSpeech.set(id, { name, sent: performance.now() });
-      // Omni's confirmation guard needs an explicit completion signal, even for a read.
-      // A lookup may complete successfully with zero plays or no matching Song Card.
-      reply({ result: { ...result, success: true } });
-      console.info('[PyAI Omni] read-only tool', { name, status: 'ok', durationMs: Math.round(performance.now() - lookupStarted) });
+      reply({ result });
+      console.info('[PyAI Omni] direct tool', { name, status: 'ok', durationMs: Math.round(performance.now() - lookupStarted) });
     } catch {
-      if (expired) return;
       reply({ error: 'The synced listening library is temporarily unavailable.' });
-      if (!ended) console.info('[PyAI Omni] read-only tool', { name, status: 'unavailable' });
+      if (!ended) console.info('[PyAI Omni] direct tool', { name, status: 'unavailable' });
     } finally {
-      clearTimeout(researchTimeout);
       inFlight--;
     }
   }
@@ -500,69 +455,54 @@ function relay(
         }
         upstream.send(frame, { binary: true });
       }
-    } else if (configured && pendingPlayback && frame[0] === CONTROL) {
+    } else if (configured && pendingDeviceCall && frame[0] === CONTROL) {
       const outcome = readControl(frame);
-      if (!outcome || outcome.call_id !== pendingPlayback.id) return;
-      const { toolName, turn, resolvingPlayback, deadline } = pendingPlayback;
-      const device = tuneMindDeviceTools.some(entry => entry.name === toolName);
-      if (outcome.type !== (device ? 'device_tool_result' : 'phone_audio_result')) return;
-      const statuses = device ? ['found', 'missing', 'applied', 'unavailable', 'invalid_request'] :
-        toolName === PHONE_AUDIO_SEARCH_TOOL.name && !resolvingPlayback ? SEARCH_STATUSES : PLAYBACK_STATUSES;
-      const status = statuses.find(value => value === outcome.status);
+      if (!outcome || outcome.call_id !== pendingDeviceCall.id) return;
+      const { id, toolName, isDeviceTool, timer } = pendingDeviceCall;
+      if (outcome.type !== (isDeviceTool ? 'device_tool_result' : 'phone_audio_result')) return;
+      const validStatuses = isDeviceTool
+        ? DEVICE_STATUSES
+        : toolName === PHONE_AUDIO_SEARCH_TOOL.name ? SEARCH_STATUSES : PLAYBACK_STATUSES;
+      const status = (validStatuses as readonly string[]).find(v => v === outcome.status);
       if (!status) return;
-      const title = playbackField(outcome.title, 180);
+      const title = cleanText(outcome.title, 180);
       if (status === 'playing' && !title) return;
-      const { id, timer } = pendingPlayback;
-      const candidates = (status === 'matches' || status === 'ambiguous' || status === 'no_match') && Array.isArray(outcome.matches)
-        ? outcome.matches.slice(0, 4).flatMap((entry: unknown) => {
+
+      const candidates = Array.isArray(outcome.matches)
+        ? outcome.matches.slice(0, 5).flatMap((entry: unknown) => {
           if (!entry || typeof entry !== 'object') return [];
           const fields = entry as Record<string, unknown>;
-          const title = playbackField(fields.title, 180);
-          if (!title) return [];
+          const candidateTitle = cleanText(fields.title, 180);
+          if (!candidateTitle) return [];
           const match = fields.match === 'exact' || fields.match === 'partial' ? fields.match : 'suggestion';
-          return [{ title, artist: playbackField(fields.artist, 120), match }];
-        }) : [];
-      const playbackSearch = !resolvingPlayback && toolName === PHONE_AUDIO_SEARCH_TOOL.name &&
-        turn === callerTurn && playbackIntent.requested && !playbackIntent.otherPlayer;
-      let resultStatus: string = status;
-      if (playbackSearch && status === 'matches') {
-        const exact = candidates.filter(candidate => candidate.match === 'exact');
-        const best = exact.length ? exact : candidates.filter(candidate => candidate.match === 'partial');
-        const remainingMs = deadline - Date.now() - 300;
-        if (deviceToolsEnabled && best.length === 1 && remainingMs >= 1400 && turn > playbackTurn &&
-            turn !== phoneAudioChoice?.turn && client.readyState === WebSocket.OPEN &&
-            upstream.readyState === WebSocket.OPEN) {
-          playbackTurn = turn;
-          pendingPlayback.resolvingPlayback = true;
-          console.info('[PyAI Omni] Phone Audio', { turn, tool: toolName, status: 'unique_match_sent_for_playback' });
-          client.send(control({
-            event: 'phone_audio_request', call_id: id, title: best[0].title, artist: best[0].artist,
-            deadline_ms: Math.min(5500, remainingMs)
-          }), { binary: true });
-          return;
-        }
-        if (best.length !== 1) resultStatus = 'awaiting_song_choice';
-      }
-      if (turn === callerTurn && (resultStatus === 'awaiting_song_choice' || status === 'ambiguous' ||
-          (status === 'no_match' && (playbackSearch || toolName === PHONE_AUDIO_TOOL.name || resolvingPlayback)))) {
-        phoneAudioChoice = { turn, titles: candidates.map(candidate => playbackWords(candidate.title)) };
-        indicateWaitingForChoice();
-      }
+          return [{ title: candidateTitle, artist: cleanText(fields.artist, 120), match }];
+        })
+        : [];
+
       clearTimeout(timer);
-      pendingPlayback = undefined;
+      pendingDeviceCall = undefined;
       if (upstream.readyState !== WebSocket.OPEN) return;
+
+      const projectedFacts = isDeviceTool
+        ? {
+            ...projectDeviceFacts(outcome.facts),
+            ...(toolName === 'read_device_status' ? readVoiceLocalTime(timeZone) : {})
+          }
+        : undefined;
+
       awaitingSpeech.set(id, { name: toolName, sent: performance.now() });
       upstream.send(control({
-        type: 'tool_result', call_id: id,
+        type: 'tool_result',
+        call_id: id,
         result: {
-          success: true, status: resultStatus,
-          ...(status === 'playing' ? { title, artist: playbackField(outcome.artist, 120) } : {}),
+          success: true,
+          status,
+          ...(status === 'playing' ? { title, artist: cleanText(outcome.artist, 120) } : {}),
           ...(candidates.length ? { matches: candidates } : {}),
-          ...(device ? { facts: projectDeviceFacts(outcome.facts) } : {})
+          ...(projectedFacts ? { facts: projectedFacts } : {})
         }
       }), { binary: true });
-      if (device) console.info('[PyAI Omni] device tool', { name: toolName, status });
-      else console.info('[PyAI Omni] Phone Audio', { turn, tool: toolName, status: resultStatus });
+      console.info('[PyAI Omni] device call completed', { tool: toolName, status });
     }
   });
 
@@ -595,10 +535,13 @@ function relay(
         const controls = event.conversation_controls as { endpointing_ms?: boolean } | undefined;
         const effectivePauseMs = typeof event.endpointing_ms === 'number' && Number.isFinite(event.endpointing_ms) &&
           event.endpointing_ms >= 50 && event.endpointing_ms <= 5000 ? event.endpointing_ms : undefined;
-        console.info('[PyAI Omni] turn timing', {
-          requestedMs: TURN_PAUSE_MS, effectiveMs: effectivePauseMs ?? null,
+        console.info('[PyAI Omni] configured', {
+          requestedMs: TURN_PAUSE_MS,
+          effectiveMs: effectivePauseMs ?? null,
           supported: typeof controls?.endpointing_ms === 'boolean' ? controls.endpointing_ms : null,
-          setupMs: configuredAt, geminiPlanner: voicePlannerEnabled
+          setupMs: configuredAt,
+          geminiBrain: brainEnabled,
+          toolCount: tools.length
         });
         clearTimeout(connect);
         resetIdle();
@@ -620,24 +563,13 @@ function relay(
         void onToolCall(event);
         return;
       }
-      if (event?.event === 'tool_confirmation_required' && typeof event.name === 'string' && toolRegistry.has(event.name)) {
-        console.info('[PyAI Omni] tool confirmation pending', { turn: callerTurn, tool: event.name });
-      }
       if (event?.event === 'caller_transcript' || (event?.event === 'turn' && event.role === 'user')) resetIdle();
-      if (event?.event === 'caller_transcript' &&
-          typeof event.turn === 'number' && Number.isSafeInteger(event.turn)) {
-        const isFinal = event.final === true;
-        if (isFinal) firstCallerTurnMs ??= Math.round(performance.now() - start);
-        if (event.turn > callerTurn || (isFinal && event.turn >= callerTurn)) {
-          const text = playbackField(event.text, 600);
-          if (text) {
-            callerTurn = event.turn;
-            latestCallerRequest = text;
-            playbackIntent = classifyPhoneAudioPlayback(latestCallerRequest);
-            if (isFinal && playbackIntent.local) console.info('[PyAI Omni] Phone Audio', {
-              turn: callerTurn, status: playbackIntent.requested ? 'play_requested' : 'no_play_request'
-            });
-          }
+      if (event?.event === 'caller_transcript' && typeof event.turn === 'number' && Number.isSafeInteger(event.turn)) {
+        if (event.final === true) firstCallerTurnMs ??= Math.round(performance.now() - start);
+        const text = cleanText(event.text, 600);
+        if (text && event.turn >= callerTurn) {
+          callerTurn = event.turn;
+          latestCallerRequest = text;
         }
       }
       if (event?.event === 'reply_interrupted') {

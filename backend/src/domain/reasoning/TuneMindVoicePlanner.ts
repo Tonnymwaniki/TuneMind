@@ -3,8 +3,29 @@ import { getGeminiApiKey } from './GeminiAdapter';
 const FLASH_MODEL = 'gemini-3.8-flash';
 const GENERATE_URL = `https://generativelanguage.googleapis.com/v1beta/models/${FLASH_MODEL}:generateContent`;
 const PLANNING_DEADLINE_MS = 3300;
+const BRAIN_DEADLINE_MS = 6500;
+const BRAIN_MAX_ROUNDS = 3;
 
 type ReadTool = { name: string; description: string };
+export type BrainToolDeclaration = {
+  name: string;
+  description: string;
+  parameters: { type: string; properties?: Record<string, unknown>; required?: string[] };
+};
+
+export const askTuneMindBrainTool = {
+  name: 'ask_tunemind_brain',
+  description: 'Ask TuneMind’s Gemini 3.8 Flash music brain to reason and answer any question about the listener’s history, top artists, top songs, Song Cards, Fresh/Resting Vault, For You picks, listening patterns, artist journeys, forgotten songs, or music research. Pass the listener’s full question.',
+  execution: 'client' as const,
+  parameters: {
+    type: 'object',
+    properties: {
+      question: { type: 'string', maxLength: 600 }
+    },
+    required: ['question'],
+    additionalProperties: false
+  }
+};
 
 export const planMusicRequestTool = {
   name: 'plan_music_request',
@@ -33,7 +54,123 @@ export function readVoiceLocalTime(timeZone: string, now = new Date()) {
 }
 
 export function isVoicePlannerEnabled() {
-  return process.env.TUNEMIND_VOICE_REASONING_MODEL === FLASH_MODEL && Boolean(getGeminiApiKey());
+  const model = process.env.TUNEMIND_VOICE_REASONING_MODEL?.trim();
+  return (!model || model === FLASH_MODEL) && Boolean(getGeminiApiKey());
+}
+
+function sanitizeSchemaForGemini(schema: unknown): unknown {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
+    if (k === 'additionalProperties' || k === 'maxLength') continue;
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const props: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        props[pk] = sanitizeSchemaForGemini(pv);
+      }
+      out[k] = props;
+    } else if (k === 'items') {
+      out[k] = sanitizeSchemaForGemini(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export async function askTuneMindBrain(
+  question: string,
+  timeZone: string,
+  tools: BrainToolDeclaration[],
+  executeTool: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<object>,
+  signal: AbortSignal
+): Promise<{ status: 'answered'; answer: string; toolsUsed: string[] } | { status: 'brain_unavailable' }> {
+  const apiKey = getGeminiApiKey();
+  const trimmed = question.trim().slice(0, 600);
+  if (!apiKey || !trimmed) return { status: 'brain_unavailable' };
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(BRAIN_DEADLINE_MS)]);
+  const allowedTools = new Set(tools.map(t => t.name));
+  const functionDeclarations = tools.map(tool => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: sanitizeSchemaForGemini(tool.parameters)
+  }));
+  const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [
+    { role: 'user', parts: [{ text: trimmed }] }
+  ];
+  const toolsUsed: string[] = [];
+
+  try {
+    for (let round = 0; round < BRAIN_MAX_ROUNDS; round++) {
+      const response = await fetch(GENERATE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        signal: deadline,
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{
+              text: [
+                'You are TuneMind’s music reasoning brain (Gemini 3.8 Flash) supporting a live voice assistant.',
+                `The listener’s local time zone is ${timeZone}.`,
+                'Reason naturally about what the listener is asking and call whichever read-only tools you need.',
+                'Synthesize a concise, natural, factually grounded answer (1–3 short spoken sentences) using only retrieved facts and verified music knowledge.',
+                'Never claim you started playback or modified settings—only answer questions and report facts.'
+              ].join(' ')
+            }]
+          },
+          contents,
+          tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
+          generationConfig: {
+            maxOutputTokens: 320,
+            thinkingConfig: { thinkingLevel: 'LOW' }
+          }
+        })
+      });
+      if (!response.ok) {
+        console.info('[TuneMind Voice Brain] Gemini request failed', { httpStatus: response.status, round });
+        await response.body?.cancel().catch(() => {});
+        return { status: 'brain_unavailable' };
+      }
+      const data = await response.json() as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{
+              text?: string;
+              thought?: boolean;
+              functionCall?: { name?: string; args?: Record<string, unknown> };
+            }>;
+          };
+        }>;
+      };
+      const parts = data.candidates?.[0]?.content?.parts ?? [];
+      const calls = parts.filter(p => p.functionCall && typeof p.functionCall.name === 'string');
+      if (calls.length === 0) {
+        const answer = parts.filter(p => !p.thought && typeof p.text === 'string').map(p => p.text ?? '').join('').trim();
+        if (!answer) return { status: 'brain_unavailable' };
+        return { status: 'answered', answer: answer.slice(0, 800), toolsUsed };
+      }
+
+      contents.push({ role: 'model', parts: parts as Array<Record<string, unknown>> });
+      const results = await Promise.all(calls.slice(0, 4).map(async part => {
+        const name = part.functionCall!.name!;
+        const args = part.functionCall!.args && typeof part.functionCall!.args === 'object' ? part.functionCall!.args : {};
+        if (!allowedTools.has(name)) {
+          return { functionResponse: { name, response: { error: 'Tool unavailable' } } };
+        }
+        toolsUsed.push(name);
+        try {
+          const output = await executeTool(name, args, deadline);
+          return { functionResponse: { name, response: output } };
+        } catch {
+          return { functionResponse: { name, response: { error: 'Lookup temporarily unavailable' } } };
+        }
+      }));
+      contents.push({ role: 'user', parts: results });
+    }
+    return { status: 'brain_unavailable' };
+  } catch {
+    return { status: 'brain_unavailable' };
+  }
 }
 
 export async function planMusicRequest(

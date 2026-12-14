@@ -3,8 +3,6 @@ package com.tunemind.app.domain.voice
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -23,7 +21,6 @@ import com.tunemind.app.BuildConfig
 import com.tunemind.app.R
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.provider.TuneMindInAppPlayer
-import com.tunemind.app.provider.SpotifyMusicProvider
 import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -398,10 +395,6 @@ class RealtimeVoiceAgent(context: Context) {
                                         _uiState.value = _uiState.value.copy(
                                             liveTranscript = "", phase = RealtimePhase.THINKING_CALLING_TOOLS
                                         )
-                                        val command = TuneMindPlaybackCommand.parse(text)
-                                        if (command != null && (!phoneAudioViaRelay || command is TuneMindPlaybackCommand.Spotify)) {
-                                            handleSpokenPlayback(sock, command)
-                                        }
                                     }
                                 }
                                 "phone_audio_request" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
@@ -411,11 +404,9 @@ class RealtimeVoiceAgent(context: Context) {
                                     val artist = event.optString("artist").trim().take(120)
                                     val isSearch = event.optBoolean("search")
                                     Log.i(TAG, "Phone Audio request search=$isSearch title='${title.take(40)}' artist='${artist.take(30)}'")
-                                    val command = if (title.isBlank() && artist.isBlank()) TuneMindPlaybackCommand.PickPhoneAudio
-                                        else TuneMindPlaybackCommand.PhoneAudio(title, artist)
                                     _uiState.value = _uiState.value.copy(activeToolStatus = "Checking Phone Audio…")
                                     if (isSearch) searchPhoneAudio(sock, id, title, artist)
-                                    else handleSpokenPlayback(sock, command, id, event.optLong("deadline_ms", 5500L))
+                                    else playPhoneAudio(sock, id, title, artist, event.optLong("deadline_ms", 5500L))
                                 }
                                 "device_tool_request" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
                                     runDeviceTool(sock, event)
@@ -546,13 +537,14 @@ class RealtimeVoiceAgent(context: Context) {
         val args = event.optJSONObject("arguments") ?: JSONObject()
         devicePlaybackJob = scope.launch {
             val result = try {
-                kotlinx.coroutines.withTimeoutOrNull(3000L) { deviceTools.execute(name, args) }
+                kotlinx.coroutines.withTimeoutOrNull(6000L) { deviceTools.execute(name, args) }
                     ?: TuneMindDeviceVoiceTools.Result("unavailable")
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 TuneMindDeviceVoiceTools.Result("unavailable")
             }
+            Log.i(TAG, "Device tool name=$name status=${result.status}")
             synchronized(this@RealtimeVoiceAgent) {
                 if (sock !== webSocket || account.value.userId != owner) return@synchronized
                 devicePlaybackJob = null
@@ -606,18 +598,23 @@ class RealtimeVoiceAgent(context: Context) {
         sock.send(byteArrayOf(3).plus(result.toString().encodeToByteArray()).toByteString())
     }
 
-    private fun handleSpokenPlayback(
+    private fun playPhoneAudio(
         sock: WebSocket,
-        command: TuneMindPlaybackCommand,
-        callId: String? = null,
+        callId: String,
+        title: String,
+        artist: String,
         startWindowMs: Long = 5500L
     ) {
-        if (devicePlaybackJob?.isActive == true) return
-        val expiresAt = android.os.SystemClock.elapsedRealtime() + startWindowMs.coerceIn(0L, 6000L)
+        if (devicePlaybackJob?.isActive == true) {
+            sendPhoneAudioResult(sock, callId, "start_failed")
+            return
+        }
+        val pickAny = title.isBlank() && artist.isBlank()
+        val expiresAt = SystemClock.elapsedRealtime() + startWindowMs.coerceIn(0L, 6000L)
         devicePlaybackJob = scope.launch {
             val canReadAudio = PermissionUtils.hasAudioStoragePermission(appContext)
-            val candidates = if (canReadAudio && callId != null && command is TuneMindPlaybackCommand.PhoneAudio) {
-                TuneMindInAppPlayer.searchPhoneAudio(appContext, command.title, command.artist)
+            val candidates = if (canReadAudio && !pickAny) {
+                TuneMindInAppPlayer.searchPhoneAudio(appContext, title, artist)
             } else emptyList()
             val strongest = candidates.firstOrNull()?.quality
             val confident = candidates.filter { it.quality == strongest &&
@@ -625,101 +622,82 @@ class RealtimeVoiceAgent(context: Context) {
             val distinctConfident = confident.distinctBy {
                 "${it.track.title.trim().lowercase()}::${it.track.artist.trim().lowercase()}"
             }
-            val local = if (canReadAudio) when (command) {
-                is TuneMindPlaybackCommand.PhoneAudio -> if (callId == null) {
-                    TuneMindInAppPlayer.findMatchingLocalAudio(appContext, command.title, command.artist, exactOnly = true)
-                } else if (command.title.isBlank()) distinctConfident.randomOrNull()?.track else distinctConfident.singleOrNull()?.track
-                TuneMindPlaybackCommand.PickPhoneAudio ->
-                    TuneMindInAppPlayer.queryLocalAudioLibrary(appContext, limit = 80).randomOrNull()
-                else -> null
-            } else null
+            val local = if (!canReadAudio) null else if (pickAny) {
+                TuneMindInAppPlayer.queryLocalAudioLibrary(appContext, limit = 80).randomOrNull()
+            } else if (title.isBlank()) {
+                distinctConfident.randomOrNull()?.track
+            } else {
+                distinctConfident.singleOrNull()?.track
+            }
             withContext(Dispatchers.Main.immediate) {
                 synchronized(this@RealtimeVoiceAgent) {
                     if (sock !== webSocket) return@withContext
                     devicePlaybackJob = null
                     var outcome = "start_failed"
-                    val status = when (command) {
-                        is TuneMindPlaybackCommand.PhoneAudio, TuneMindPlaybackCommand.PickPhoneAudio -> when {
-                            callId != null && android.os.SystemClock.elapsedRealtime() >= expiresAt ->
-                                "Phone Audio took too long to respond. Try again."
-                            !canReadAudio -> {
-                                outcome = "permission_required"
-                                "Allow Local Audio Library in Settings, then try again."
-                            }
-                            local == null && command == TuneMindPlaybackCommand.PickPhoneAudio -> {
-                                outcome = "empty_library"
-                                "No playable songs found in Phone Audio."
-                            }
-                            local == null && candidates.isNotEmpty() -> {
-                                outcome = "ambiguous"
-                                "Check the matching songs before playing."
-                            }
-                            local == null -> {
-                                outcome = "no_match"
-                                "No unique Phone Audio match. Try the title and artist."
-                            }
-                            else -> {
-                                abandonVoiceAudioFocus()
-                                val started = TuneMindInAppPlayer.playLocalUri(
-                                    appContext, local.contentUri, local.title, local.artist, local.album, local.durationMs
-                                )
-                                if (started && TuneMindInAppPlayer.isPlaying()) {
-                                    outcome = "playing"
-                                    val playing = appContext.getString(R.string.voice_phone_audio_started, local.title)
-                                    phoneAudioStatus = playing
-                                    stopMicrophoneStream()
-                                    settleOrDrainJob?.cancel()
-                                    stopAudioOutputTrack()
-                                    restoreMusicVolume = TuneMindInAppPlayer.lowerVolumeForVoiceReply()
-                                    _uiState.value = _uiState.value.copy(phase = RealtimePhase.SPEAKING)
-                                    phoneAudioAnnouncementJob = scope.launch {
-                                        val spoken = try {
-                                            speakPhoneAudioAnnouncement(appContext, playing)
-                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                            throw cancelled
-                                        } catch (_: Exception) {
-                                            false
-                                        }
-                                        synchronized(this@RealtimeVoiceAgent) {
-                                            if (sock === webSocket) {
-                                                Log.i(TAG, "Phone Audio announcement completed=$spoken")
-                                                phoneAudioAnnouncementJob = null
-                                                restoreMusicVolume?.invoke()
-                                                restoreMusicVolume = null
-                                                _uiState.value = _uiState.value.copy(
-                                                    phase = RealtimePhase.MUSIC_FOLLOW_UP, liveTranscript = ""
-                                                )
-                                                armSleep(VoiceSessionPolicy.FOLLOW_UP_MS)
-                                            }
+                    val status = when {
+                        SystemClock.elapsedRealtime() >= expiresAt ->
+                            "Phone Audio took too long to respond. Try again."
+                        !canReadAudio -> {
+                            outcome = "permission_required"
+                            "Allow Local Audio Library in Settings, then try again."
+                        }
+                        local == null && pickAny -> {
+                            outcome = "empty_library"
+                            "No playable songs found in Phone Audio."
+                        }
+                        local == null && candidates.isNotEmpty() -> {
+                            outcome = "ambiguous"
+                            "Check the matching songs before playing."
+                        }
+                        local == null -> {
+                            outcome = "no_match"
+                            "No unique Phone Audio match. Try the title and artist."
+                        }
+                        else -> {
+                            abandonVoiceAudioFocus()
+                            val started = TuneMindInAppPlayer.playLocalUri(
+                                appContext, local.contentUri, local.title, local.artist, local.album, local.durationMs
+                            )
+                            if (started && TuneMindInAppPlayer.isPlaying()) {
+                                outcome = "playing"
+                                val playing = appContext.getString(R.string.voice_phone_audio_started, local.title)
+                                phoneAudioStatus = playing
+                                stopMicrophoneStream()
+                                settleOrDrainJob?.cancel()
+                                stopAudioOutputTrack()
+                                restoreMusicVolume = TuneMindInAppPlayer.lowerVolumeForVoiceReply()
+                                _uiState.value = _uiState.value.copy(phase = RealtimePhase.SPEAKING)
+                                phoneAudioAnnouncementJob = scope.launch {
+                                    val spoken = try {
+                                        speakPhoneAudioAnnouncement(appContext, playing)
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        false
+                                    }
+                                    synchronized(this@RealtimeVoiceAgent) {
+                                        if (sock === webSocket) {
+                                            Log.i(TAG, "Phone Audio announcement completed=$spoken")
+                                            phoneAudioAnnouncementJob = null
+                                            restoreMusicVolume?.invoke()
+                                            restoreMusicVolume = null
+                                            _uiState.value = _uiState.value.copy(
+                                                phase = RealtimePhase.MUSIC_FOLLOW_UP, liveTranscript = ""
+                                            )
+                                            armSleep(VoiceSessionPolicy.FOLLOW_UP_MS)
                                         }
                                     }
-                                    playing
-                                } else {
-                                    requestVoiceAudioFocus()
-                                    "Couldn’t start that Phone Audio file. Try another song."
                                 }
-                            }
-                        }
-                        TuneMindPlaybackCommand.ClarifySource -> "Say Phone Audio or Spotify, or name a song on your phone."
-                        is TuneMindPlaybackCommand.Spotify -> {
-                            val pkg = SpotifyMusicProvider.SPOTIFY_PACKAGE
-                            val intent = if (command.query.isNullOrBlank()) appContext.packageManager.getLaunchIntentForPackage(pkg)
-                            else Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(command.query)}")).setPackage(pkg)
-                            if (intent == null) "Spotify isn’t installed on this phone."
-                            else {
-                                val opened = runCatching {
-                                    appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                }.isSuccess
-                                if (opened) {
-                                    stopSession()
-                                    "Opened Spotify. Tap Play there."
-                                } else "Couldn’t open Spotify."
+                                playing
+                            } else {
+                                requestVoiceAudioFocus()
+                                "Couldn’t start that Phone Audio file. Try another song."
                             }
                         }
                     }
                     Log.i(TAG, "Phone Audio playback outcome=$outcome candidates=${candidates.size} matched=${local != null}")
                     _uiState.value = _uiState.value.copy(liveTranscript = status, activeToolStatus = "")
-                    if (callId != null) sendPhoneAudioResult(
+                    sendPhoneAudioResult(
                         sock, callId, outcome,
                         playing = local.takeIf { outcome == "playing" },
                         matches = candidates.takeIf { outcome == "ambiguous" }.orEmpty()

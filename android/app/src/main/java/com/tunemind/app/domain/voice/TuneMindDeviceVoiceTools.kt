@@ -1,9 +1,12 @@
 package com.tunemind.app.domain.voice
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import com.tunemind.app.domain.wrap.WrapPeriodType
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.provider.MusicProviderRegistry
+import com.tunemind.app.provider.SpotifyMusicProvider
 import com.tunemind.app.provider.TuneMindInAppPlayer
 import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
@@ -15,19 +18,56 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
     data class Result(val status: String, val facts: JSONObject = JSONObject())
 
     suspend fun execute(name: String, args: JSONObject): Result = when (name) {
-        "read_device_context" -> {
-            val providers = MusicProviderRegistry.getInstance(context)
-            Result("found", JSONObject()
-                .put("preferred_provider", providers.getProvider(providers.getPreferredProviderId()).displayName)
-                .put("phone_audio_permission", PermissionUtils.hasAudioStoragePermission(context))
-                .put("tracking_permission", PermissionUtils.hasNotificationListenerPermission(context))
-                .put("items", JSONArray(providers.getInstalledProviders().take(8)
-                    .map { JSONObject().put("name", it.displayName) })))
-        }
+        "read_device_status" -> readDeviceStatus()
+        "read_device_context" -> readDeviceContext()
         "read_phone_playback" -> withContext(Dispatchers.Main.immediate) { readPlayback() }
         "control_phone_audio" -> withContext(Dispatchers.Main.immediate) { controlPlayback(args) }
+        "open_spotify" -> withContext(Dispatchers.Main.immediate) { openSpotify(args) }
         "read_archived_wrap" -> readArchivedWrap(args)
         else -> Result("invalid_request")
+    }
+
+    private fun readDeviceContext(): Result {
+        val providers = MusicProviderRegistry.getInstance(context)
+        return Result("found", JSONObject()
+            .put("preferred_provider", providers.getProvider(providers.getPreferredProviderId()).displayName)
+            .put("phone_audio_permission", PermissionUtils.hasAudioStoragePermission(context))
+            .put("tracking_permission", PermissionUtils.hasNotificationListenerPermission(context))
+            .put("items", JSONArray(providers.getInstalledProviders().take(8)
+                .map { JSONObject().put("name", it.displayName) })))
+    }
+
+    private suspend fun readDeviceStatus(): Result {
+        val facts = readDeviceContext().facts
+        val playback = withContext(Dispatchers.Main.immediate) { readPlayback() }
+        if (playback.status == "found") {
+            for (key in listOf("title", "artist", "state", "duration_seconds", "position_seconds")) {
+                if (playback.facts.has(key)) facts.put(key, playback.facts.get(key))
+            }
+        } else {
+            facts.put("state", "idle")
+        }
+        return Result("found", facts)
+    }
+
+    private fun openSpotify(args: JSONObject): Result {
+        val query = args.optString("query").trim().take(180)
+        val pkg = SpotifyMusicProvider.SPOTIFY_PACKAGE
+        val intent = if (query.isBlank()) {
+            context.packageManager.getLaunchIntentForPackage(pkg)
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(query)}")).setPackage(pkg)
+        }
+        if (intent == null) {
+            return Result("unavailable", JSONObject().put("opened", false).put("query", query))
+        }
+        val opened = runCatching {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        return Result(
+            if (opened) "applied" else "unavailable",
+            JSONObject().put("opened", opened).put("query", query)
+        )
     }
 
     private fun isPhoneAudio(): Boolean = TuneMindInAppPlayer.hasActiveTrack() &&
