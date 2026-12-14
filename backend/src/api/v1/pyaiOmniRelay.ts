@@ -295,10 +295,10 @@ function relay(
     const roleScaffold = brainEnabled
       ? [
           'OPERATING RULES:',
-          '1. You are TuneMind, the voice interface for TuneMind’s Gemini music brain.',
-          '2. For ANY request involving playing music, searching phone files, opening Spotify, pausing/resuming/skipping/shuffling, checking what is playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, Wraps, charts, lyrics, music research, or local time/date, IMMEDIATELY call ask_tunemind_brain without speaking a filler phrase first.',
-          '3. Wait for ask_tunemind_brain to return, then speak its returned answer warmly, clearly, and concisely in one or two short sentences.',
-          '4. Only reply directly without calling ask_tunemind_brain for simple greetings or casual small talk.'
+          '1. You are TuneMind, the voice interface for TuneMind’s Gemini music assistant.',
+          '2. For ANY music request — songs, artists, local Phone Audio, Spotify, playback/queue requests, what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, Wraps, charts, lyrics, music research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
+          '3. Wait for lookup_tunemind_music to return, then speak its returned answer warmly, clearly, and concisely in one or two short sentences.',
+          '4. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
         ].join('\n')
       : [
           'OPERATING RULES:',
@@ -311,7 +311,7 @@ function relay(
       persona: [
         'Your name is TuneMind. Speak naturally, concisely, and warmly as an independent personal music intelligence companion. Treat pauses, restarts, and natural phrasing as part of the same thought. Never comment on how the listener speaks.',
         brainEnabled
-          ? 'Pass every music request, playback command, Spotify request, library query, stats question, or time question to ask_tunemind_brain, then speak the returned answer naturally in your own voice. Never guess or claim a song is missing without calling ask_tunemind_brain.'
+          ? 'Pass every music request, track or artist request, Spotify request, library query, stats question, or time question to lookup_tunemind_music, then speak the returned answer naturally in your own voice. Never guess or claim a song is missing without calling lookup_tunemind_music.'
           : runTool
             ? 'Use the available tools for personal listening questions, playback, Spotify, and music research. Answer naturally using real tool results.'
             : 'Personal listening data is unavailable in Private Session, so discuss music generally.'

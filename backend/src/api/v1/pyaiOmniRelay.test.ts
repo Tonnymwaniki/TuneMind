@@ -298,8 +298,8 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     hostedProvider.send(control({ event: 'hello', audio_out: 'pcm16@24000' }));
     const [hostedConfiguration] = await hostedConfig as [Buffer];
     const hostedTools = JSON.parse(hostedConfiguration.toString('utf8', 1)).tools.map((t: { name: string }) => t.name);
-    // Single-Driver Architecture: PyAI only sees ask_tunemind_brain so PyAI never triggers tool_confirmation_required
-    expect(hostedTools).toEqual(['ask_tunemind_brain']);
+    // Single-Driver Architecture: PyAI only sees lookup_tunemind_music (read-prefixed so PyAI never triggers tool_confirmation_required)
+    expect(hostedTools).toEqual(['lookup_tunemind_music']);
     const hostedReady = once(client, 'message');
     hostedProvider.send(control({ event: 'configured' }));
     await hostedReady;
@@ -332,7 +332,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     hostedProvider.send(control({
       event: 'tool_call',
       call_id: 'brain-1',
-      name: 'ask_tunemind_brain',
+      name: 'lookup_tunemind_music',
       arguments: { question: 'What did I listen to today?' }
     }));
     const [brainFrame] = await brainResult as [Buffer];
@@ -376,7 +376,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     hostedProvider.send(control({
       event: 'tool_call',
       call_id: 'brain-spotify',
-      name: 'ask_tunemind_brain',
+      name: 'lookup_tunemind_music',
       arguments: { question: 'Play a Drake song on Spotify' }
     }));
     const [deferredFrame] = await deferredSpotify as [Buffer];
