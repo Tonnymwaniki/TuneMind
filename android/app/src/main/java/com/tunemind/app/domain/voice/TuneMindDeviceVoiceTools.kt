@@ -3,26 +3,35 @@ package com.tunemind.app.domain.voice
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.tunemind.app.data.local.TuneMindDatabase
 import com.tunemind.app.domain.wrap.WrapPeriodType
 import com.tunemind.app.domain.wrap.WrapRepository
 import com.tunemind.app.provider.MusicProviderRegistry
 import com.tunemind.app.provider.SpotifyMusicProvider
 import com.tunemind.app.provider.TuneMindInAppPlayer
+import com.tunemind.app.service.TuneMindListenerService
 import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 internal class TuneMindDeviceVoiceTools(private val context: Context) {
     data class Result(val status: String, val facts: JSONObject = JSONObject())
 
     suspend fun execute(name: String, args: JSONObject): Result = when (name) {
         "read_device_status" -> readDeviceStatus()
+        "read_now_playing" -> withContext(Dispatchers.Main.immediate) { readNowPlaying() }
         "read_device_context" -> readDeviceContext()
         "read_phone_playback" -> withContext(Dispatchers.Main.immediate) { readPlayback() }
         "control_phone_audio" -> withContext(Dispatchers.Main.immediate) { controlPlayback(args) }
+        "control_queue" -> controlQueue(args)
         "open_spotify" -> withContext(Dispatchers.Main.immediate) { openSpotify(args) }
+        "read_fresh_and_resting" -> readFreshAndResting(args)
+        "read_daily_insights_and_streaks" -> readDailyInsightsAndStreaks()
         "read_archived_wrap" -> readArchivedWrap(args)
         else -> Result("invalid_request")
     }
@@ -48,6 +57,130 @@ internal class TuneMindDeviceVoiceTools(private val context: Context) {
             facts.put("state", "idle")
         }
         return Result("found", facts)
+    }
+
+    private fun readNowPlaying(): Result {
+        if (isPhoneAudio()) {
+            return Result("found", JSONObject()
+                .put("source", "Phone Audio")
+                .put("title", TuneMindInAppPlayer.currentTitleFlow.value.orEmpty())
+                .put("artist", TuneMindInAppPlayer.currentArtistFlow.value.orEmpty())
+                .put("state", if (TuneMindInAppPlayer.isPlaying()) "playing" else "paused")
+                .put("duration_seconds", TuneMindInAppPlayer.durationMsFlow.value / 1000)
+                .put("position_seconds", TuneMindInAppPlayer.positionMsFlow.value / 1000))
+        }
+        val snap = TuneMindListenerService.latestSnapshot
+        if (snap != null && !snap.isAdvertisement && snap.title.isNotBlank()) {
+            val sourceLabel = when {
+                snap.packageName.contains("spotify", true) -> "Spotify"
+                snap.packageName.contains("youtube.music", true) -> "YouTube Music"
+                snap.packageName.contains("apple", true) -> "Apple Music"
+                snap.packageName.contains("audiomack", true) -> "Audiomack"
+                snap.packageName.contains("boomplay", true) -> "Boomplay"
+                else -> snap.packageName.substringAfterLast('.').ifBlank { "Music Player" }
+            }
+            val facts = JSONObject()
+                .put("source", sourceLabel)
+                .put("title", snap.title)
+                .put("artist", snap.artist)
+                .put("state", if (snap.isPlaying) "playing" else "paused")
+                .put("duration_seconds", snap.durationMs / 1000)
+                .put("position_seconds", snap.positionMs / 1000)
+            if (!snap.album.isNullOrBlank()) facts.put("album", snap.album)
+            return Result("found", facts)
+        }
+        return Result("missing", JSONObject().put("state", "idle"))
+    }
+
+    private suspend fun controlQueue(args: JSONObject): Result {
+        if (!PermissionUtils.hasAudioStoragePermission(context)) {
+            return Result("unavailable")
+        }
+        val action = args.optString("action").trim().lowercase()
+        if (action !in setOf("next", "previous", "shuffle")) return Result("invalid_request")
+        val library = withContext(Dispatchers.IO) {
+            TuneMindInAppPlayer.queryLocalAudioLibrary(context, limit = 200)
+        }
+        if (library.isEmpty()) return Result("missing")
+        val currentUri = TuneMindInAppPlayer.currentUriFlow.value
+        val currentIndex = library.indexOfFirst { it.contentUri.toString() == currentUri }
+        val target = when (action) {
+            "next" -> library[if (currentIndex >= 0) (currentIndex + 1) % library.size else 0]
+            "previous" -> library[if (currentIndex >= 0) (currentIndex - 1 + library.size) % library.size else 0]
+            else -> library.filterNot { it.contentUri.toString() == currentUri }.ifEmpty { library }.random()
+        }
+        val started = withContext(Dispatchers.Main.immediate) {
+            TuneMindInAppPlayer.playLocalUri(
+                context, target.contentUri, target.title, target.artist, target.album, target.durationMs
+            ) && TuneMindInAppPlayer.isPlaying()
+        }
+        return Result(
+            if (started) "applied" else "unavailable",
+            JSONObject()
+                .put("action", action)
+                .put("title", target.title.take(180))
+                .put("artist", target.artist.take(120))
+                .put("state", if (started) "playing" else "stopped")
+        )
+    }
+
+    private suspend fun readFreshAndResting(args: JSONObject): Result = withContext(Dispatchers.IO) {
+        val filter = args.optString("filter", "all").trim().lowercase()
+        val tracks = runCatching {
+            TuneMindDatabase.getInstance(context).crossAppLibraryDao().getAllLibraryTracksOnce()
+        }.getOrDefault(emptyList())
+        if (tracks.isEmpty()) return@withContext Result("missing")
+        val resting = tracks.filter { it.isInVault }.sortedByDescending { it.lastPlayedAtMs }
+        val fresh = tracks.filter { !it.isInVault && it.playCount > 0 }.sortedByDescending { it.lastPlayedAtMs }
+        val selected = when (filter) {
+            "resting" -> resting.take(8)
+            "fresh" -> fresh.take(8)
+            else -> (resting.take(4) + fresh.take(4))
+        }
+        val items = JSONArray(selected.map { track ->
+            JSONObject()
+                .put("title", track.title.take(180))
+                .put("artist", track.artist.take(120))
+                .put("plays", track.playCount)
+                .put("state", if (track.isInVault) "resting" else "fresh")
+        })
+        Result("found", JSONObject()
+            .put("resting_count", resting.size)
+            .put("fresh_count", fresh.size)
+            .put("items", items))
+    }
+
+    private suspend fun readDailyInsightsAndStreaks(): Result = withContext(Dispatchers.IO) {
+        val logs = runCatching {
+            TuneMindDatabase.getInstance(context).crossAppLibraryDao().getPlayLogsOnce(500)
+        }.getOrDefault(emptyList()).filter { !it.wasSkipped }
+        if (logs.isEmpty()) return@withContext Result("missing")
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val byDay = logs.groupBy { Instant.ofEpochMilli(it.playedAtMs).atZone(zone).toLocalDate() }
+        var streak = 0
+        var cursor = if (byDay.containsKey(today)) today else today.minusDays(1)
+        while (byDay.containsKey(cursor)) {
+            streak++
+            cursor = cursor.minusDays(1)
+        }
+        val todayLogs = byDay[today].orEmpty()
+        val minutesToday = (todayLogs.sumOf { it.listenedMs.coerceAtLeast(0L) } / 60_000L).toInt()
+        val uniqueArtistsToday = todayLogs.map { it.artist.trim().lowercase() }.filter { it.isNotBlank() }.toSet().size
+        val weekCutoff = today.minusDays(6)
+        val weekLogs = logs.filter { !Instant.ofEpochMilli(it.playedAtMs).atZone(zone).toLocalDate().isBefore(weekCutoff) }
+        val topSource = todayLogs.ifEmpty { weekLogs }
+        val topTrack = topSource.groupBy { "${it.title}:::${it.artist}" }.maxByOrNull { it.value.size }?.value?.firstOrNull()
+        val facts = JSONObject()
+            .put("streak_days", streak)
+            .put("plays_today", todayLogs.size)
+            .put("minutes_today", minutesToday)
+            .put("unique_artists_today", uniqueArtistsToday)
+            .put("plays_last_7_days", weekLogs.size)
+        if (topTrack != null) {
+            facts.put("top_song", topTrack.title.take(180)).put("top_artist", topTrack.artist.take(120))
+        }
+        Result("found", facts)
     }
 
     private fun openSpotify(args: JSONObject): Result {

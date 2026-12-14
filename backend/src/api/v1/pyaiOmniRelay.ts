@@ -18,7 +18,7 @@ const CONTROL = 3;
 const MAX_FRAME = 32 * 1024;
 const MAX_BUFFER = 128 * 1024;
 const OMNI_INPUT_SAMPLES_PER_MS = 24;
-const TURN_PAUSE_MS = 2000;
+const TURN_PAUSE_MS = 900;
 const SESSION_MS = 180_000;
 const IDLE_MS = 45_000;
 const CONNECT_MS = 10_000;
@@ -290,7 +290,7 @@ function relay(
         ? '5. Only when the listener asks to play from their phone/local files, call play_phone_audio (use query for keywords/genres/categories like "SDA", title/artist for a specific song, or omit all fields for a random song).'
         : '',
       deviceToolsEnabled
-        ? '6. When the listener wants Spotify, call open_spotify. For pause/resume/stop/seek, call control_phone_audio. For current playback or time/date, call read_device_status.'
+        ? '6. When the listener wants Spotify, call open_spotify. For pause/resume/stop/seek, call control_phone_audio. For next/previous/shuffle, call control_queue. For what is currently playing across any app, call read_now_playing. For on-device Fresh/Resting Vault, call read_fresh_and_resting. For streaks and today’s activity, call read_daily_insights_and_streaks. For time/date or player status, call read_device_status.'
         : ''
     ].filter(Boolean).join('\n');
     upstream.send(control({
@@ -364,7 +364,9 @@ function relay(
     clearTimeout(geminiFallbackTimer);
     const actionTools = [
       ...(phoneAudioEnabled ? [PHONE_AUDIO_TOOL] : []),
-      ...(deviceToolsEnabled ? tuneMindDeviceTools.filter(t => t.name === 'control_phone_audio' || t.name === 'open_spotify') : [])
+      ...(deviceToolsEnabled ? tuneMindDeviceTools.filter(t =>
+        t.name === 'control_phone_audio' || t.name === 'control_queue' || t.name === 'open_spotify'
+      ) : [])
     ];
     if (actionTools.length === 0) return;
     const runFallback = () => {

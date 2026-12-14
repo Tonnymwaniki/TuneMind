@@ -227,6 +227,7 @@ export async function decideDeviceActionWithGemini(
             'You are given the listener’s most recent spoken turns in chronological order (ignore speech-to-text typos, stutters, or restarts).',
             'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album (e.g. "SDA" or "gospel"), or omit all fields for a random/any song.',
             'If the listener wants to pause, resume, stop, or seek the current song, call control_phone_audio.',
+            'If the listener wants to skip to the next song, go to the previous song, or shuffle-play another song, call control_queue.',
             'If the listener wants Spotify (opening Spotify or playing/searching something on Spotify), call open_spotify.',
             'If the listener is chatting, asking a question, asking for recommendations, or asking to browse/search without playing, do NOT call any playback tool — reply "no_action".',
             hintLine

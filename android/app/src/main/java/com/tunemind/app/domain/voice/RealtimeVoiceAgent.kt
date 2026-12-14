@@ -221,7 +221,7 @@ class RealtimeVoiceAgent(context: Context) {
         micTiming = MicTiming(SystemClock.elapsedRealtime())
         _uiState.value = RealtimeVoiceUiState(
             phase = RealtimePhase.CONNECTING, isSessionActive = true,
-            liveTranscript = ""
+            liveTranscript = "Connecting…"
         )
         connectToRelay(owner)
     }
@@ -233,14 +233,16 @@ class RealtimeVoiceAgent(context: Context) {
         connectJob = scope.launch {
             val accessToken = scope.async { auth.ensureFreshAccessToken().trim() }
             try {
-                if (startupRetries > 0) delay(500L * startupRetries)
-                if (!waitForRelay(generation)) {
-                    synchronized(this@RealtimeVoiceAgent) {
-                        if (generation == sessionGeneration) {
-                            stopOmniWithError("TuneMind’s server did not become ready. Tap the orb to try again.")
+                if (startupRetries > 0) {
+                    delay(500L * startupRetries)
+                    if (!waitForRelay(generation)) {
+                        synchronized(this@RealtimeVoiceAgent) {
+                            if (generation == sessionGeneration) {
+                                stopOmniWithError("TuneMind’s server did not become ready. Tap the orb to try again.")
+                            }
                         }
+                        return@launch
                     }
-                    return@launch
                 }
                 synchronized(this@RealtimeVoiceAgent) {
                     if (generation != sessionGeneration) return@launch

@@ -6,15 +6,27 @@ const description = (name: string, text: string, properties: Record<string, unkn
 export const tuneMindDeviceTools = [
   description('read_device_status',
     'Read current native Phone Audio playback (title, artist, state, position, duration), preferred music player, permissions, and current local time/date.'),
+  description('read_now_playing',
+    'Read whatever song is currently playing or paused on the phone across Phone Audio, Spotify, YouTube Music, or any active music app.'),
   description('control_phone_audio',
     'Pause, resume, stop, or seek within the current native Phone Audio song.', {
       action: { type: 'string', enum: ['pause', 'resume', 'stop', 'seek'] },
       position_seconds: { type: 'integer', minimum: 0, maximum: 86400 }
     }, ['action']),
+  description('control_queue',
+    'Skip to the next song, go to the previous song, or shuffle-play another song from the Phone Audio library.', {
+      action: { type: 'string', enum: ['next', 'previous', 'shuffle'] }
+    }, ['action']),
   description('open_spotify',
     'Open Spotify on the listener’s Android phone, or open Spotify search for a song, artist, or query when the listener wants Spotify.', {
       query: { type: 'string', maxLength: 180 }
     }),
+  description('read_fresh_and_resting',
+    'Read the listener’s real on-device Fresh and Resting Vault songs and counts from this phone.', {
+      filter: { type: 'string', enum: ['all', 'fresh', 'resting'] }
+    }),
+  description('read_daily_insights_and_streaks',
+    'Read the listener’s current daily listening streak, today’s plays and minutes, unique artists today, and recent 7-day activity from this phone.'),
   description('read_archived_wrap',
     'List archived Wraps on this phone, or read one saved Wrap summary, highlights, or Musical DNA.', {
       type: { type: 'string', enum: ['mini', 'sunday', 'monthly', 'yearly'] },
@@ -24,10 +36,11 @@ export const tuneMindDeviceTools = [
 ];
 
 const factFields = [
-  'preferred_provider', 'phone_audio_permission', 'tracking_permission', 'state', 'title', 'artist',
+  'preferred_provider', 'phone_audio_permission', 'tracking_permission', 'state', 'title', 'artist', 'album', 'source',
   'position_seconds', 'duration_seconds', 'action', 'label', 'period', 'type', 'plays', 'minutes',
   'unique_songs', 'unique_artists', 'top_song', 'top_artist', 'headline', 'value', 'unit', 'name',
-  'query', 'opened', 'time', 'date', 'timeZone'
+  'query', 'opened', 'time', 'date', 'timeZone',
+  'resting_count', 'fresh_count', 'streak_days', 'plays_today', 'minutes_today', 'unique_artists_today', 'plays_last_7_days'
 ] as const;
 
 export function projectDeviceFacts(input: unknown): object {

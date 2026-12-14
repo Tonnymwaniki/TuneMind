@@ -99,7 +99,7 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     expect(config[0]).toBe(3);
     const configuration = JSON.parse(config.toString('utf8', 1));
     expect(configuration).toMatchObject({
-      type: 'configure', language: 'en', endpointing_ms: 2000, idle_check_in: 'off'
+      type: 'configure', language: 'en', endpointing_ms: 900, idle_check_in: 'off'
     });
     const advertised = new Map(configuration.tools.map(({ name, execution }: { name: string; execution: string }) =>
       [name, execution]));
@@ -303,8 +303,12 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
       'play_phone_audio',
       'search_phone_audio',
       'read_device_status',
+      'read_now_playing',
       'control_phone_audio',
+      'control_queue',
       'open_spotify',
+      'read_fresh_and_resting',
+      'read_daily_insights_and_streaks',
       'read_archived_wrap'
     ]);
     const hostedReady = once(client, 'message');
