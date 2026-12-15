@@ -592,7 +592,7 @@ fun ProfileScreen(
 
                 ProfilePermissionRow(
                     title = "Microphone Access",
-                    subtitle = if (hasMicPermission) "Ready for \"Hey TuneMind\" voice commands" else "Tap to allow voice interactions",
+                    subtitle = if (hasMicPermission) "Ready for Voice AI conversations" else "Tap to allow voice interactions",
                     granted = hasMicPermission,
                     safeGreen = safeGreen,
                     warnAmber = warnAmber,

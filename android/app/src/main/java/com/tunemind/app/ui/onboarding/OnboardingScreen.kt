@@ -1,11 +1,13 @@
 package com.tunemind.app.ui.onboarding
 
 import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -26,12 +28,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.*
@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,17 +66,19 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tunemind.app.R
-import com.tunemind.app.ui.theme.TuneMindRadii
+import com.tunemind.app.data.auth.NativeGoogleSignInOutcome
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.auth.TuneMindUserSession
 import com.tunemind.app.ui.components.SoftGlassCard
 import com.tunemind.app.ui.components.StudioAmbientBackground
-import com.tunemind.app.ui.components.StudioHairlineDivider
-import com.tunemind.app.ui.components.TuneMindAiIntelligenceLoop
+import com.tunemind.app.ui.components.StudioFeaturePage
 import com.tunemind.app.ui.components.TuneMindSprings
+import com.tunemind.app.ui.components.TuneMindStudioLoader
 import com.tunemind.app.ui.components.tactilePressScale
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.util.PermissionUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -98,7 +101,7 @@ fun OnboardingScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                coroutineScope.launch(Dispatchers.IO) {
                     authManager.refreshSessionState()
                     PermissionUtils.kickstartMediaObservation(context)
                 }
@@ -125,14 +128,14 @@ fun OnboardingScreen(
         }
     }
 
-    val entranceAlpha by androidx.compose.animation.core.animateFloatAsState(
+    val entranceAlpha by animateFloatAsState(
         targetValue = if (isSplashFinished) 1f else 0f,
         animationSpec = tween(durationMillis = 360),
         label = "onboarding_splash_reveal_alpha"
     )
-    val entranceScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isSplashFinished) 1f else 0.97f,
-        animationSpec = tween(durationMillis = 420),
+    val entranceScale by animateFloatAsState(
+        targetValue = if (isSplashFinished) 1f else 0.98f,
+        animationSpec = tween(durationMillis = 400),
         label = "onboarding_splash_reveal_scale"
     )
 
@@ -195,12 +198,11 @@ fun OnboardingScreen(
                         stepIndex = 1,
                         totalSteps = 3,
                         icon = Icons.Rounded.Mic,
-                        accent = Color(0xFF00E5FF),
-                        title = "Allow Microphone",
-                        description = "Talk naturally to TuneMind by saying \"Hey TuneMind\" or tapping the sphere to ask for tracks.",
-                        primaryButtonText = if (micPermanentlyDenied) "Open App Settings" else "Allow Microphone",
+                        title = "Allow microphone",
+                        description = "Tap the Voice orb inside TuneMind to play songs from your phone, open your chosen music player, or ask about your listening history.",
+                        primaryButtonText = if (micPermanentlyDenied) "Open App Settings" else "Allow microphone",
                         helperNote = if (micPermanentlyDenied) {
-                            "Microphone permission was previously disabled in Android. Tap above → Permissions → Microphone → Allow."
+                            "Microphone access was previously turned off in Android. Open App Settings → Permissions → Microphone → Allow."
                         } else null,
                         onPrimaryClick = {
                             if (micPermanentlyDenied) {
@@ -225,17 +227,16 @@ fun OnboardingScreen(
                         stepIndex = 2,
                         totalSteps = 3,
                         icon = Icons.Rounded.NotificationsActive,
-                        accent = Color(0xFFFFB000),
-                        title = "Enable Music Detection",
-                        description = "Lets TuneMind recognize what is playing across Spotify, YouTube Music, Boomplay, Audiomack & local players.",
-                        primaryButtonText = "Allow Music Access",
-                        helperNote = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                            "If TuneMind is grayed out: open App Info → tap ⋮ (top right) → Allow restricted settings, then return here."
+                        title = "Enable music detection",
+                        description = "Lets TuneMind observe playback across Spotify, YouTube Music, Boomplay, Audiomack, and local audio players so your history stays unified.",
+                        primaryButtonText = "Allow music access",
+                        helperNote = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            "If TuneMind is grayed out in Android Settings: open App Info → tap ⋮ (top right) → Allow restricted settings, then come back here."
                         } else null,
-                        helperActionText = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        helperActionText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             "Toggle grayed out? Open App Info"
                         } else null,
-                        onHelperActionClick = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        onHelperActionClick = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             {
                                 runCatching {
                                     settingsLauncher.launch(PermissionUtils.getAppDetailsSettingsIntent(context))
@@ -259,10 +260,9 @@ fun OnboardingScreen(
                         stepIndex = 3,
                         totalSteps = 3,
                         icon = Icons.Rounded.BatteryChargingFull,
-                        accent = Color(0xFF10B981),
-                        title = "Keep Sync Running",
-                        description = "Select TuneMind in Battery settings and choose Unrestricted so cross-app music detection stays live with your screen off.",
-                        primaryButtonText = "Allow Background Sync",
+                        title = "Keep sync running",
+                        description = "Choose Unrestricted in Battery settings so cross-app playback detection stays accurate even when your screen is off.",
+                        primaryButtonText = "Allow background sync",
                         helperActionText = "Open App Battery Settings directly",
                         onHelperActionClick = {
                             runCatching {
@@ -281,15 +281,12 @@ fun OnboardingScreen(
                         onSkipClick = { viewModel.skipCurrentPermissionStep() }
                     )
                 }
-                OnboardingStep.COMPLETE -> {
-                    // Handled by LaunchedEffect
-                }
+                OnboardingStep.COMPLETE -> Unit
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AuthLoginStep(
     session: TuneMindUserSession,
@@ -337,21 +334,20 @@ private fun AuthLoginStep(
         }
     }
 
-    // If the user dismisses the Chrome Custom Tab or Google refuses the account without redirecting
-    // back to AuthCallbackActivity, clear the stuck spinner shortly after TuneMind resumes.
+    // Clear the spinner if the user cancels the browser OAuth tab without redirecting back.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && awaitingGoogleOAuthCallback) {
                 val launchTs = googleLaunchStartedAtMs
                 scope.launch {
-                    kotlinx.coroutines.delay(1500L)
+                    delay(1500L)
                     if (
                         awaitingGoogleOAuthCallback &&
                         authManager.sessionFlow.value.lastAuthCompletedAtMs <= launchTs &&
                         authManager.lastAuthErrorFlow.value.isNullOrBlank()
                     ) {
                         awaitingGoogleOAuthCallback = false
-                        authInfoNotice = "Google sign-in didn't finish. You can try again or choose another account."
+                        authInfoNotice = "Google sign-in didn't finish. You can try again or use email."
                     }
                 }
             }
@@ -378,7 +374,7 @@ private fun AuthLoginStep(
             return
         }
         if (isSignUpMode && !termsConsentChecked) {
-            authError = "Please agree to the Privacy Policy and Terms of Service to create an account."
+            authError = "Please agree to the Terms of Use and Privacy Policy to create an account."
             authInfoNotice = null
             return
         }
@@ -398,7 +394,7 @@ private fun AuthLoginStep(
                 showEmailSheet = false
                 onContinue()
             }.onFailure { err ->
-                val msg = err.message ?: "Could not sign in with email"
+                val msg = err.message ?: "Could not sign in with email."
                 if (msg.contains("Verification email sent", ignoreCase = true)) {
                     authInfoNotice = msg
                     isSignUpMode = false
@@ -431,204 +427,147 @@ private fun AuthLoginStep(
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = Color(0xFFFAFAFA),
-        unfocusedTextColor = Color(0xFFFAFAFA),
-        focusedContainerColor = Color(0xFF131318),
-        unfocusedContainerColor = Color(0xFF131318).copy(alpha = 0.72f),
-        focusedBorderColor = Color(0xFF38BDF8),
-        unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
-        focusedLabelColor = Color(0xFF38BDF8),
-        unfocusedLabelColor = Color.White.copy(alpha = 0.58f),
-        cursorColor = Color(0xFF38BDF8)
+        focusedTextColor = theme.primaryText,
+        unfocusedTextColor = theme.primaryText,
+        focusedContainerColor = theme.cardSurface,
+        unfocusedContainerColor = theme.cardSurface.copy(alpha = 0.72f),
+        focusedBorderColor = theme.primaryAccent,
+        unfocusedBorderColor = theme.border,
+        focusedLabelColor = theme.primaryAccent,
+        unfocusedLabelColor = theme.secondaryText,
+        cursorColor = theme.primaryAccent
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF09090B))
-            .navigationBarsPadding()
-    ) {
-        // Upper 50%: Actual Product Preview (Connected Sources + Structured Claude Insight + Live Track Row)
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Subtle warm-amber atmospheric glow at the top, matching tunemind.co
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(340.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            theme.primaryAccent.copy(alpha = 0.11f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
         Column(
             modifier = Modifier
-                .weight(0.50f)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_tunemind_logo),
-                contentDescription = "TuneMind Icon",
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(16.dp)),
-                contentScale = ContentScale.Fit
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Real Product Preview Container (elevated surface, concentric inner geometry)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(TuneMindRadii.lg))
-                    .background(Color(0xFF120A24))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = Color(0xFF00F0FF),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Claude Listening Brief",
-                            color = Color(0xFFF5F3FF),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        text = "Spotify · YT Music · Audiomack",
-                        color = Color(0xFFB8B2CC),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                // Structured insight preview row
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(TuneMindRadii.concentricInnerShape(TuneMindRadii.lg, 12.dp))
-                        .background(Color(0xFF1A1033))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Late-Night Focus Pattern",
-                        color = Color(0xFFF5F3FF),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "You replay high-energy tracks 3.2x faster after 9 PM — queueing fresh rotation to prevent fatigue.",
-                        color = Color(0xFFB8B2CC),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                }
-
-                // Live playback preview row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF8A2BE2).copy(alpha = 0.25f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = Color(0xFF00F0FF),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Cross-App Queue Synced",
-                            color = Color(0xFFF5F3FF),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Unified history, play counts & daily drops",
-                            color = Color(0xFFB8B2CC),
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color(0xFF00F0FF),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
-
-        // Lower 50%: Sharp Value Proposition & Full-Width Rounded-28dp Auth Stack
-        Column(
-            modifier = Modifier
-                .weight(0.50f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // ── TOP: Calm Brand Identity & Honest Value Proposition ──
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(theme.cardSurface)
+                        .border(1.dp, theme.border, RoundedCornerShape(20.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_tunemind_logo),
+                        contentDescription = "TuneMind",
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
                 Text(
                     text = "TUNEMIND",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color(0xFFF5F3FF),
-                    letterSpacing = 2.5.sp
+                    color = theme.primaryAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.6.sp
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+
+                Spacer(modifier = Modifier.height(12.dp))
+
                 Text(
-                    text = "Connect Spotify, YouTube Music & Audiomack. Analyze your listening with Claude.",
-                    fontSize = 14.sp,
-                    color = Color(0xFFB8B2CC),
-                    textAlign = TextAlign.Center,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp)
+                    text = "Music that understands you.",
+                    color = theme.primaryText,
+                    fontSize = 30.sp,
+                    lineHeight = 36.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
                 )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Your listening memory across every player, paired with TuneMind AI.",
+                    color = theme.secondaryText,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                // Three quiet, honest value points (no fake dashboard cards)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.Start,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                ) {
+                    WelcomeValueLine("Unified history, stats & Song Cards across players")
+                    WelcomeValueLine("Freshness, Resting Vault & personal Wraps")
+                    WelcomeValueLine("Optional Voice AI, Research Chat & For You")
+                }
             }
 
+            // ── BOTTOM: Thumb-Zone Authentication Actions ──
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(TuneMindSprings.snappy()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .animateContentSize(TuneMindSprings.snappy())
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (savedAccounts.isNotEmpty()) {
                     val primarySaved = savedAccounts.first()
+                    val initial = primarySaved.displayName
+                        .trim()
+                        .firstOrNull()
+                        ?.uppercase()
+                        ?: primarySaved.email.firstOrNull()?.uppercase()
+                        ?: "T"
+
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = Color(0xFF120A24),
+                        shape = RoundedCornerShape(16.dp),
+                        color = theme.cardSurface,
+                        border = BorderStroke(1.dp, theme.border),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(28.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable(enabled = !isSwitchingSavedAccount) {
                                 isSwitchingSavedAccount = true
                                 scope.launch {
                                     val result = authManager.switchToAccount(primarySaved)
                                     isSwitchingSavedAccount = false
-                                    if (result.isSuccess) onContinue() else {
+                                    if (result.isSuccess) {
+                                        onContinue()
+                                    } else {
                                         authError = result.exceptionOrNull()?.message
                                         if (primarySaved.provider == "EMAIL") {
                                             emailInput = primarySaved.email
@@ -642,38 +581,61 @@ private fun AuthLoginStep(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(theme.primaryAccent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initial,
+                                    color = theme.primaryAccent,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Continue as ${primarySaved.displayName}",
-                                    color = Color(0xFFF5F3FF),
-                                    fontSize = 13.5.sp,
+                                    color = theme.primaryText,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "${primarySaved.email} · ${if (primarySaved.provider == "GOOGLE") "Google" else "Email"}",
-                                    color = Color(0xFFB8B2CC),
-                                    fontSize = 11.sp,
+                                    color = theme.secondaryText,
+                                    fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = if (isSwitchingSavedAccount) "Opening…" else "Switch",
-                                color = Color(0xFF00F0FF),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (isSwitchingSavedAccount) {
+                                TuneMindStudioLoader(
+                                    color = theme.primaryAccent,
+                                    secondaryColor = theme.primaryText,
+                                    strokeWidth = 2.dp,
+                                    size = 18.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = theme.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Primary CTA 1: Continue with Google (Native Credential Manager -> Supabase ID Token, fallback to PKCE OAuth)
+                // Primary CTA: Continue with Google
                 val googleBtnInteraction = remember { MutableInteractionSource() }
                 val googleBusy = isNativeGoogleSigningIn || awaitingGoogleOAuthCallback
                 Button(
@@ -689,13 +651,9 @@ private fun AuthLoginStep(
                                 val outcome = authManager.signInWithNativeGoogleCredentialManager(context)
                                 isNativeGoogleSigningIn = false
                                 when (outcome) {
-                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.Success -> {
-                                        onContinue()
-                                    }
-                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.Cancelled -> {
-                                        // User dismissed the Google sheet cleanly; no error shown.
-                                    }
-                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.FallbackToBrowser -> {
+                                    is NativeGoogleSignInOutcome.Success -> onContinue()
+                                    is NativeGoogleSignInOutcome.Cancelled -> Unit
+                                    is NativeGoogleSignInOutcome.FallbackToBrowser -> {
                                         googleLaunchStartedAtMs = System.currentTimeMillis()
                                         val launched = authManager.launchGoogleLogin(context)
                                         if (launched) {
@@ -704,7 +662,7 @@ private fun AuthLoginStep(
                                             authError = "Unable to open Google sign-in. Try again or use email."
                                         }
                                     }
-                                    is com.tunemind.app.data.auth.NativeGoogleSignInOutcome.Failed -> {
+                                    is NativeGoogleSignInOutcome.Failed -> {
                                         authError = outcome.message
                                     }
                                 }
@@ -720,8 +678,8 @@ private fun AuthLoginStep(
                         .tactilePressScale(googleBtnInteraction),
                     shape = RoundedCornerShape(28.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color(0xFF0D0D0D)
+                        containerColor = theme.primaryText,
+                        contentColor = Color(0xFF140D0B)
                     )
                 ) {
                     Row(
@@ -729,27 +687,22 @@ private fun AuthLoginStep(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         if (googleBusy) {
-                            com.tunemind.app.ui.components.TuneMindStudioLoader(
-                                color = Color(0xFF0D0D0D),
-                                secondaryColor = Color(0xFF38BDF8),
+                            TuneMindStudioLoader(
+                                color = Color(0xFF140D0B),
+                                secondaryColor = theme.primaryAccent,
                                 strokeWidth = 2.dp,
                                 size = 18.dp
                             )
                         } else {
                             Image(
                                 painter = painterResource(id = R.drawable.ic_google_logo),
-                                contentDescription = "Google Sign In",
+                                contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = if (googleBusy) {
-                                "Finishing Google Sign-In…"
-                            } else {
-                                "Continue with Google"
-                            },
-                            color = Color(0xFF0D0D0D),
+                            text = if (googleBusy) "Signing in with Google…" else "Continue with Google",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -762,156 +715,140 @@ private fun AuthLoginStep(
                     TextButton(
                         onClick = {
                             awaitingGoogleOAuthCallback = false
-                            authInfoNotice = "Choose Continue with Google to try again."
-                        },
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                            authInfoNotice = "Tap Continue with Google whenever you're ready to try again."
+                        }
                     ) {
                         Text(
                             text = "Cancel browser sign-in",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-
-                if (!showEmailSheet && !authError.isNullOrBlank()) {
-                    Text(
-                        text = authError!!,
-                        color = Color(0xFFFF6B81),
-                        fontSize = 12.5.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp)
-                    )
-                }
-
-                if (!showEmailSheet && !authInfoNotice.isNullOrBlank()) {
-                    Text(
-                        text = authInfoNotice!!,
-                        color = Color(0xFF34D399),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp)
-                    )
-                }
-
-                // Primary CTA 2: Continue with Email (defaults to Log In)
-                val emailBtnInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .tactilePressScale(emailBtnInteraction)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(28.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(28.dp))
-                        .clickable(
-                            interactionSource = emailBtnInteraction,
-                            indication = null
-                        ) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            isSignUpMode = false
-                            authError = null
-                            authInfoNotice = null
-                            showEmailSheet = true
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_mail),
-                            contentDescription = "Email Sign In",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Continue with Email",
-                            color = Color.White,
-                            fontSize = 15.sp,
+                            color = theme.primaryAccent,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
-            }
 
-            // Bottom Footer: "Don't have an account? Create one" + Subtle Legal Links
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(top = 8.dp, bottom = 14.dp)
-            ) {
+                // Secondary CTA: Log in with Email
+                val emailBtnInteraction = remember { MutableInteractionSource() }
+                OutlinedButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        isSignUpMode = false
+                        authError = null
+                        authInfoNotice = null
+                        showEmailSheet = true
+                    },
+                    interactionSource = emailBtnInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .tactilePressScale(emailBtnInteraction),
+                    shape = RoundedCornerShape(28.dp),
+                    border = BorderStroke(1.dp, theme.border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = theme.cardSurface.copy(alpha = 0.72f),
+                        contentColor = theme.primaryText
+                    )
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_mail),
+                        contentDescription = null,
+                        tint = theme.primaryText,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "Log in with Email",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (!showEmailSheet && !authError.isNullOrBlank()) {
+                    AuthStatusBanner(
+                        message = authError!!,
+                        tint = theme.error
+                    )
+                }
+
+                if (!showEmailSheet && !authInfoNotice.isNullOrBlank()) {
+                    AuthStatusBanner(
+                        message = authInfoNotice!!,
+                        tint = theme.success
+                    )
+                }
+
+                // Clear Create Account trigger
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             isSignUpMode = true
                             authError = null
                             authInfoNotice = null
                             showEmailSheet = true
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Don't have an account? ",
-                        color = Color.White.copy(alpha = 0.62f),
+                        text = "New to TuneMind? ",
+                        color = theme.secondaryText,
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "Create one",
-                        color = Color(0xFF38BDF8),
+                        text = "Create account",
+                        color = theme.primaryAccent,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
+                // Quiet legal footer
                 Row(
                     horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp)
                 ) {
                     Text(
                         text = "Terms of Use",
-                        color = Color.White.copy(alpha = 0.44f),
-                        fontSize = 11.5.sp,
+                        color = theme.textMuted,
+                        fontSize = 12.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable { onOpenLegal(1) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                     Text(
-                        text = " · ",
-                        color = Color.White.copy(alpha = 0.36f),
-                        fontSize = 11.5.sp
+                        text = "·",
+                        color = theme.textMuted.copy(alpha = 0.6f),
+                        fontSize = 12.sp
                     )
                     Text(
                         text = "Privacy Policy",
-                        color = Color.White.copy(alpha = 0.44f),
-                        fontSize = 11.5.sp,
+                        color = theme.textMuted,
+                        fontSize = 12.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable { onOpenLegal(0) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
             }
         }
     }
 
+    // ── FULL-SCREEN EMAIL LOGIN & CREATE ACCOUNT FLOW ──
     if (showEmailSheet) {
-
         val nameFocusRequester = remember { FocusRequester() }
         val passwordFocusRequester = remember { FocusRequester() }
-        com.tunemind.app.ui.components.StudioFeaturePage(title = "TuneMind account", onBack = { showEmailSheet = false }, scroll = false) {
+
+        StudioFeaturePage(
+            title = if (isSignUpMode) "Create account" else "Log in",
+            onBack = { showEmailSheet = false },
+            scroll = false
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -919,25 +856,64 @@ private fun AuthLoginStep(
                     .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(top = 4.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(
-                    text = if (isSignUpMode) "Create your account" else "Log in to TuneMind",
-                    color = Color(0xFFF8FAFC),
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (isSignUpMode) {
-                        "Your listening intelligence & history stay backed up privately to this account."
-                    } else {
-                        "Welcome back. Sign in to restore your playlists, history, and stats."
-                    },
-                    color = Color.White.copy(alpha = 0.62f),
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
+                // Clean segmented mode toggle (Log in | Create account)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(theme.cardSurface)
+                        .border(1.dp, theme.border, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AuthModeSegment(
+                        label = "Log in",
+                        selected = !isSignUpMode,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (!isSubmitting) {
+                                isSignUpMode = false
+                                authError = null
+                                authInfoNotice = null
+                            }
+                        }
+                    )
+                    AuthModeSegment(
+                        label = "Create account",
+                        selected = isSignUpMode,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (!isSubmitting) {
+                                isSignUpMode = true
+                                authError = null
+                                authInfoNotice = null
+                            }
+                        }
+                    )
+                }
+
+                // Editorial left-aligned heading
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isSignUpMode) "Create your account" else "Welcome back",
+                        color = theme.primaryText,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isSignUpMode) {
+                            "Keep your personal music memory, Song Cards, and playlists privately synced."
+                        } else {
+                            "Sign in with the email linked to your TuneMind account."
+                        },
+                        color = theme.secondaryText,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    )
+                }
 
                 OutlinedTextField(
                     value = emailInput,
@@ -947,7 +923,7 @@ private fun AuthLoginStep(
                         authInfoNotice = null
                     },
                     label = { Text("Email address") },
-                    placeholder = { Text("you@example.com", color = Color.White.copy(alpha = 0.34f)) },
+                    placeholder = { Text("you@example.com", color = theme.textMuted) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Email,
@@ -959,7 +935,7 @@ private fun AuthLoginStep(
                             else passwordFocusRequester.requestFocus()
                         }
                     ),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -973,12 +949,13 @@ private fun AuthLoginStep(
                         value = nameInput,
                         onValueChange = { nameInput = it },
                         label = { Text("Display name (optional)") },
+                        placeholder = { Text("How TuneMind greets you", color = theme.textMuted) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         keyboardActions = KeyboardActions(
                             onNext = { passwordFocusRequester.requestFocus() }
                         ),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -986,136 +963,109 @@ private fun AuthLoginStep(
                     )
                 }
 
-                OutlinedTextField(
-                    value = passwordInput,
-                    onValueChange = {
-                        passwordInput = it
-                        authError = null
-                        authInfoNotice = null
-                    },
-                    label = { Text(if (isSignUpMode) "Create password" else "Password") },
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible) {
-                        androidx.compose.ui.text.input.VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
-                                tint = Color.White.copy(alpha = 0.65f)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = {
+                            passwordInput = it
+                            authError = null
+                            authInfoNotice = null
+                        },
+                        label = { Text(if (isSignUpMode) "Password" else "Password") },
+                        placeholder = {
+                            Text(
+                                if (isSignUpMode) "At least 6 characters" else "Enter your password",
+                                color = theme.textMuted
                             )
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { submitEmailAuth() }
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(passwordFocusRequester)
-                )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    tint = theme.secondaryText
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { submitEmailAuth() }
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(passwordFocusRequester)
+                    )
 
-                if (!isSignUpMode) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        Text(
-                            text = "Forgot password?",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = !isSubmitting) { submitForgotPassword() }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                    if (!isSignUpMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Text(
+                                text = "Forgot password?",
+                                color = theme.primaryAccent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isSubmitting) { submitForgotPassword() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
                     }
-                } else {
+                }
+
+                if (isSignUpMode) {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(theme.cardSurface)
+                            .border(1.dp, theme.border, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        AuthConsentCheckboxRow(
+                            checked = ageConfirmed,
+                            onCheckedChange = { ageConfirmed = it },
+                            text = "I confirm I am at least 13 years old (or 16+ where required by local law)."
+                        )
+                        AuthConsentCheckboxRow(
+                            checked = termsConsentChecked,
+                            onCheckedChange = { termsConsentChecked = it },
+                            text = "I agree to TuneMind's Terms of Use and Privacy Policy."
+                        )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { ageConfirmed = !ageConfirmed }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Checkbox(
-                                checked = ageConfirmed,
-                                onCheckedChange = { ageConfirmed = it },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = Color(0xFF00F0FF),
-                                    uncheckedColor = Color(0xFFB8B2CC),
-                                    checkmarkColor = Color(0xFF07020F)
-                                )
-                            )
-                            Text(
-                                text = "I confirm I am at least 13 years old (or 16+ where required by local law).",
-                                color = Color(0xFFD6D1E6),
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { termsConsentChecked = !termsConsentChecked }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Checkbox(
-                                checked = termsConsentChecked,
-                                onCheckedChange = { termsConsentChecked = it },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = Color(0xFF00F0FF),
-                                    uncheckedColor = Color(0xFFB8B2CC),
-                                    checkmarkColor = Color(0xFF07020F)
-                                )
-                            )
-                            Text(
-                                text = "I agree to TuneMind's Terms of Service and Privacy Policy (including AI insight processing).",
-                                color = Color(0xFFD6D1E6),
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.padding(start = 48.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(start = 42.dp, top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Read Terms",
-                                color = Color(0xFF38BDF8),
+                                text = "Terms of Use",
+                                color = theme.primaryAccent,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable { onOpenLegal(1) }
                                     .padding(horizontal = 4.dp, vertical = 2.dp)
                             )
                             Text(
-                                text = "Read Privacy Policy",
-                                color = Color(0xFF38BDF8),
+                                text = "Privacy Policy",
+                                color = theme.primaryAccent,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable { onOpenLegal(0) }
@@ -1126,22 +1076,16 @@ private fun AuthLoginStep(
                 }
 
                 if (!authInfoNotice.isNullOrBlank()) {
-                    Text(
-                        text = authInfoNotice!!,
-                        color = Color(0xFF34D399),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 18.sp
+                    AuthStatusBanner(
+                        message = authInfoNotice!!,
+                        tint = theme.success
                     )
                 }
 
                 if (!authError.isNullOrBlank()) {
-                    Text(
-                        text = authError!!,
-                        color = Color(0xFFFF6B81),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 18.sp
+                    AuthStatusBanner(
+                        message = authError!!,
+                        tint = theme.error
                     )
                 }
 
@@ -1149,8 +1093,10 @@ private fun AuthLoginStep(
                     onClick = { submitEmailAuth() },
                     enabled = !isSubmitting,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFAFAFA),
-                        contentColor = Color(0xFF09090B)
+                        containerColor = theme.primaryText,
+                        contentColor = Color(0xFF140D0B),
+                        disabledContainerColor = theme.primaryText.copy(alpha = 0.45f),
+                        disabledContentColor = Color(0xFF140D0B)
                     ),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
@@ -1158,9 +1104,9 @@ private fun AuthLoginStep(
                         .height(54.dp)
                 ) {
                     if (isSubmitting) {
-                        com.tunemind.app.ui.components.TuneMindStudioLoader(
-                            color = Color(0xFF09090B),
-                            secondaryColor = Color(0xFF38BDF8),
+                        TuneMindStudioLoader(
+                            color = Color(0xFF140D0B),
+                            secondaryColor = theme.primaryAccent,
                             strokeWidth = 2.dp,
                             size = 18.dp
                         )
@@ -1169,46 +1115,122 @@ private fun AuthLoginStep(
                     Text(
                         text = when {
                             isSubmitting -> "Please wait…"
-                            isSignUpMode -> "Create Account"
-                            else -> "Log In"
+                            isSignUpMode -> "Create account"
+                            else -> "Log in"
                         },
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isSignUpMode) "Already have an account? " else "Don't have an account? ",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 13.5.sp
-                    )
-                    Text(
-                        text = if (isSignUpMode) "Log in" else "Create one",
-                        color = Color(0xFF38BDF8),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isSubmitting) {
-                                isSignUpMode = !isSignUpMode
-                                authError = null
-                                authInfoNotice = null
-                            }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
             }
         }
     }
+}
 
+@Composable
+private fun WelcomeValueLine(text: String) {
+    val theme = LocalAdaptiveTheme.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(theme.primaryAccent)
+        )
+        Text(
+            text = text,
+            color = theme.secondaryText,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp
+        )
+    }
+}
 
+@Composable
+private fun AuthModeSegment(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val theme = LocalAdaptiveTheme.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) theme.elevatedSurface else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) theme.primaryText else theme.secondaryText,
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun AuthConsentCheckboxRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    text: String
+) {
+    val theme = LocalAdaptiveTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = CheckboxDefaults.colors(
+                checkedColor = theme.primaryAccent,
+                uncheckedColor = theme.textMuted,
+                checkmarkColor = Color(0xFF140D0B)
+            )
+        )
+        Text(
+            text = text,
+            color = theme.secondaryText,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun AuthStatusBanner(
+    message: String,
+    tint: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.12f))
+            .border(1.dp, tint.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = message,
+            color = tint,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 18.sp
+        )
+    }
 }
 
 @Composable
@@ -1216,7 +1238,6 @@ private fun PermissionSetupStep(
     stepIndex: Int,
     totalSteps: Int,
     icon: ImageVector,
-    accent: Color,
     title: String,
     description: String,
     primaryButtonText: String,
@@ -1226,26 +1247,49 @@ private fun PermissionSetupStep(
     onPrimaryClick: () -> Unit,
     onSkipClick: () -> Unit
 ) {
+    val theme = LocalAdaptiveTheme.current
+    val haptics = LocalHapticFeedback.current
+    val primaryInteraction = remember { MutableInteractionSource() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 24.dp),
+            .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Minimal step progress
+        // Minimal top progress bar + quiet top-right Skip
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Step $stepIndex of $totalSteps",
-                color = Color(0xFFB8B2CC),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Step $stepIndex of $totalSteps",
+                    color = theme.secondaryText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Skip",
+                    color = theme.textMuted,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSkipClick()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1254,21 +1298,20 @@ private fun PermissionSetupStep(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(4.dp)
+                            .height(3.5.dp)
                             .clip(CircleShape)
                             .background(
-                                if (i <= stepIndex) accent else Color.White.copy(alpha = 0.12f)
+                                if (i <= stepIndex) theme.primaryAccent else theme.border
                             )
                     )
                 }
             }
         }
 
-        // Tactile dimensional permission card
+        // Focused permission card using Deep Obsidian Amber tokens
         SoftGlassCard(
             modifier = Modifier.fillMaxWidth(),
-            accentTint = accent,
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 32.dp)
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 30.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1276,22 +1319,23 @@ private fun PermissionSetupStep(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(64.dp)
                         .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.15f)),
+                        .background(theme.primaryAccent.copy(alpha = 0.14f))
+                        .border(1.dp, theme.primaryAccent.copy(alpha = 0.34f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(32.dp)
+                        tint = theme.primaryAccent,
+                        modifier = Modifier.size(28.dp)
                     )
                 }
                 Spacer(modifier = Modifier.height(22.dp))
                 Text(
                     text = title,
-                    color = Color(0xFFF8FAFC),
+                    color = theme.primaryText,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
@@ -1299,27 +1343,35 @@ private fun PermissionSetupStep(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = description,
-                    color = Color(0xFFC8C2DC),
-                    fontSize = 15.sp,
+                    color = theme.secondaryText,
+                    fontSize = 14.5.sp,
                     textAlign = TextAlign.Center,
-                    lineHeight = 22.sp
+                    lineHeight = 21.sp
                 )
                 if (!helperNote.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = helperNote,
-                        color = accent.copy(alpha = 0.88f),
-                        fontSize = 12.5.sp,
-                        textAlign = TextAlign.Center,
-                        lineHeight = 18.sp
-                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(theme.secondaryBackground.copy(alpha = 0.85f))
+                            .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = helperNote,
+                            color = theme.secondaryText,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
 
-        // Bottom-pinned primary action + optional helper + quiet skip
-        val haptics = LocalHapticFeedback.current
-        val primaryInteraction = remember { MutableInteractionSource() }
+        // Bottom-pinned primary action + optional helper
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1334,8 +1386,8 @@ private fun PermissionSetupStep(
                 },
                 interactionSource = primaryInteraction,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFF8FAFC),
-                    contentColor = Color(0xFF07090E)
+                    containerColor = theme.primaryText,
+                    contentColor = Color(0xFF140D0B)
                 ),
                 shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
@@ -1346,7 +1398,7 @@ private fun PermissionSetupStep(
                 Text(
                     text = primaryButtonText,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Bold
                 )
             }
 
@@ -1357,23 +1409,13 @@ private fun PermissionSetupStep(
                 }) {
                     Text(
                         text = helperActionText,
-                        color = accent.copy(alpha = 0.90f),
+                        color = theme.primaryAccent,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
-            }
-
-            TextButton(onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onSkipClick()
-            }) {
-                Text(
-                    text = "Skip for now",
-                    color = Color(0xFFB8B2CC),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
+            } else {
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }
