@@ -467,19 +467,57 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
     suspend fun switchToAccount(account: SavedAccountProfile): Result<TuneMindUserSession> = withContext(Dispatchers.IO) {
         val resolvedAccount = readSavedAccounts(prefs).firstOrNull { it.accountKey == account.accountKey }
         val signInRequired = IllegalStateException("Sign in again with this account to open its history.")
-        if (resolvedAccount == null || !isSupabaseConfigured() || resolvedAccount.supabaseAccessToken.isBlank()) {
+        if (resolvedAccount == null || !isSupabaseConfigured() ||
+            (resolvedAccount.supabaseAccessToken.isBlank() && resolvedAccount.supabaseRefreshToken.isBlank())
+        ) {
             return@withContext Result.failure(signInRequired)
         }
-        val request = Request.Builder().url("${getSupabaseUrl()}/auth/v1/user")
-            .header("apikey", getSupabaseAnonKey())
-            .header("Authorization", "Bearer ${resolvedAccount.supabaseAccessToken}").build()
-        val verifiedId = try {
-            httpClient.newCall(request).execute().use { response ->
+        var activeAccessToken = resolvedAccount.supabaseAccessToken
+        var activeRefreshToken = resolvedAccount.supabaseRefreshToken
+
+        fun verifyAccessToken(token: String): String? {
+            if (token.isBlank()) return null
+            val request = Request.Builder().url("${getSupabaseUrl()}/auth/v1/user")
+                .header("apikey", getSupabaseAnonKey())
+                .header("Authorization", "Bearer $token").build()
+            return httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) JSONObject(response.body?.string().orEmpty()).optString("id") else null
             }
+        }
+
+        var verifiedId = try {
+            verifyAccessToken(activeAccessToken)
         } catch (_: Exception) {
             return@withContext Result.failure(IllegalStateException("Could not verify this account. Check your connection and retry."))
         }
+
+        // If the saved access token expired, transparently refresh using the saved refresh token before giving up.
+        if ((verifiedId.isNullOrBlank() || verifiedId != resolvedAccount.userId) && activeRefreshToken.isNotBlank()) {
+            try {
+                val payload = JSONObject().put("refresh_token", activeRefreshToken)
+                val refreshReq = Request.Builder()
+                    .url("${getSupabaseUrl()}/auth/v1/token?grant_type=refresh_token")
+                    .addHeader("apikey", getSupabaseAnonKey())
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                httpClient.newCall(refreshReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        val refreshedAccess = json.optString("access_token", "").trim()
+                        val refreshedRefresh = json.optString("refresh_token", activeRefreshToken).trim()
+                        if (refreshedAccess.isNotBlank()) {
+                            activeAccessToken = refreshedAccess
+                            activeRefreshToken = refreshedRefresh
+                            verifiedId = verifyAccessToken(activeAccessToken)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                return@withContext Result.failure(IllegalStateException("Could not verify this account. Check your connection and retry."))
+            }
+        }
+
         if (verifiedId.isNullOrBlank() || verifiedId != resolvedAccount.userId) return@withContext Result.failure(signInRequired)
         val isGoogle = resolvedAccount.provider.equals("GOOGLE", ignoreCase = true)
         val partition = TuneMindAccountStorage.activateAccount(appContext, resolvedAccount.userId, resolvedAccount.email)
@@ -494,8 +532,8 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
             .putString(KEY_DISPLAY_NAME, resolvedAccount.displayName)
             .putString(KEY_AVATAR_URL, resolvedAccount.avatarUrl)
             .putString(KEY_PRIMARY_PROVIDER, if (isGoogle) "GOOGLE" else "EMAIL")
-            .putString(KEY_SUPABASE_ACCESS_TOKEN, resolvedAccount.supabaseAccessToken)
-            .putString(KEY_SUPABASE_REFRESH_TOKEN, resolvedAccount.supabaseRefreshToken)
+            .putString(KEY_SUPABASE_ACCESS_TOKEN, activeAccessToken)
+            .putString(KEY_SUPABASE_REFRESH_TOKEN, activeRefreshToken)
             .apply()
 
         upsertSavedAccount(
@@ -504,8 +542,8 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
             displayName = resolvedAccount.displayName,
             provider = resolvedAccount.provider,
             avatarUrl = resolvedAccount.avatarUrl,
-            supabaseAccessToken = resolvedAccount.supabaseAccessToken,
-            supabaseRefreshToken = resolvedAccount.supabaseRefreshToken
+            supabaseAccessToken = activeAccessToken,
+            supabaseRefreshToken = activeRefreshToken
         )
         mirrorIdentityToUserPrefs(resolvedAccount.displayName, resolvedAccount.email)
         resetVolatileRecorderCachesForAccountSwitch()

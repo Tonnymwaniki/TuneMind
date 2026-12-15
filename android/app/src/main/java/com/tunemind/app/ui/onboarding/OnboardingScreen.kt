@@ -539,6 +539,9 @@ private fun AuthFlowContainer(
                     ) {
                         if (savedAccounts.isNotEmpty()) {
                             val primarySaved = savedAccounts.first()
+                            val hasActiveSession = primarySaved.supabaseAccessToken.isNotBlank() ||
+                                primarySaved.supabaseRefreshToken.isNotBlank()
+                            val isSavedGoogle = primarySaved.provider.equals("GOOGLE", ignoreCase = true)
                             val initial = primarySaved.displayName
                                 .trim()
                                 .firstOrNull()
@@ -553,7 +556,19 @@ private fun AuthFlowContainer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !isSwitchingSavedAccount) {
+                                    .clickable(enabled = !isSwitchingSavedAccount && !googleBusy) {
+                                        authError = null
+                                        authInfoNotice = null
+                                        if (!hasActiveSession) {
+                                            // Account was explicitly logged out: seamlessly launch its matching sign-in flow.
+                                            if (isSavedGoogle) {
+                                                startGoogleSignIn()
+                                            } else {
+                                                emailInput = primarySaved.email
+                                                subScreen = AuthSubScreen.LOG_IN
+                                            }
+                                            return@clickable
+                                        }
                                         isSwitchingSavedAccount = true
                                         scope.launch {
                                             val result = authManager.switchToAccount(primarySaved)
@@ -561,8 +576,12 @@ private fun AuthFlowContainer(
                                             if (result.isSuccess) {
                                                 onContinue()
                                             } else {
-                                                authError = result.exceptionOrNull()?.message
-                                                if (primarySaved.provider == "EMAIL") {
+                                                val errMsg = result.exceptionOrNull()?.message.orEmpty()
+                                                if (errMsg.contains("connection", ignoreCase = true)) {
+                                                    authError = errMsg
+                                                } else if (isSavedGoogle) {
+                                                    startGoogleSignIn()
+                                                } else {
                                                     emailInput = primarySaved.email
                                                     subScreen = AuthSubScreen.LOG_IN
                                                 }
@@ -601,7 +620,7 @@ private fun AuthFlowContainer(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = primarySaved.email,
+                                            text = "${primarySaved.email} · ${if (isSavedGoogle) "Google" else "Email"}",
                                             color = theme.secondaryText,
                                             fontSize = 12.sp,
                                             maxLines = 1,
