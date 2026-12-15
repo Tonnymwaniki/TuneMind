@@ -150,7 +150,7 @@ fun TuneMindGuideSheet(
 
     val activeTopic = topics.firstOrNull { it.section == selectedSection } ?: topics.first()
 
-    StudioFeaturePage(
+    StudioScreenPage(
         title = "TuneMind Guide",
         onBack = onDismiss
     ) {
@@ -337,22 +337,22 @@ fun TuneMindGuideSheet(
                     onDismiss()
                     onOpenSettings()
                 },
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                modifier = Modifier.weight(1f).height(46.dp)
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier.weight(1f).height(48.dp)
             ) {
-                Text("Open Settings", color = theme.primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Open Settings", color = theme.primaryText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
             Button(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
-                    contentColor = Color(0xFF0D0D0D)
+                    containerColor = Color(0xFFFAFAFA),
+                    contentColor = Color(0xFF0B0B0F)
                 ),
-                modifier = Modifier.weight(1f).height(46.dp)
+                modifier = Modifier.weight(1f).height(48.dp)
             ) {
-                Text("Done", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                Text("Done", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

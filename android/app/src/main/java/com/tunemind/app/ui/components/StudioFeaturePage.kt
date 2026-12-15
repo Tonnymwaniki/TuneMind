@@ -1,9 +1,12 @@
 package com.tunemind.app.ui.components
 
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,13 +61,20 @@ fun StudioFeatureWindow(onBack: () -> Unit, content: @Composable BoxScope.() -> 
                 win.setBackgroundDrawable(ColorDrawable(opaqueBgArgb))
                 win.setDimAmount(0f)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
                 win.addFlags(
                     WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    win.attributes = win.attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                @Suppress("DEPRECATION")
                 win.statusBarColor = android.graphics.Color.TRANSPARENT
-                win.navigationBarColor = opaqueBgArgb
+                @Suppress("DEPRECATION")
+                win.navigationBarColor = android.graphics.Color.TRANSPARENT
                 WindowCompat.setDecorFitsSystemWindows(win, false)
             }
         }
@@ -93,10 +104,20 @@ fun StudioFeaturePage(
 fun StudioScreenPage(
     title: String,
     onBack: () -> Unit,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    scroll: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    StudioAmbientBackground {
-        StudioPageContent(title, onBack, null, true, content)
+    val theme = LocalAdaptiveTheme.current
+    val touchBlocker = remember { MutableInteractionSource() }
+    BackHandler(onBack = onBack)
+    StudioAmbientBackground(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(theme.primaryBackground)
+            .clickable(interactionSource = touchBlocker, indication = null) {}
+    ) {
+        StudioPageContent(title, onBack, actions, scroll, content)
     }
 }
 

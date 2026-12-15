@@ -15,11 +15,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,21 +25,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tunemind.app.billing.BillingUiState
-import com.tunemind.app.ui.theme.DeepObsidianAmber
+import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 /**
- * Calm, dismissible in-app Upgrade / Boost Alert card styled to match TuneMind's Obsidian studio look.
- *
- * Shows two targeted states:
- * - Free user: gentle invitation to unlock Pro (KSh 249) or Ultra (KSh 599)
- * - Active Pro/Ultra user near daily cap: low-allowance Boost Top-Up alert (KSh 99)
+ * Restrained, Adaptive-Theme-aligned in-app banner for Free users or active subscribers near daily limits.
+ * No multi-color gradients or glowing pills — matches TuneMind's dark studio surface system.
  */
 @Composable
 fun TuneMindUpgradePromptBanner(
@@ -52,13 +45,10 @@ fun TuneMindUpgradePromptBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val theme = LocalAdaptiveTheme.current
     val showQuotaWarning = billingState.hasActivePremiumAccess && billingState.isNearDailyLimit
     val showFreePromo = !billingState.hasActivePremiumAccess
     val shouldShow = visible && billingState.hasConfirmedPaywall && (showQuotaWarning || showFreePromo)
-
-    val cyan = DeepObsidianAmber.PrimaryAccent
-    val violet = DeepObsidianAmber.SecondaryAccent
-    val accent = if (showQuotaWarning) DeepObsidianAmber.Warning else cyan
 
     AnimatedVisibility(
         visible = shouldShow,
@@ -69,72 +59,50 @@ fun TuneMindUpgradePromptBanner(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            Color(0xFF1A0F2E),
-                            Color(0xFF120B21)
-                        )
-                    )
-                )
-                .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(theme.cardSurface.copy(alpha = 0.94f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                 .clickable {
                     if (showQuotaWarning) {
                         onOpenPricing(
                             true,
-                            "Running low on today's AI limit. Top up +15 Voice min or +25 Research (KSh 99)."
+                            "Running low on today's AI allowance."
                         )
                     } else {
                         onOpenPricing(
                             false,
-                            "Unlock Voice DJ, AI Research & Daily For You Drops — Pro from KSh 249."
+                            "Unlock Voice AI, Music Research Chat & Daily For You — Pro from KSh 249/mo."
                         )
                     }
                 }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (showQuotaWarning) Icons.Rounded.Bolt else Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = if (showQuotaWarning) {
-                        "Running Low on Today's AI Limit"
+                        "Near today's AI limit"
                     } else {
-                        "Unlock Voice DJ & Daily For You"
+                        "TuneMind AI · Pro & Ultra"
                     },
-                    color = Color(0xFFF8FAFC),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = theme.primaryText,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = if (showQuotaWarning) {
-                        "Add +15 Voice min or Research Boost · KSh 99"
+                        "View your remaining monthly allowance"
                     } else {
-                        "Pro from KSh 249 · Ultra from KSh 599"
+                        "Voice AI, Research Chat & For You · from KSh 249/mo"
                     },
-                    color = Color(0xFFC4B5FD),
-                    fontSize = 11.sp,
+                    color = theme.secondaryText,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -142,20 +110,15 @@ fun TuneMindUpgradePromptBanner(
 
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            if (showQuotaWarning) listOf(accent, Color(0xFFF59E0B))
-                            else listOf(cyan, violet)
-                        )
-                    )
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFFAFAFA))
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = if (showQuotaWarning) "Boost" else "Plans",
-                    color = if (showQuotaWarning) Color(0xFF1A1002) else Color(0xFF06101B),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    text = if (showQuotaWarning) "View" else "Plans",
+                    color = Color(0xFF0B0B0F),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
 
@@ -165,9 +128,9 @@ fun TuneMindUpgradePromptBanner(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "Dismiss upgrade notice",
-                    tint = Color.White.copy(alpha = 0.55f),
-                    modifier = Modifier.size(15.dp)
+                    contentDescription = "Dismiss",
+                    tint = theme.secondaryText,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
