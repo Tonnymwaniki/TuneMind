@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { getSupabaseAdminClient } from '../../config/supabase';
 import { isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { PayHero, normalizeKenyanMobile } from '../../domain/billing/PayHero';
-import { approvedWebsitePlans } from '../../domain/billing/WebsitePlans';
+import { sendSubscriptionWelcomeEmail } from '../../domain/billing/SubscriptionEmailService';
+import { approvedWebsitePlans, readWebsiteAllowance, WebsiteTier } from '../../domain/billing/WebsitePlans';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
 import { requireAuth } from '../../middleware/authMiddleware';
 import { createRateLimiter } from '../../middleware/rateLimiter';
@@ -60,12 +61,12 @@ export function publicCheckoutConfig() {
 async function reconcile(id: string, owner?: string) {
   const db = getSupabaseAdminClient();
   if (!db) throw new Error('Checkout database unavailable');
-  let query = db.from('website_payment_orders').select(`${fields},provider_ref`).eq('id', id);
+  let query = db.from('website_payment_orders').select(`${fields},provider_ref,user_id,allowance`).eq('id', id);
   if (owner) query = query.eq('user_id', owner);
   const { data: order, error } = await query.maybeSingle();
   if (error) throw error;
   if (!order) return null;
-  const { provider_ref: reference, ...output } = order;
+  const { provider_ref: reference, user_id: orderUserId, allowance: orderAllowance, ...output } = order;
   const payhero = provider();
   if (output.state !== 'pending' || !reference || !payhero) return output;
   const now = new Date();
@@ -82,6 +83,16 @@ async function reconcile(id: string, owner?: string) {
       p_order: id, p_provider_ref: reference, p_receipt: verified.receipt, p_amount_kes: output.amount_kes
     });
     if (activationError) throw activationError;
+    if (data === 'paid' && typeof orderUserId === 'string' && (output.tier === 'PRO' || output.tier === 'ULTRA')) {
+      void sendSubscriptionWelcomeEmail({
+        orderId: id,
+        userId: orderUserId,
+        tier: output.tier as WebsiteTier,
+        amountKes: output.amount_kes,
+        receipt: verified.receipt,
+        allowance: readWebsiteAllowance(orderAllowance),
+      });
+    }
     return { ...output, state: data };
   }
   if (verified.state !== 'pending') {

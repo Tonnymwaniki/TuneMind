@@ -97,23 +97,41 @@ fun LazyListScope.forYouDiscoveryItems(
     if (!hasPremium) {
         item("for_you_pro") {
             val theme = LocalAdaptiveTheme.current
-            Column(
-                Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            SoftGlassCard(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                contentPadding = PaddingValues(18.dp)
             ) {
-                Text(
-                    if (aiOpenAccess) "Sign in to For You" else if (premiumAiEnabled) "For You is a premium feature" else "For You is coming soon",
-                    color = theme.primaryText,
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    if (aiOpenAccess) "Sign in to get daily picks based on your listening."
-                    else "Daily picks and World Chart Wildcards are included with TuneMind Pro and Ultra.",
-                    color = theme.secondaryText,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                TextButton(onClick = onUpgrade) {
-                    Text(if (aiOpenAccess) "Sign in" else if (premiumAiEnabled) "Upgrade & check access" else "Check premium access", color = theme.primaryAccent)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (aiOpenAccess) "Sign in to unlock For You"
+                        else if (premiumAiEnabled) "Unlock For You & World Chart Wildcards"
+                        else "For You is coming soon",
+                        color = theme.primaryText,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (aiOpenAccess) "Sign in to get daily personalized song picks and regional World Chart Wildcards."
+                        else "Get daily picks calibrated to Familiar, Balanced or Explore, plus 48-hour World Chart Wildcards across Global, Kenya, Nigeria, South Africa, UK & US — alongside Autonomous Voice AI and Music Research Chat.",
+                        color = theme.secondaryText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 20.sp
+                    )
+                    Text(
+                        "Included with TuneMind Pro (KSh 249/mo) and Ultra (KSh 599/mo).",
+                        color = theme.primaryAccent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(onClick = onUpgrade) {
+                        Text(
+                            if (aiOpenAccess) "Sign in"
+                            else if (premiumAiEnabled) "See Pro & Ultra benefits"
+                            else "Check premium access",
+                            color = theme.primaryAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

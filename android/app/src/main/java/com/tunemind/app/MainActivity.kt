@@ -399,6 +399,28 @@ open class MainActivity : ComponentActivity() {
         }
         val showPaywallSheet by vm.showPaywallSheet.collectAsState()
         val paywallTriggerReason by vm.paywallTriggerReason.collectAsState()
+        var showPremiumWelcomeDialog by remember(activePartitionKey) { mutableStateOf(false) }
+
+        LaunchedEffect(
+            authSession.isSupabaseAuthenticated,
+            authSession.userId,
+            billingState.entitlementConfirmed,
+            billingState.hasActivePremiumAccess,
+            billingState.tier,
+            billingState.premiumAccessUntilMs
+        ) {
+            if (authSession.isSupabaseAuthenticated &&
+                billingState.entitlementConfirmed &&
+                billingState.hasActivePremiumAccess &&
+                billingState.premiumAccessUntilMs > 0L
+            ) {
+                val periodKey = "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
+                val welcomedKey = playerPrefs.getString("welcomed_premium_period", null)
+                if (welcomedKey != periodKey) {
+                    showPremiumWelcomeDialog = true
+                }
+            }
+        }
 
         LaunchedEffect(Unit) {
             kotlinx.coroutines.delay(150L)
@@ -2500,6 +2522,32 @@ open class MainActivity : ComponentActivity() {
                             playerPrefs.edit().putBoolean("completed_welcome_tour", true).apply()
                             showWelcomeTour = false
                             openGuideSection(com.tunemind.app.ui.components.TuneMindGuideSection.SETUP)
+                        }
+                    )
+                }
+
+                if (showPremiumWelcomeDialog && billingState.hasActivePremiumAccess) {
+                    val markPremiumWelcomed = {
+                        val periodKey = "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
+                        playerPrefs.edit().putString("welcomed_premium_period", periodKey).apply()
+                        showPremiumWelcomeDialog = false
+                    }
+                    com.tunemind.app.ui.components.TuneMindPremiumWelcomeDialog(
+                        billingState = billingState,
+                        onDismiss = markPremiumWelcomed,
+                        onTryVoice = {
+                            markPremiumWelcomed()
+                            toggleRealtimeVoiceOrb()
+                        },
+                        onTryChat = {
+                            markPremiumWelcomed()
+                            updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                            showAgentCompanionScreen = true
+                        },
+                        onTryForYou = {
+                            markPremiumWelcomed()
+                            requestedDopamineSubTab = 2
+                            requestedScreenPage = 0
                         }
                     )
                 }
