@@ -215,7 +215,9 @@ open class MainActivity : ComponentActivity() {
                         if (!isMainAppActive) {
                             TuneMindTheme(
                                 adaptiveState = remember {
-                                    com.tunemind.app.ui.theme.AdaptiveThemeState.defaultForNight()
+                                    com.tunemind.app.ui.theme.AdaptiveThemeEngine.composeTheme(
+                                        preferences = com.tunemind.app.ui.theme.ThemePreferences()
+                                    )
                                 }
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
