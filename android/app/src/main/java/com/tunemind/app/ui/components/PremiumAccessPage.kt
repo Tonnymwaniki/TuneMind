@@ -2,6 +2,7 @@ package com.tunemind.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Refresh
@@ -61,7 +63,8 @@ internal fun PremiumAccessPage(
     signedIn: Boolean,
     reason: String?,
     onBack: () -> Unit,
-    onCheckAccess: suspend () -> BillingUiState
+    onCheckAccess: suspend () -> BillingUiState,
+    onOpenRoadmap: () -> Unit = {}
 ) {
     val theme = LocalAdaptiveTheme.current
     val scope = rememberCoroutineScope()
@@ -346,6 +349,41 @@ internal fun PremiumAccessPage(
                         )
                     }
                 }
+            }
+        }
+
+        // ── 6. ROADMAP LINK (SEPARATE FROM TODAY'S PLANS) ──
+        SoftGlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenRoadmap),
+            contentPadding = PaddingValues(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "What's coming next to TuneMind",
+                        color = theme.primaryText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Deep Spotify API integration, Voice upgrades, Creators & Business tier (separate from today's plans).",
+                        color = theme.secondaryText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = theme.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
 

@@ -142,8 +142,17 @@ footer .wrap{justify-content:space-between}
 .welcome-box h2{font-size:1.15rem;color:var(--accent);max-width:none}
 .welcome-box p{font-size:.93rem}
 .welcome-box ul{margin:0;padding-left:1.15rem;color:var(--text-secondary);font-size:.9rem;display:grid;gap:.35rem}
-@media(max-width:900px){.hero .wrap{grid-template-columns:1fr;padding:3rem 0;gap:1.5rem;min-height:0}.visual{max-width:340px}.steps{grid-template-columns:repeat(2,1fr)}.grid,.ai-grid,.plans{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:540px){.wrap{width:calc(100% - 2rem)}.grid,.ai-grid,.plans,.steps,.tier-compare{grid-template-columns:1fr}section.block{padding:3rem 0}header .wrap,nav{gap:.85rem}nav a{font-size:.9rem}.checkout-panel,.checkout-benefits{padding:1.25rem}}
+.roadmap-grid{margin-top:2.25rem;display:grid;grid-template-columns:repeat(3,1fr);gap:1.15rem}
+.roadmap-card{background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-card);padding:1.45rem;display:flex;flex-direction:column;gap:.65rem}
+.roadmap-card p{font-size:.93rem;line-height:1.58}
+.roadmap-note{margin-top:1.5rem;font-size:.9rem;color:var(--text-muted);max-width:68ch}
+.status-pill{display:inline-flex;align-items:center;align-self:flex-start;padding:.24rem .62rem;border-radius:999px;font-size:.76rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.status-review{background:rgba(245,136,79,.16);color:#f5884f;border:1px solid rgba(245,136,79,.38)}
+.status-progress{background:rgba(56,189,248,.14);color:#7dd3fc;border:1px solid rgba(56,189,248,.34)}
+.status-next{background:rgba(167,139,250,.15);color:#c4b5fd;border:1px solid rgba(167,139,250,.34)}
+.status-exploring{background:rgba(16,185,129,.14);color:#6ee7b7;border:1px solid rgba(16,185,129,.34)}
+@media(max-width:900px){.hero .wrap{grid-template-columns:1fr;padding:3rem 0;gap:1.5rem;min-height:0}.visual{max-width:340px}.steps{grid-template-columns:repeat(2,1fr)}.grid,.ai-grid,.plans,.roadmap-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:540px){.wrap{width:calc(100% - 2rem)}.grid,.ai-grid,.plans,.steps,.tier-compare,.roadmap-grid{grid-template-columns:1fr}section.block{padding:3rem 0}header .wrap,nav{gap:.85rem}nav a{font-size:.9rem}.checkout-panel,.checkout-benefits{padding:1.25rem}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.meters i{animation:none}a,.button,.feature-card{transition:none}.button:hover,.button:active:not(:disabled){transform:none}}
 `;
 
@@ -161,21 +170,60 @@ export function renderPublicWebsite(): string {
     ['04', 'Listening patterns', 'Stats, Fresh and Resting, Vault and stories update locally.'],
     ['05', 'Optional TuneMind AI', 'Layer Voice, Research Chat and For You when you want them.'],
   ];
+  const roadmap: Array<[string, string, string, string]> = [
+    [
+      'In review',
+      'status-review',
+      'Deep Spotify integration',
+      'Applying for Spotify extended and business-tier API access to unlock direct playback control, richer library sync, and one-tap Spotify playlist export straight from Voice and Chat.',
+    ],
+    [
+      'In progress',
+      'status-progress',
+      'Faster Voice AI & accent tuning',
+      'Lower turn latency, stronger African and Kenyan accent & multilingual recognition, and smoother hands-free multi-song DJ sessions.',
+    ],
+    [
+      'In progress',
+      'status-progress',
+      'Multi-player playlist sync',
+      'Deeper handoff and playlist creation across YouTube Music, Boomplay, Audiomack, and Apple Music on Android.',
+    ],
+    [
+      'Up next',
+      'status-next',
+      'Social Music Circles & shared Wraps',
+      'Compare taste fingerprints with friends, share live Listening Wraps, and co-build mood playlists together inside TuneMind.',
+    ],
+    [
+      'Up next',
+      'status-next',
+      'Smarter Listening Health & Vault',
+      'Deeper song-fatigue alerts, adaptive Resting Vault rotation, and faster indexing for large local phone audio libraries.',
+    ],
+    [
+      'Exploring',
+      'status-exploring',
+      'TuneMind for Creators & Business',
+      'A dedicated business tier for artists, DJs, curators, and music teams — audience mood intelligence, catalog rotation insights, and team access.',
+    ],
+  ];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TuneMind — Music that understands you</title>
 <meta name="description" content="Bring your listening across supported Android players together with TuneMind. Explore your listening history, music discoveries and personal stats.">
 <meta property="og:title" content="TuneMind — Music that understands you"><meta property="og:description" content="Your listening history, discoveries and personal music intelligence in one place."><meta property="og:type" content="website"><meta property="og:url" content="https://tunemind.co/"><meta name="theme-color" content="#120c0b"><link rel="canonical" href="https://tunemind.co/"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/launch.css"></head>
 <body><a class="skip" href="#main">Skip to content</a>
-<header><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Main"><a href="#how">How it works</a><a href="#features">Features</a><a href="#ai">TuneMind AI</a><a href="#pricing">Pricing</a><a href="#support">Support</a></nav></div></header>
+<header><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Main"><a href="#how">How it works</a><a href="#features">Features</a><a href="#ai">TuneMind AI</a><a href="#pricing">Pricing</a><a href="#roadmap">Roadmap</a><a href="#support">Support</a></nav></div></header>
 <main id="main"><section class="hero"><div class="wrap"><div><h1>Music that understands you</h1><p>Your music lives across different players. TuneMind brings your listening together so you can remember what you loved, spot your patterns and discover where to go next.</p><div class="actions"><a class="button" href="${playUrl || '#features'}">${playUrl ? 'Get it on Google Play' : 'Explore TuneMind'}</a><a class="button secondary" href="#how">How it works</a></div></div>
 <div class="visual" aria-hidden="true"><div class="record"></div><div class="meters">${[16,30,48,22,57,85,63,96,79,45,68,38,57,23,39,14].map((size, i) => `<i style="--size:${size}%;--delay:-${i * .13}s"></i>`).join('')}</div></div></div></section>
 <section class="block strip" id="how"><div class="wrap"><div class="section-head"><h2>From listening to insight</h2><p>Keep using your preferred player. TuneMind observes playback from supported Android apps with your permission and builds a single personal music memory. Music stays in your chosen player or supported local audio.</p></div><ol class="steps">${pipeline.map(([num, title, desc]) => `<li><span class="step-k">${num}</span><strong>${title}</strong><span>${desc}</span></li>`).join('')}</ol></div></section>
 <section class="block" id="features"><div class="wrap"><div class="section-head"><h2>Your listening life</h2><p>Your full listening history, statistics, stories and music memory are included in TuneMind Free.</p></div><div class="grid">${features.map(([name, desc]) => `<article class="feature-card"><h3>${name}</h3><p>${desc}</p></article>`).join('')}</div></div></section>
 <section class="block strip" id="ai"><div class="wrap"><div class="section-head"><h2>TuneMind AI</h2><p>Three focused intelligence features built on your listening memory, included in both Pro and Ultra.</p></div><div class="ai-grid"><article class="ai-card"><h3>Autonomous AI Voice</h3><p>Talk naturally hands-free. Play your local phone audio files and multi-song mixes natively inside TuneMind without leaving the app, launch songs straight in your chosen music player (Spotify, YouTube Music, Boomplay, Audiomack &amp; more), check your stats, Song Cards, Resting Vault, Wraps, and create playlists by voice.</p></article><article class="ai-card"><h3>Music Research Chat</h3><p>Shares live context with Voice so every voice conversation continues in Chat with tappable Song &amp; Playlist Cards. Find half-remembered songs from lyrics or vibes, explore samples and artist journeys, inspect Song Cards, and build curated playlists.</p></article><article class="ai-card"><h3>For You &amp; Wildcards</h3><p>Daily personalized song picks calibrated to Familiar, Balanced or Explore, plus 48-hour World Chart Wildcards across Global, Kenya, Nigeria, South Africa, UK &amp; US — ready to save or open in your preferred player.</p></article></div></div></section>
 <section class="block" id="pricing"><div class="wrap"><div class="section-head"><h2>Plans</h2><p>Core listening intelligence stays free forever. Both paid tiers include all three AI capabilities, distinguished by monthly capacity.</p></div><div class="plans"><article class="plan-card"><div><h3>Free</h3><p>Complete personal listening intelligence with no paywall on your history.</p><ul class="plan-list"><li>Lifetime stats and cross-app history</li><li>Song Cards, Fresh &amp; Resting and Dopamine Vault</li><li>Weekly, monthly and yearly stories &amp; Musical DNA</li><li>Listening Health, Artist Journeys and Music Circles</li></ul></div><span class="state">Included on Android</span></article><article class="plan-card featured"><div><h3>Pro · KSh 249/mo</h3><p>All three TuneMind AI features sized for everyday listening.</p><ul class="plan-list"><li>Autonomous AI Voice (20 min/mo · 5 min/day)</li><li>Music Research Chat (45 queries/mo · 2 Deep Research)</li><li>Daily For You picks &amp; World Chart Wildcards (30 drops/mo)</li><li>Native phone audio playback &amp; preferred player handoff</li></ul></div>${planAction('PRO')}</article><article class="plan-card"><div><h3>Ultra · KSh 599/mo</h3><p>The same three TuneMind AI features with ~3.5× higher capacity.</p><ul class="plan-list"><li>Autonomous AI Voice (75 min/mo · 15 min/day)</li><li>Music Research Chat (150 queries/mo · 10 Deep Research)</li><li>Daily For You picks &amp; World Chart Wildcards (45 drops/mo)</li><li>Built for daily voice listeners &amp; deep music explorers</li></ul></div>${planAction('ULTRA')}</article></div></div></section>
-<section class="block strip" id="download"><div class="wrap"><div class="section-head"><h2>TuneMind for Android</h2>${playUrl ? `<p>Ready to install from Google Play.</p><div class="actions" style="margin-top:1.4rem"><a class="button" href="${playUrl}">Get it on Google Play</a></div>` : '<p>Closed testing is complete. The public Google Play listing is pending confirmation.</p>'}</div></div></section>
-<section class="block" id="support"><div class="wrap"><div class="section-head"><h2>Support</h2><p>Email <a href="mailto:support@tunemind.co">support@tunemind.co</a> for help.</p></div><div class="faq"><details><summary>Will TuneMind replace my music player?</summary><p>Keep listening in your preferred player. Playback control and detection depend on the player and your Android permissions.</p></details><details><summary>How do subscriptions and payments work?</summary><p>${checkoutOpen ? 'Kenyan subscriptions use M-Pesa and renew when you authorise a new payment.' : 'Subscriptions are currently closed.'} For billing help, contact support with your order reference.</p></details><details><summary>How do I manage my account and listening data?</summary><p>Use your TuneMind account on Android. See our <a href="/privacy">Privacy Policy</a> or visit <a href="/delete-account">Delete your account</a>.</p></details></div></div></section></main>
+<section class="block strip" id="roadmap"><div class="wrap"><div class="section-head"><h2>What’s coming next</h2><p>TuneMind is actively evolving. Here is what we are building, applying for, and exploring for upcoming releases.</p></div><div class="roadmap-grid">${roadmap.map(([statusLabel, statusClass, title, desc]) => `<article class="roadmap-card"><span class="status-pill ${statusClass}">${statusLabel}</span><h3>${title}</h3><p>${desc}</p></article>`).join('')}</div><p class="roadmap-note">Roadmap items are in active development or partner review and are separate from today’s Free, Pro, and Ultra plan features. Have a feature request? Email <a href="mailto:support@tunemind.co">support@tunemind.co</a>.</p></div></section>
+<section class="block" id="download"><div class="wrap"><div class="section-head"><h2>TuneMind for Android</h2>${playUrl ? `<p>Ready to install from Google Play.</p><div class="actions" style="margin-top:1.4rem"><a class="button" href="${playUrl}">Get it on Google Play</a></div>` : '<p>Closed testing is complete. The public Google Play listing is pending confirmation.</p>'}</div></div></section>
+<section class="block strip" id="support"><div class="wrap"><div class="section-head"><h2>Support</h2><p>Email <a href="mailto:support@tunemind.co">support@tunemind.co</a> for help.</p></div><div class="faq"><details><summary>Will TuneMind replace my music player?</summary><p>Keep listening in your preferred player. Playback control and detection depend on the player and your Android permissions.</p></details><details><summary>How do subscriptions and payments work?</summary><p>${checkoutOpen ? 'Kenyan subscriptions use M-Pesa and renew when you authorise a new payment.' : 'Subscriptions are currently closed.'} For billing help, contact support with your order reference.</p></details><details><summary>How do I manage my account and listening data?</summary><p>Use your TuneMind account on Android. See our <a href="/privacy">Privacy Policy</a> or visit <a href="/delete-account">Delete your account</a>.</p></details></div></div></section></main>
 <footer><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/delete-account">Delete account</a><a href="#support">Support</a></nav></div></footer>
 </body></html>`;
 }

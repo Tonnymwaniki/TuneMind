@@ -63,6 +63,7 @@ fun SettingsScreen(
     onOpenSupport: () -> Unit = {},
     onOpenLegal: (Int) -> Unit = {},
     onOpenAppGuide: () -> Unit = {},
+    onOpenRoadmap: () -> Unit = {},
     onReplayWelcomeTour: () -> Unit = {},
     openSpotifySetupInitially: Boolean = false,
     onSpotifySetupSheetConsumed: () -> Unit = {}
@@ -449,6 +450,11 @@ fun SettingsScreen(
 
             StudioSectionHeader(title = "Help & legal")
             StudioDestinationRow("TuneMind guide", onClick = onOpenAppGuide)
+            StudioDestinationRow(
+                title = "What's coming next",
+                subtitle = "Spotify integration, Voice upgrades, Business tier & more",
+                onClick = onOpenRoadmap
+            )
             StudioDestinationRow("Help & feedback", onClick = onOpenSupport)
             StudioDestinationRow("Privacy policy", onClick = { onOpenLegal(0) })
             StudioDestinationRow("Terms of use", onClick = { onOpenLegal(1) })

@@ -356,6 +356,7 @@ open class MainActivity : ComponentActivity() {
         var showLegalScreen by remember { mutableStateOf(false) }
         var legalInitialTab by remember { mutableStateOf(0) }
         var showSupportScreen by remember { mutableStateOf(false) }
+        var showRoadmapScreen by remember { mutableStateOf(false) }
         var showNotificationsScreen by remember { mutableStateOf(false) }
         var notificationsInitialTab by remember { mutableStateOf(0) }
         var focusedDailyInsight by remember { mutableStateOf<com.tunemind.app.domain.retention.DailyInsight?>(null) }
@@ -1031,6 +1032,7 @@ open class MainActivity : ComponentActivity() {
                         showAgentCompanionScreen -> "AGENT_COMPANION"
                         showLegalScreen -> "LEGAL"
                         showSupportScreen -> "SUPPORT"
+                        showRoadmapScreen -> "ROADMAP"
                         showNotificationsScreen -> "NOTIFICATIONS"
                         showSettingsScreen -> "SETTINGS"
                         showProfileScreen -> "PROFILE"
@@ -1545,6 +1547,7 @@ open class MainActivity : ComponentActivity() {
             }
 
             val hasOverlayOpen = flowDestination != null ||
+                showRoadmapScreen ||
                 showLegalScreen ||
                 showSupportScreen ||
                 showNotificationsScreen ||
@@ -1576,6 +1579,7 @@ open class MainActivity : ComponentActivity() {
                             showAgentCompanionScreen = false
                         }
                     }
+                    showRoadmapScreen -> showRoadmapScreen = false
                     showLegalScreen -> showLegalScreen = false
                     showSupportScreen -> showSupportScreen = false
                     showNotificationsScreen -> showNotificationsScreen = false
@@ -2031,6 +2035,7 @@ open class MainActivity : ComponentActivity() {
                             playerPrefs.edit().putString("target_player_pkg", newPkg).apply()
                         },
                         onOpenHearingHealth = { showHearingScreen = true },
+                        onOpenRoadmap = { showRoadmapScreen = true },
                         onBack = { flowDestination = null }
                     )
                     null -> Unit
@@ -2261,6 +2266,7 @@ open class MainActivity : ComponentActivity() {
                         onOpenAppGuide = {
                             openGuideSection(com.tunemind.app.ui.components.TuneMindGuideSection.SETUP)
                         },
+                        onOpenRoadmap = { showRoadmapScreen = true },
                         onReplayWelcomeTour = {
                             showSettingsScreen = false
                             showWelcomeTour = true
@@ -2560,6 +2566,18 @@ open class MainActivity : ComponentActivity() {
                         onBack = vm::dismissPaywall,
                         onCheckAccess = {
                             com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).refreshEntitlementFromBackend()
+                        },
+                        onOpenRoadmap = { showRoadmapScreen = true }
+                    )
+                }
+
+                if (showRoadmapScreen) {
+                    com.tunemind.app.ui.screens.WhatsComingNextScreen(
+                        onBack = { showRoadmapScreen = false },
+                        onOpenFeedback = {
+                            showRoadmapScreen = false
+                            if (showPaywallSheet) vm.dismissPaywall()
+                            showSupportScreen = true
                         }
                     )
                 }
