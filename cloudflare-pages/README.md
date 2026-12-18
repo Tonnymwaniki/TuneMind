@@ -37,7 +37,22 @@ Only dist is publishable. The generated pages.dev headers request noindex. Produ
 
 Local Node 24 export, TypeScript check and both site suites passed (11 tests). The three Worker tests check sanitization, Render pass-through and fallback. Wrangler dry-run bundled the Worker. Wrangler Pages local accepted two redirects and two header rules. Chrome at 1440, 390 and 320 CSS pixels loaded all nine pages with no broken images, horizontal overflow, missing headings, identity mismatches, missing noindex headers or unresolved same-page links. Waitlist returned 302, subscribe retained tier=PRO, privacy.html returned 308, an unknown path returned 404, robots/sitemap/preview returned 200. No payments, sign-in, mail, authenticated API writes or physical Android sessions were performed.
 
-Hosted preview status is recorded separately after authentication. Local emulation cannot establish Cloudflare edge availability, HTTPS or crawler access from another network.
+### Public preview verified on 18 and 19 December 2026
+
+[tunemind-site-preview.pages.dev](https://tunemind-site-preview.pages.dev/) is a Direct Upload preview from GitHub branch codex/cloudflare-pages-preview at commit 671b513. Cloudflare accepted all 21 files. GitHub was not connected in the dashboard. The temporary project does not auto-deploy commits. For continuous builds, use the settings above with a separate Git-connected project and test its hostname before routing any traffic. Alternatively, rebuild and upload the reviewed dist folder for each release.
+
+| Hosted check | Result |
+| --- | --- |
+| Initial availability | Local Chrome and curl initially received 522 and 523 errors while the W3C service already had the new HTML. Subsequent local requests succeeded with no configuration changes. The cause and longer-term availability remain unconfirmed. |
+| Content parity | SHA-256 hashes matched the local export for all 18 normal documents and assets, including all five images. The other three uploaded files are the 404 document and two configuration files. |
+| Browser | All nine pages passed at 1440, 390 and 320 CSS pixels, 27 page loads with image decoding, headings, titles, fragment targets, registration number, preview noindex and horizontal overflow checks. Visually reviewed the 390px homepage. |
+| HTTPS and redirects | Trusted HTTPS. HTTP /about redirected to HTTPS with 301. /about.html and /privacy.html returned 308 to clean URLs. /waitlist returned 302 to preview home. /subscribe and both tier queries returned 302 to production checkout with the selection intact. Missing paths returned 404. |
+| Identity and discovery | Nine pages matched the registration details, contact metadata, Organization JSON-LD and production canonicals. Robots and sitemap returned 200. Simulated Googlebot, generic verifier and browser requests received 200 HTML with no observed challenge. Preview noindex is deliberate. |
+| Independent retrieval | W3C retrieved all nine pages with the correct legal name and registration number. Four initial non-JSON responses were resolved on retry on 19 December. A separate web reader could not fetch the preview. No actual Google or Spotify review was tested. |
+| Follow-up after one hour | On 19 December at approximately 00:42 Nairobi time all 27 Chrome checks passed again. HTTPS, redirects, the missing-page test, crawler requests, robots.txt and sitemap passed again without the earlier 522 or 523 responses. |
+| Production isolation | The apex A, www CNAME, nameservers, Zoho MX preferences, SPF, verification token presence, DKIM presence and DMARC policy matched the prior public inventory. Production /health returned 200. No account login flow, payment, email delivery, device sync, voice session or deployed production Worker was tested. |
+
+**Cutover remains unapproved.** No production DNS, mail, Render, Worker routes or main branch changes were made. Do not add the apex as a custom domain to this preview. Use the staged procedure below only after explicit approval.
 
 ## DNS inventory before any cutover
 
