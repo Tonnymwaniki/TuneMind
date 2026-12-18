@@ -1,8 +1,8 @@
 # TuneMind website migration to Cloudflare Pages Free
 
-## Decision and boundaries
+## Live since 19 December 2026
 
-The nine public pages and their assets can run on Pages without a server. Keep Android, authentication, checkout, callbacks and shared links on Render. **Do not replace the apex with a Pages CNAME.** Existing Android builds use https://tunemind.co and wss://tunemind.co. A static replacement would strand those clients. No DNS, hosting plan or Render change is part of the preview.
+The nine public pages and their assets can run on Pages without a server. Keep Android, authentication, checkout, callbacks and shared links on Render. **Do not replace the apex with a Pages CNAME.** Existing Android builds use https://tunemind.co and wss://tunemind.co. A static replacement would strand those clients. Cloudflare now serves the public pages through a Worker. The nameserver change was approved and completed. Render and GitHub main were not redeployed.
 
 The live site comes from Express and TypeScript in backend (render.yaml runs npm install --include=dev, npm run build:emit and npm start). The root Vite project is separate. The exporter uses the same websitePages, publicWebsite, legalRoutes and securityHeaders code under Supertest. The only template change separates rendering from the existing server-side plan lookup. Render still calls websitePlans(). Neither the Android app nor its API handlers need a release.
 
@@ -17,7 +17,7 @@ The live site comes from Express and TypeScript in backend (render.yaml runs npm
 
 Prices and allowances in published-plans.json were transcribed from public Render HTML on 18 December 2026. Pro showed KSh 249 with 20 minutes, 45 chats and 30 drops per month. Ultra showed KSh 599 with 75, 150 and 45 respectively. These values never authorize a purchase. Set the JSON document to null when closed. Keep it synchronized with Render and rebuild on changes. TUNEMIND_PLAY_PRODUCTION_CONFIRMED defaults to false, matching the audited public site. Update only when release status changes. No secret, database or provider configuration belongs on Pages.
 
-## GitHub preview settings
+## Optional future GitHub integration
 
 Use [Workers & Pages](https://dash.cloudflare.com/) → Create application → Pages → Connect to Git → GitHub. Authorize only Tonnymwaniki/TuneMind. Select the Free plan and a new Pages project. Use the following settings for a stand-alone pages.dev deployment. Do not add a custom domain.
 
@@ -52,7 +52,7 @@ Local Node 24 export, TypeScript check and both site suites passed (11 tests). T
 | Follow-up after one hour | On 19 December at approximately 00:42 Nairobi time all 27 Chrome checks passed again. HTTPS, redirects, the missing-page test, crawler requests, robots.txt and sitemap passed again without the earlier 522 or 523 responses. |
 | Production isolation | The apex A, www CNAME, nameservers, Zoho MX preferences, SPF, verification token presence, DKIM presence and DMARC policy matched the prior public inventory. Production /health returned 200. No account login flow, payment, email delivery, device sync, voice session or deployed production Worker was tested. |
 
-**Cutover remains unapproved.** No production DNS, mail, Render, Worker routes or main branch changes were made. Do not add the apex as a custom domain to this preview. Use the staged procedure below only after explicit approval.
+The preview host now supplies production content. Treat uploads to it as production releases. Do not delete this project or attach the apex directly to it.
 
 ## DNS inventory before any cutover
 
@@ -70,17 +70,27 @@ Google Public DNS observed the following on 18 December 2026. This is a public s
 | _dmarc | TXT | v=DMARC1; p=none; |
 | @ | AAAA, CAA, DS | No answers observed. Recheck DS at the parent before changing authority. |
 
-## Connecting tunemind.co only after explicit founder approval
+## Live configuration and verification
 
-1. First verify the temporary Pages site over HTTPS from a second network. Confirm all nine routes, screenshots, contact, policies, canonical URLs, wildcard Accept and crawler user agents, both plan links, 404 and the sitemap. Do not cut over if the free account lacks budget for the routing Worker or the origin and Pages content differ.
-2. Export the registrar’s entire current zone, TTLs, nameservers and DNSSEC state. Keep the old zone and Render domain mappings active. Add tunemind.co as a Cloudflare Free zone. Reconcile the imported zone against that export line by line. Start with the **same** apex A and www CNAME in DNS-only mode. Keep mail servers, MX, SPF, DKIM, DMARC, validation and any mail-related CNAMEs DNS-only. Do not add a second SPF policy. If a DS record exists, follow Cloudflare’s DNSSEC transition procedure first.
-3. Query both assigned Cloudflare nameservers directly before delegation. In PowerShell run `Resolve-DnsName tunemind.co -Type MX -Server <assigned-nameserver>` and repeat for the apex TXT, zoho._domainkey.tunemind.co TXT, _dmarc.tunemind.co TXT, other selectors and all web records. Compare the complete strings, including every DKIM segment. Stop on any discrepancy.
-4. Only when approved, at the registrar change **Nameservers → Custom DNS** to the two exact servers assigned by Cloudflare. Keep the old zone available. Wait for Active status, valid Universal SSL and public DNS convergence. Repeat checks via 1.1.1.1 and 8.8.8.8 and check inbound and outbound Zoho mail, DKIM, DMARC and SPF with permission. Re-enable DNSSEC with the new DS only after the new delegation is stable.
-5. Keep Render as the origin of the apex. Verify Render’s custom certificate is active, set Cloudflare SSL/TLS to Full (strict), enable proxying for the web apex only, and leave www on its existing DNS-only Render redirect. Verify HTTPS and WebSocket support. Avoid challenges and cache-everything rules on APIs or payments. Confirm Render still sees correct client IPs for rate limits. Preserve the HTTP to HTTPS redirect. If proxying fails, revert the apex to DNS-only immediately.
-6. From cloudflare-pages run `npx wrangler deploy edge.mjs --name tunemind-public-router --compatibility-date 2026-01-01 --var PAGES_ORIGIN:https://PROJECT.pages.dev` with the verified production Pages project hostname substituted, no trailing slash. This is a separate Worker, **not** a Pages custom domain. Do not bind a domain to Pages or to a Worker Custom Domain. Use Workers Routes on the existing proxied Render zone. In the zone’s Workers Routes create more-specific routes with **no Worker** for tunemind.co/api/*, tunemind.co/ws/*, tunemind.co/health*, tunemind.co/w/*, tunemind.co/s/*, tunemind.co/.well-known/*, tunemind.co/subscribe*, tunemind.co/checkout.js* and tunemind.co/waitlist*. Then add https://tunemind.co/* for tunemind-public-router with fail-open on quota exhaustion. Test first with https://tunemind.co/about before widening. If no-script exclusions or fail-open cannot be configured, stop and reassess. Keep the pages.dev site accessible to the Worker.
-7. The Worker requests only known public paths, omits user query strings and credentials, removes preview noindex on the apex and falls back to the Render origin on fetch failures. Check X-TuneMind-Site: pages on public HTML and verify no X-Robots-Tag noindex there. Check JSON Accept at /, www and HTTP redirects, /health, app version, Android association, /subscribe?tier=PRO, checkout config, known public links, Android sync and an authorized voice test. Verify dynamic traffic bypasses the Worker and remains uncached. Check the real client IP at Render and confirm login and callback URLs. Stop on any auth, mail or routing regression.
-8. Rollback by removing the Worker route first, then setting the web apex DNS-only if required. Retain the original A, www CNAME, all mail records and Render service. For delegation trouble restore the previous NS pair only with the previous complete zone available and DS records reconciled. Allow for DNS caches. Keep the two zones synchronized during the transition.
+Namecheap remains the registrar. Custom nameservers are demi.ns.cloudflare.com and leonard.ns.cloudflare.com. DNSSEC was off before the change. The Namecheap dashboard showed 12 records. The Cloudflare scan found nine. I added the missing DNS-only CNAMEs rsend.auth to rsend-euw1.forge.rmta.net and send.auth to send.forge.rmta.net, plus the full resend._domainkey.auth TXT value. Both original and both new nameservers returned identical records before switching. A local snapshot is in backend/dist/tunemind-before-dns.json, outside version control. Export the current zone before any further change.
 
-Pages static requests are free and unlimited under the documented model. Free Pages allows 500 builds per month. The optional routing Worker shares the Workers Free budget of 100,000 requests per day. Fail-open restores dependence on Render when the budget runs out. No free hosting arrangement guarantees uptime. Render can still sleep for backend operations.
+Cloudflare showed the zone and Universal SSL certificate as active. The apex now uses a proxied, flattened CNAME to tunemind-backend-iudp.onrender.com. The www CNAME remains DNS-only. Cloudflare reported Full origin encryption. No change to the origin TLS mode was made. The public hostname validated over HTTPS. The original apex IP was 216.24.57.1.
+
+The active Worker tunemind-public-router (dashboard version 6b14bb68) uses the Pages deployment at https://tunemind-site-preview.pages.dev. The hosted version inlines the route list and origin and returns 404 for unknown workers.dev paths. The local edge.mjs is a parameterized reference, not the exact dashboard source. The active fail-open routes are https://tunemind.co/about and https://tunemind.co/*. Nine more-specific routes have no Worker assigned. They cover tunemind.co/api/*, /ws/*, /health*, /w/*, /s/*, /.well-known/*, /subscribe*, /checkout.js* and /waitlist*. A direct Pages domain mapping would bypass this design.
+
+| Production check | Result |
+| --- | --- |
+| DNS | Both Cloudflare authorities, Google Public DNS and 1.1.1.1 returned 104.21.92.203 and 172.67.197.179 with all checked mail records unchanged. A local connection still reported the previous Render IP and returned HTTP 200. |
+| Email | The founder confirmed receipt at support@tunemind.co. Gmail received the reply in the same thread. Authentication-Results showed SPF, DKIM and DMARC pass. Post-proxy mail DNS values matched the saved originals. |
+| Website | Tested both Cloudflare addresses with curl --resolve while keeping TLS hostname verification. The home and About responses carried X-TuneMind-Site: pages. All nine public pages, CSS, sitemap, robots and social preview passed. HTTP and www redirected to HTTPS. A simulated crawler received HTML without preview noindex. W3C independently retrieved home, About, Contact and Privacy with the correct operator and number. |
+| Browser | Chrome used the new Cloudflare address for 30 successful page loads at 1440, 390 and 320 CSS pixels. The nine public pages carried the Pages marker and checkout came from Render. No overflow, decoding errors or missing business number were detected. |
+| Android and checkout | Render health, Android app version, Android app links, checkout config, checkout JS, subscription page and explicit JSON root returned 200. Events and checkout plans returned 401 without credentials, as before. Live purchases, authenticated sync, actual client IP at Render and hardware playback were not tested. No ADB device was attached. |
+| Voice limitation | The unauthenticated WebSocket upgrade at /ws/pyai-omni returned 404 before proxying, directly on Render and after proxying. The relay can return that status when its provider key or hosted enablement is missing. The exact cause is unconfirmed. No live session was started. |
+
+## Rollback
+
+Remove both HTTPS Worker routes to return public page handling to Render. If the proxy itself fails, restore the apex to the original DNS-only A record 216.24.57.1. Keep the www and mail records and the Render custom domain. Leave Cloudflare nameservers in place for a web-only rollback. Never revert delegation without first rebuilding and verifying the complete former zone and checking DS records. Repeat the browser, mail and API checks above.
+
+Pages static requests are free and unlimited under the documented model. Free Pages allows 500 builds per month. The routing Worker shares the Workers Free budget of 100,000 requests per day. Fail-open restores dependence on Render when the budget runs out. No free hosting arrangement guarantees uptime. Render can still sleep for backend operations.
 
 [Pages and GitHub](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/) · [Pages custom domains](https://developers.cloudflare.com/pages/configuration/custom-domains/) · [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) · [Worker pricing](https://developers.cloudflare.com/pages/functions/pricing/) · [Route exclusions](https://developers.cloudflare.com/workers/configuration/routing/routes/) · [Render with Cloudflare](https://render.com/docs/configure-cloudflare-dns) · [Nameserver setup](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/)
