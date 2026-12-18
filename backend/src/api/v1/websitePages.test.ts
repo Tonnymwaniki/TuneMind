@@ -27,6 +27,16 @@ describe('Public product site', () => {
       expect(response.text).toContain('rel="canonical" href="https://tunemind.co' + route + '"');
       expect(response.text).toContain('name="description"');
       expect(response.text).not.toContain('noindex');
+      expect(response.text).not.toContain('TuneMind Labs');
+      const body = response.text.split('<body>')[1];
+      expect(body).toContain('TuneMind is operated by Tunemind Technologies, registered in Kenya under business registration number BN-DLSZVBDE.');
+      expect(body).toContain('mailto:support@tunemind.co');
+      const json = response.text.match(/<script type="application\/ld\+json">([^<]+)<\/script>/);
+      expect(JSON.parse(json![1])).toMatchObject({
+        '@type': 'Organization', legalName: 'Tunemind Technologies', url: 'https://tunemind.co/',
+        identifier: { value: 'BN-DLSZVBDE' }, address: { addressCountry: 'KE' },
+        brand: { name: 'TuneMind' }, email: 'support@tunemind.co',
+      });
       for (const match of response.text.matchAll(/(?:href|src)="(\/[^"]*)"/g)) links.add(match[1].split('#')[0]);
     }
     for (const link of links) await request(app).get(link).expect(200);

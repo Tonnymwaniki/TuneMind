@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { publicCheckoutConfig } from './checkout';
 
-import { websitePages, websitePlans } from './websitePages';
+import { websitePages, websitePlans, operatorNotice, organization } from './websitePages';
 
 const router = Router();
 export { renderPublicWebsite } from './websitePages';
@@ -88,6 +88,8 @@ summary{cursor:pointer;color:var(--text-primary);font-weight:650;list-style-posi
 details p{padding:.65rem 0 .2rem;font-size:.96rem}
 footer{padding:2.25rem 0;border-top:1px solid var(--border-subtle)}
 footer .wrap{justify-content:space-between}
+footer small{margin-top:1.25rem;color:var(--text-secondary);line-height:1.7;overflow-wrap:anywhere}
+footer small a{text-decoration:underline;font-size:inherit}
 .checkout{max-width:640px}
 .checkout section.block{padding:clamp(2.5rem,5vw,4rem) 0}
 .checkout-panel{margin-top:1.5rem;background:var(--bg-surface);border-radius:var(--radius-card);padding:1.5rem}
@@ -160,6 +162,7 @@ router.get('/subscribe', (_req, res) => {
   res.set('Content-Security-Policy', `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'${config.enabled ? ' ' + config.authUrl : ''}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
   res.set('Cache-Control', 'private, no-store').set('Referrer-Policy', 'no-referrer').type('html').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="canonical" href="https://tunemind.co/subscribe"><script type="application/ld+json">${organization}</script>
 <meta name="robots" content="noindex"><title>Subscriptions — TuneMind</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/launch.css"></head>
 <body><a class="skip" href="#main">Skip to content</a><header><div class="wrap"><a class="brand" href="/">TuneMind</a></div></header>
 <main class="wrap checkout" id="main"><section class="block"><h1>Subscriptions</h1>
@@ -177,7 +180,7 @@ router.get('/subscribe', (_req, res) => {
   <p>Both plans cover Voice, Music Research Chat and For You. External playback depends on your player. Your listening history and stats stay free.</p>
   ${plans ? `<div class="tier-compare">${(['PRO','ULTRA'] as const).map(tier => `<div class="tier-pill"><strong>${tier} · KSh ${plans[tier].amountKes}/month</strong><span>${plans[tier].allowance.monthlyVoiceMinutesLimit} voice minutes · ${plans[tier].allowance.monthlyAgentLimit} chat requests · ${plans[tier].allowance.monthlyForYouLimit} For You drops per month</span></div>`).join('')}</div>` : ''}
 </section>
-<p class="support-link"><a href="/contact">Contact support</a></p></section></main><script src="/checkout.js" defer></script></body></html>`);
+<p class="support-link">${operatorNotice} <a href="/about">Business information</a> · <a href="/contact">Contact support</a></p></section></main><script src="/checkout.js" defer></script></body></html>`);
 });
 
 router.get('/checkout.js', (_req, res) => {

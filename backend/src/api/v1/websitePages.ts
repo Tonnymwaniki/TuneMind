@@ -4,6 +4,21 @@ import { publicCheckoutConfig } from './checkout';
 import { approvedWebsitePlans, WebsiteTier } from '../../domain/billing/WebsitePlans';
 
 const origin = 'https://tunemind.co';
+const operator = 'Tunemind Technologies';
+const registration = 'BN-DLSZVBDE';
+export const operatorNotice = `TuneMind is operated by ${operator}, registered in Kenya under business registration number ${registration}.`;
+export const organization = JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'Organization',
+  '@id': origin + '/#organization',
+  name: operator,
+  legalName: operator,
+  brand: { '@type': 'Brand', name: 'TuneMind' },
+  url: origin + '/',
+  email: 'support@tunemind.co',
+  address: { '@type': 'PostalAddress', addressLocality: 'Nairobi', addressCountry: 'KE' },
+  identifier: { '@type': 'PropertyValue', propertyID: 'Kenya business registration number', value: registration },
+});
 const email = '<a href="mailto:support@tunemind.co">support@tunemind.co</a>';
 const pages = ['/', '/about', '/technology', '/contact', '/privacy', '/terms', '/cookies', '/refund-policy', '/delete-account'];
 
@@ -19,7 +34,8 @@ export function pageHead(url: string, title: string, description: string) {
 <meta property="og:site_name" content="TuneMind"><meta property="og:url" content="${origin}${url}">
 <meta property="og:title" content="${title}"><meta property="og:description" content="${description}">
 <meta property="og:image" content="${origin}/product/preview.jpg"><meta property="og:image:alt" content="TuneMind for Android showing listening rhythm in Flow">
-<meta name="twitter:card" content="summary_large_image">`;
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">${organization}</script>`;
 }
 
 function page(url: string, title: string, description: string, content: string) {
@@ -29,7 +45,8 @@ ${pageHead(url, title, description)}<link rel="stylesheet" href="/launch.css"></
 <header><div class="wrap"><a class="brand" href="/">TuneMind</a>
 <nav aria-label="Main"><a href="/#features">App tour</a><a href="/technology">Technology</a><a href="/#pricing">Plans</a><a href="/about">About</a><a href="/contact">Contact</a></nav></div></header>
 <main id="main">${content}</main>
-<footer><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Legal and support"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/cookies">Cookies</a><a href="/refund-policy">Refunds</a><a href="/delete-account">Delete account</a><a href="/contact">Support</a></nav></div></footer>
+<footer><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Legal and support"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/cookies">Cookies</a><a href="/refund-policy">Refunds</a><a href="/delete-account">Delete account</a><a href="/contact">Support</a></nav></div>
+<div class="wrap"><small>${operatorNotice} <a href="/about">Business information</a> · ${email}</small></div></footer>
 </body></html>`;
 }
 
@@ -39,7 +56,7 @@ const screens = [
   ['dna', 'Wraps', 'Musical DNA showing the Explorer listening archetype and six listening patterns', 'Do you explore or repeat?', 'Open a Wrap to see your top artists and tracks for the period. Musical DNA turns those patterns into a shareable card. You decide what to share.']
 ];
 
-const founder = 'Tonny Mwaniki is the founder and CEO of TuneMind Labs, based in Nairobi, Kenya.';
+const founder = 'Tonny Mwaniki is the founder and CEO of TuneMind, based in Nairobi, Kenya.';
 const availability = () => process.env.TUNEMIND_PLAY_PRODUCTION_CONFIRMED === 'true'
   ? '<a class="button" href="https://play.google.com/store/apps/details?id=com.tunemind.app">Get it on Google Play</a>'
   : 'The Android app has completed closed testing and has been submitted for production review. Public downloads are pending confirmation.';
@@ -82,7 +99,7 @@ export function renderPublicWebsite() {
     <div class="plans"><article class="plan-card"><div><h3>Free</h3><p>History, rankings, Song Cards, Wraps, Fresh, Resting and Dopamine Vault.</p></div><span class="state">Included on Android</span></article>
     ${paid('PRO','Pro')}${paid('ULTRA','Ultra')}</div>
     <p class="note">${plans ? 'Website subscriptions in Kenya use M-Pesa. Renewals require a new payment.' : 'Paid subscriptions are currently unavailable.'} <a href="/refund-policy">Billing and refunds</a></p></div></section>
-    <section class="block strip" id="roadmap"><div class="wrap split"><div><div class="kicker">TuneMind Labs</div><h2>Built in Nairobi</h2><p>${founder}</p></div>
+    <section class="block strip" id="roadmap"><div class="wrap split"><div><div class="kicker">Business information</div><h2>Built in Nairobi</h2><p>${operatorNotice}</p><p>${founder}</p></div>
     <div class="story"><h3>What’s planned</h3><p>We plan to improve background tracking across phone brands and expand playback control in third-party apps. Direct control depends on each provider’s permissions and APIs.</p>
     <p id="support"><a href="/about">About TuneMind</a> · <a href="/contact">Contact the team</a></p></div></div></section>`);
 }
@@ -100,12 +117,13 @@ websitePages.get('/sitemap.xml', (_, res) => res.type('application/xml').send(
 
 function article(url: string, title: string, summary: string, heading: string, body: () => string) {
   websitePages.get(url, (_, res) => res.type('html').send(page(url, title + ' | TuneMind', summary,
-    `<article class="wrap story reading"><div class="kicker">TuneMind Labs</div><h1>${heading}</h1><p>${summary}</p>${body()}</article>`)));
+    `<article class="wrap story reading"><div class="kicker">TuneMind</div><h1>${heading}</h1><p>${summary}</p>${body()}</article>`)));
 }
-article('/about', 'About TuneMind Labs', founder, 'About TuneMind', () => `
+article('/about', 'About Tunemind Technologies', operatorNotice, 'About TuneMind', () => `
+<h2>Business information</h2><p>${founder} For business enquiries, email ${email}.</p>
 <h2>Why we built it</h2><p>Switching from a streaming app to a downloaded track splits your listening history. We build an Android companion for listeners who want to look back across those boundaries and decide what to play next.</p>
 <h2>Where we are</h2><p>${availability()}</p><p>The current Android build includes cross-player history, Listening Studio, Wraps and optional AI tools. Wider third-party playback control is planned. Provider names describe compatibility and imply no partnership.</p>
-<h2>How we fund development</h2><p>Our <a href="/#pricing">freemium model</a> keeps listening statistics free. Pro and Ultra offer monthly allowances for optional AI features.</p><p><a href="/contact">Contact TuneMind Labs</a></p>`);
+<h2>How we fund development</h2><p>Our <a href="/#pricing">freemium model</a> keeps listening statistics free. Pro and Ultra offer monthly allowances for optional AI features.</p><p><a href="/contact">Contact Tunemind Technologies</a></p>`);
 article('/technology', 'TuneMind technology', 'Follow a song from an Android media session to a personal listening report.', 'How TuneMind works', () => `
 <h2>On the phone</h2><p>Our Android app uses Kotlin and Jetpack Compose. With notification access, a notification listener connects to Android’s MediaSessionManager. Playback callbacks provide the title, artist, state and position when the player exposes them.</p>
 <h2>From callbacks to a play</h2><p>One song can send many updates. The recorder checks progress, filters recognised advertising and merges duplicates. A normal track qualifies after 15 seconds of observed listening. Short tracks can qualify earlier. Room stores play history and a queue of events in SQLite.</p>
@@ -113,7 +131,7 @@ article('/technology', 'TuneMind technology', 'Follow a song from an Android med
 <h2>Account sync</h2><p>When connected, Android sends queued observations to a TypeScript and Express API hosted on Render. The API verifies the signed-in account using Supabase Auth and stores account data in PostgreSQL through Supabase. Acknowledgements tell the phone which events were accepted.</p>
 <h2>Optional intelligence</h2><p>For You ranks tracks using listening signals and available catalogue information. Research Chat uses a model service such as Gemini. Voice streams audio through a server-side WebSocket relay to PyAI Omni. Local file search and playback run on the phone.</p>
 <p><a href="/privacy">What information is shared?</a> · <a href="/#features">See Android screenshots</a></p>`);
-article('/contact', 'Contact TuneMind Labs', 'For app support, privacy requests and business enquiries, contact TuneMind Labs in Nairobi, Kenya.', 'Contact TuneMind', () => `
-<p class="mail">${email}</p><h2>Missing a song?</h2><p>Include your phone model, Android version, player and approximate time. You can check the last recorded play in Listening Health. Leave out passwords, payment PINs and private listening history.</p>
+article('/contact', 'Contact Tunemind Technologies', operatorNotice, 'Contact TuneMind', () => `
+<p>For business enquiries, app support and privacy requests, email us at</p><p class="mail">${email}</p><h2>Missing a song?</h2><p>Include your phone model, Android version, player and approximate time. You can check the last recorded play in Listening Health. Leave out passwords, payment PINs and private listening history.</p>
 <h2>Account and billing help</h2><p>For account requests, write from your registered email. For billing, include only the order reference. See <a href="/delete-account">account deletion</a>, <a href="/privacy">privacy</a> or <a href="/refund-policy">refunds</a>.</p>
-<h2>Company</h2><p>${founder} <a href="/about">Learn about the company</a>.</p>`);
+<h2>Business information</h2><p>${founder} <a href="/about">About TuneMind</a>.</p>`);

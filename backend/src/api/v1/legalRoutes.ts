@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 
-import { pageHead } from './websitePages';
+import { pageHead, operatorNotice } from './websitePages';
 
 const router = Router();
 
@@ -105,6 +105,7 @@ function renderLegalHtml(url: string, title: string, subtitle: string, sections:
       <h1>${title}</h1>
       <p class="subtitle">${subtitle}</p>
     </header>
+    <p>${operatorNotice} <a href="/about">Business information</a></p>
     ${sectionHtml}
     <footer>
       <a href="/">Home</a>
@@ -134,7 +135,7 @@ router.get('/privacy', (_req: Request, res: Response) => {
       [
         {
           heading: 'Listening and sign-in',
-          body: 'TuneMind Labs processes your account email, display name and sign-in provider. Linked music services can provide tokens, saved tracks, playlists and recent plays. With notification access, TuneMind reads media session data in the background, including song, artist, player, playback position and time. Music detection does not require audio recording. Phone Audio access lets you browse and play local music.'
+          body: 'Tunemind Technologies processes your account email, display name and sign-in provider. Linked music services can provide tokens, saved tracks, playlists and recent plays. With notification access, TuneMind reads media session data in the background, including song, artist, player, playback position and time. Music detection does not require audio recording. Phone Audio access lets you browse and play local music.'
         },
         {
           heading: 'Storage and sharing',
