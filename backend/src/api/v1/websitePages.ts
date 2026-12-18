@@ -62,7 +62,15 @@ const availability = () => process.env.TUNEMIND_PLAY_PRODUCTION_CONFIRMED === 't
   : 'The Android app has completed closed testing and has been submitted for production review. Public downloads are pending confirmation.';
 
 export function renderPublicWebsite() {
-  const plans = websitePlans();
+  return renderProductPage(websitePlans());
+}
+
+// The static site needs only the published figures, never payment credentials.
+type DisplayPlans = Record<WebsiteTier, {
+  amountKes: number;
+  allowance: { monthlyVoiceMinutesLimit: number; monthlyAgentLimit: number; monthlyForYouLimit: number };
+}>;
+export function renderProductPage(plans: DisplayPlans | null) {
   const paid = (tier: WebsiteTier, label: string) => {
     const plan = plans?.[tier];
     return `<article class="plan-card ${tier === 'PRO' ? 'featured' : ''}"><div><h3>${label}</h3>

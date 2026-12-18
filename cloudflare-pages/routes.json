@@ -1,0 +1,4 @@
+{
+  "routes": ["/", "/about", "/technology", "/contact", "/privacy", "/terms", "/cookies", "/refund-policy", "/delete-account"],
+  "images": ["flow.jpg", "activity.jpg", "history.jpg", "dna.jpg", "preview.jpg"]
+}

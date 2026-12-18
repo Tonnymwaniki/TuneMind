@@ -1,0 +1,4 @@
+{
+  "PRO": {"amountKes":249,"allowance":{"monthlyVoiceMinutesLimit":20,"monthlyAgentLimit":45,"monthlyForYouLimit":30}},
+  "ULTRA": {"amountKes":599,"allowance":{"monthlyVoiceMinutesLimit":75,"monthlyAgentLimit":150,"monthlyForYouLimit":45}}
+}
