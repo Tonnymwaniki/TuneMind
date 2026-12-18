@@ -34,6 +34,32 @@ class EventBufferRepositoryTest {
     fun tearDown() = database.close()
 
     @Test
+    fun playbackCheckpointsAreMonotonicAndNeverCreateAnotherPlay() = runBlocking {
+        val dao = database.crossAppLibraryDao()
+        dao.upsertLibraryTrack(CrossAppTrackEntity(
+            canonicalTrackKey = "key", trackId = "track", title = "Track", artist = "Artist",
+            playCount = 2, totalListenedMs = 75_000L
+        ))
+        dao.insertPlayLog(CrossAppPlayLogEntity(
+            playLogId = "session", canonicalTrackKey = "key", trackId = "track",
+            title = "Track", artist = "Artist", sourcePackage = "com.spotify.music",
+            sourceAppName = "Spotify", playedAtMs = 1_000, listenedMs = 15_000,
+            trackDurationMs = 60_000, syncedToCloud = true
+        ))
+        listOf(30_000L, 30_000L, 20_000L, 75_000L).forEach {
+            dao.checkpoint("session", it, 10_000L, 81_000L)
+        }
+        val play = dao.originalPlay("session")!!
+        assertEquals(60_000L, play.listenedMs)
+        assertEquals(1f, play.completionRatio, 0f)
+        assertEquals(false, play.syncedToCloud)
+        assertEquals(1, dao.spotifyCaptures(0, 100_000).size)
+        val track = dao.getTrackByKey("key")!!
+        assertEquals(2, track.playCount)
+        assertEquals(120_000L, track.totalListenedMs)
+    }
+
+    @Test
     fun persistsVersionedObservationAndIgnoresDuplicateEventId() = runBlocking {
         val observation = observation("same-event", eventTimeMs = 300L)
         repository.record(observation)
@@ -44,7 +70,10 @@ class EventBufferRepositoryTest {
         assertEquals("Track", saved.trackTitle)
         assertEquals(1, saved.schemaVersion)
         assertNotNull(saved.savedAtMs)
-        assertNull(saved.playbackStateCode)
+        assertEquals(observation.playbackStateCode, saved.playbackStateCode)
+        assertNull(saved.positionMs)
+        repository.record(observation.copy(eventId = "no-state", playbackStateCode = null))
+        assertNull(repository.observeRecent().first().first().playbackStateCode)
     }
 
     @Test

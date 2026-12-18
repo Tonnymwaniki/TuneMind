@@ -5,7 +5,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.data.supabase.SupabaseIntelligenceSyncManager
-import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,9 +14,7 @@ import kotlinx.coroutines.launch
 enum class OnboardingStep {
     WELCOME,
     AUTH_LOGIN,
-    MICROPHONE,
-    NOTIFICATION,
-    BATTERY,
+    PERMISSIONS,
     COMPLETE
 }
 
@@ -54,22 +51,15 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
         if (!session.isLoggedIn || !hasExplicitAccount || !session.hasCompletedAccountOnboarding) {
             return OnboardingStep.AUTH_LOGIN
         }
-        if (session.hasCompletedStartFlow) {
-            return OnboardingStep.COMPLETE
-        }
-        return evaluateRemainingPermissionStep(app)
+        return permissionStep(app)
     }
 
-    private fun evaluateRemainingPermissionStep(app: Application): OnboardingStep {
-        return when {
-            !PermissionUtils.hasMicrophonePermission(app) -> OnboardingStep.MICROPHONE
-            !PermissionUtils.hasNotificationListenerPermission(app) -> OnboardingStep.NOTIFICATION
-            !PermissionUtils.isIgnoringBatteryOptimizations(app) -> OnboardingStep.BATTERY
-            else -> {
-                authSessionManager.markStartFlowCompleted()
-                OnboardingStep.COMPLETE
-            }
-        }
+    private fun permissionStep(app: Application) = if (ListeningSetup.completed(app))
+        OnboardingStep.COMPLETE else OnboardingStep.PERMISSIONS
+
+    fun finishPermissions() {
+        ListeningSetup.finish(getApplication())
+        _currentStep.value = OnboardingStep.COMPLETE
     }
 
     /**
@@ -93,46 +83,7 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
                 SupabaseIntelligenceSyncManager.restoreUserAccountSnapshotFromCloud(app, force = true)
             }
         }
-        _currentStep.value = evaluateRemainingPermissionStep(app)
-    }
-
-    fun checkPermissions() {
-        val current = _currentStep.value
-        if (current == OnboardingStep.WELCOME || current == OnboardingStep.AUTH_LOGIN) {
-            authSessionManager.refreshSessionState()
-            return
-        }
-        val app = getApplication<Application>()
-        _currentStep.value = evaluateRemainingPermissionStep(app)
-    }
-
-    fun skipCurrentPermissionStep() {
-        val app = getApplication<Application>()
-        when (_currentStep.value) {
-            OnboardingStep.MICROPHONE -> {
-                if (!PermissionUtils.hasNotificationListenerPermission(app)) {
-                    _currentStep.value = OnboardingStep.NOTIFICATION
-                } else if (!PermissionUtils.isIgnoringBatteryOptimizations(app)) {
-                    _currentStep.value = OnboardingStep.BATTERY
-                } else {
-                    authSessionManager.markStartFlowCompleted()
-                    _currentStep.value = OnboardingStep.COMPLETE
-                }
-            }
-            OnboardingStep.NOTIFICATION -> {
-                if (!PermissionUtils.isIgnoringBatteryOptimizations(app)) {
-                    _currentStep.value = OnboardingStep.BATTERY
-                } else {
-                    authSessionManager.markStartFlowCompleted()
-                    _currentStep.value = OnboardingStep.COMPLETE
-                }
-            }
-            OnboardingStep.BATTERY -> {
-                authSessionManager.markStartFlowCompleted()
-                _currentStep.value = OnboardingStep.COMPLETE
-            }
-            else -> checkPermissions()
-        }
+        _currentStep.value = permissionStep(app)
     }
 
     fun resetToWelcome() {

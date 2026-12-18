@@ -301,7 +301,7 @@ fun SettingsScreen(
             SettingsPermissionRow(
                 title = "Background Battery",
                 description = if (isBatteryIgnored) {
-                    "TuneMind can track listening and sync in the background."
+                    "Android battery optimisation is off for TuneMind."
                 } else {
                     "Adjust this if Android pauses tracking while your screen is off."
                 },
@@ -311,6 +311,15 @@ fun SettingsScreen(
                 disabledLabel = "Optimized",
                 onClick = { vm.requestIgnoreBatteryOptimization(context) }
             )
+            if (PermissionUtils.hasXiaomiAutostart) {
+                StudioHairlineDivider()
+                SettingsPermissionRow(
+                    title = "Background autostart",
+                    description = "Allow TuneMind to restart after your phone clears it from memory.",
+                    isEnabled = false, disabledLabel = "Review", colors = colors,
+                    onClick = { PermissionUtils.openBackgroundLaunch(context) }
+                )
+            }
             }
 
             Spacer(modifier = Modifier.height(22.dp))

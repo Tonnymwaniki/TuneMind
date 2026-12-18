@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.tunemind.app.data.local.EventBufferRepository
 import com.tunemind.app.data.local.TuneMindDatabase
@@ -40,6 +41,13 @@ class TuneMindListenerService : NotificationListenerService() {
         instance = this
         Log.i(TAG, "Notification listener connected; ensuring shared media observer is active")
 
+        serviceScope.launch {
+            // Audio routing and sync are optional. Neither may block session registration.
+            runCatching { ListeningRecovery.schedule(applicationContext) }
+            if (listenerConnectedFlag && !checkAndRecover(applicationContext)) {
+                ListeningRecovery.request(applicationContext)
+            }
+        }
         serviceScope.launch(Dispatchers.IO) {
             if (!listenerConnectedFlag) return@launch
             try {
@@ -55,12 +63,6 @@ class TuneMindListenerService : NotificationListenerService() {
                 }
 
                 audioDeviceObserver = localAudioObserver
-                ensureObserverRunning(applicationContext)?.refreshSessions(force = true)
-                runCatching {
-                    TuneMindDatabase.getInstance(applicationContext)
-                        .healthAndLinksDao()
-                        .closeOpenGaps(System.currentTimeMillis())
-                }
 
                 SyncScheduler.schedule(applicationContext)
                 Log.i(TAG, "Background observers started & sync work scheduled")
@@ -70,10 +72,32 @@ class TuneMindListenerService : NotificationListenerService() {
         }
     }
 
+    private val lastMediaSignal = java.util.concurrent.atomic.AtomicLong(-5_000L)
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        // A media notification is a wake-up signal only. Never read notification text.
+        if (!listenerConnectedFlag || sbn.packageName == packageName ||
+            !sbn.notification.extras.containsKey(android.app.Notification.EXTRA_MEDIA_SESSION)) return
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastMediaSignal.get()
+        if (now - previous < 2_000L || !lastMediaSignal.compareAndSet(previous, now)) return
+        serviceScope.launch {
+            val observer = ensureObserverRunning(applicationContext)
+            observer?.refreshSessions(force = true)
+            if (observer?.isHealthy != true && NotificationAccess.isEnabled(applicationContext)) {
+                ListeningRecovery.request(applicationContext)
+            }
+        }
+    }
+
     override fun onListenerDisconnected() {
         listenerConnectedFlag = false
         audioDeviceObserver?.stop()
         audioDeviceObserver = null
+        if (instance != null && instance !== this) {
+            super.onListenerDisconnected()
+            return
+        }
         isConnected = false
         instance = null
         val accessStillGranted = NotificationAccess.isEnabled(applicationContext)
@@ -100,26 +124,34 @@ class TuneMindListenerService : NotificationListenerService() {
             }
         }
         if (!accessStillGranted) {
+            ListeningRecovery.disable(applicationContext)
             emitObservationStop()
             stopSharedObserver()
         } else {
             // Keep shared process-level MediaSessionObserver running while asking Android to rebind
             // (crucial on Xiaomi/HyperOS/Android 14 where the OS transiently unbinds listener services).
             requestRebindThrottled(applicationContext)
+            ListeningRecovery.request(applicationContext)
         }
         Log.i(TAG, "Notification listener disconnected (accessStillGranted=$accessStillGranted)")
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
+        val wasBound = instance === this
         listenerConnectedFlag = false
         audioDeviceObserver?.stop()
         audioDeviceObserver = null
-        isConnected = false
-        instance = null
+        if (wasBound) {
+            isConnected = false
+            instance = null
+        }
         if (!NotificationAccess.isEnabled(applicationContext)) {
+            ListeningRecovery.disable(applicationContext)
             emitObservationStop()
             stopSharedObserver()
+        } else if (wasBound) {
+            ListeningRecovery.request(applicationContext)
         }
         serviceScope.cancel()
         super.onDestroy()
@@ -205,7 +237,7 @@ class TuneMindListenerService : NotificationListenerService() {
         private var sharedObserver: MediaSessionObserver? = null
 
         @Volatile
-        private var lastRebindAttemptElapsedMs: Long = 0L
+        private var lastRebindAttemptElapsedMs: Long = -REBIND_COOLDOWN_MS
 
         @Volatile
         private var cachedDbInstance: TuneMindDatabase? = null
@@ -263,7 +295,15 @@ class TuneMindListenerService : NotificationListenerService() {
             if (com.tunemind.app.media.MediaAdvertisementFilter.matches(
                     observation.trackTitle, observation.trackArtist, observation.sourcePackage, observation.trackId
                 )) return
-            getRepository(appContext).record(observation)
+            val diagnostics = com.tunemind.app.domain.health.ListeningPipelineDiagnostics
+            diagnostics.recordObservationReceived()
+            try {
+                getRepository(appContext).record(observation)
+                diagnostics.recordLocalWriteSuccess()
+            } catch (error: Exception) {
+                diagnostics.recordLocalWriteFailure()
+                Log.e(TAG, "Could not queue playback event", error)
+            }
             com.tunemind.app.data.local.CrossAppPlayRecorder.getInstance(appContext)
                 .onObservation(observation)
             sharedScope.launch {
@@ -325,16 +365,22 @@ class TuneMindListenerService : NotificationListenerService() {
             return isObserverActive(appCtx)
         }
 
-        /**
-         * Returns true when either the Android NotificationListenerService binder is connected
-         * OR our resilient process-level MediaSessionObserver is actively running with permission.
-         */
+        suspend fun checkAndRecover(context: Context): Boolean {
+            val ctx = context.applicationContext
+            val previouslyHealthy = sharedObserver?.isHealthy == true
+            val observer = ensureObserverRunning(ctx) ?: return false
+            observer.recoverIfNeeded()
+            val healthy = observer.isHealthy
+            runCatching { ListeningRecovery.reconcile(ctx, healthy, !previouslyHealthy) }.onFailure {
+                Log.w(TAG, "Could not update coverage", it)
+            }
+            return healthy
+        }
+
         fun isObserverActive(context: Context): Boolean {
             val appCtx = context.applicationContext
             if (!NotificationAccess.isEnabled(appCtx)) return false
-            if (isConnected) return true
-            val obs = ensureObserverRunning(appCtx)
-            return obs?.isStarted == true
+            return sharedObserver?.isHealthy == true
         }
 
         /**
@@ -360,7 +406,9 @@ class TuneMindListenerService : NotificationListenerService() {
                     val obs = recheck ?: MediaSessionObserver(appCtx, sharedScope) { observation ->
                         persistObservation(appCtx, observation)
                     }.also { sharedObserver = it }
-                    obs.start()
+                    if (!obs.start() && NotificationAccess.isEnabled(appCtx)) {
+                        ListeningRecovery.request(appCtx)
+                    }
                     obs
                 }
             }

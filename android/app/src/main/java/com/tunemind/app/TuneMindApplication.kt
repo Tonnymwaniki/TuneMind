@@ -79,6 +79,7 @@ class TuneMindApplication : Application(), ImageLoaderFactory {
         // Bind user ID + ensure media observer is alive + pre-warm Render instance off the main thread
         Thread {
             runCatching {
+                com.tunemind.app.service.ListeningRecovery.schedule(applicationContext)
                 com.tunemind.app.service.TuneMindListenerService.ensureObserverRunning(applicationContext)
                 com.tunemind.app.domain.wrap.WrapInstallReferrerTracker.checkOnceAsync(applicationContext)
             }

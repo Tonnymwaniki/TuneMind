@@ -626,11 +626,6 @@ class TuneMindViewModel : ViewModel() {
         if (serviceSnap?.isAdvertisement == true) {
             playbackInterruptedAt.merge(serviceSnap.packageName, nowMs, ::maxOf)
         }
-        if (serviceSnap != null && !serviceSnap.isAdvertisement && serviceSnap.title.isNotBlank()) {
-            AppHolder.context?.let { ctx ->
-                CrossAppPlayRecorder.getInstance(ctx).onLiveSnapshotHeartbeat(serviceSnap)
-            }
-        }
         val cachedSnap = latestLiveSnapshot?.takeIf {
             !it.isAdvertisement && (nowMs - latestLiveSnapshotWallMs) < 12 * 60 * 1000L &&
                 latestLiveSnapshotWallMs > (playbackInterruptedAt[it.packageName] ?: 0L)
@@ -821,7 +816,7 @@ class TuneMindViewModel : ViewModel() {
                 return
             }
 
-            if (!incomingSnap.isAdvertisement && incomingSnap.title.isNotBlank()) {
+            if (incomingSnap.packageName == appPkg && !incomingSnap.isAdvertisement && incomingSnap.title.isNotBlank()) {
                 AppHolder.context?.let { ctx ->
                     CrossAppPlayRecorder.getInstance(ctx).onLiveSnapshotHeartbeat(incomingSnap)
                 }

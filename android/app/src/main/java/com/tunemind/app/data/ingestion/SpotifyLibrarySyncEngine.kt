@@ -2,6 +2,12 @@ package com.tunemind.app.data.ingestion
 
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
+import com.tunemind.app.data.auth.TuneMindAccountStorage
+import com.tunemind.app.domain.voice.AgentSettingsStore
+import com.tunemind.app.service.ListeningPolicy
+import com.tunemind.app.service.ListeningRecovery
+import com.tunemind.app.service.NotificationAccess
 import com.tunemind.app.data.local.ArtistProfileCacheEntity
 import com.tunemind.app.data.local.CrossAppPlayLogEntity
 import com.tunemind.app.data.local.CrossAppTrackEntity
@@ -224,7 +230,8 @@ object SpotifyLibrarySyncEngine {
             // DATA INTEGRITY RULE: Never invent fake play counts (`seedPlayCountIfNew = 0` always!).
             // Only real timestamped Spotify Recently Played events create idempotent verified play logs.
             _syncState.value = _syncState.value.copy(progressMessage = "Syncing recent plays & top artists...")
-            val (recentTracks, recentScopeMissing) = SpotifyPremiumConnectManager.fetchRecentlyPlayedTracks(appCtx, limit = 50)
+            val (recentRaw, recentScopeMissing) = SpotifyPremiumConnectManager.fetchRecentlyPlayedTracks(appCtx, limit = 50)
+            val recentTracks = recentRaw.filter { eligible(appCtx, it) }
             if (recentTracks.isNotEmpty()) {
                 mergeTracksIntoCrossAppLibrary(
                     dao = crossAppDao,
@@ -426,11 +433,45 @@ object SpotifyLibrarySyncEngine {
         }
     }
 
+    private fun eligible(ctx: Context, track: SpotifySyncedTrack): Boolean =
+        !AgentSettingsStore.isPrivateSessionEnabled(ctx) &&
+            track.addedAtMs > ListeningRecovery.excludedThrough(ctx) &&
+            track.spotifyId.isNotBlank() && track.title.isNotBlank() &&
+            !com.tunemind.app.media.MediaAdvertisementFilter.matches(track.title, track.artist,
+                SpotifyMusicProvider.SPOTIFY_PACKAGE, track.spotifyUri)
+
+    /** Use only an already linked, previously synced account. Never initiate OAuth here. */
+    internal suspend fun recoverGaps(ctx: Context, partition: String,
+        gaps: List<com.tunemind.app.domain.health.ObservationGapEntity>, cutoff: Long): Boolean {
+        fun allowed() = partition == TuneMindAccountStorage.resolveActivePartitionKey(ctx) &&
+            NotificationAccess.isEnabled(ctx) && !AgentSettingsStore.isPrivateSessionEnabled(ctx) &&
+            SpotifyPremiumConnectManager.isConnected(ctx)
+        if (!allowed() || TuneMindAccountStorage.getUserPrefs(ctx, PREFS_NAME).getLong(KEY_LAST_SYNC_MS, 0L) <= 0L) return true
+        if (!syncRunning.compareAndSet(false, true)) return false
+        try {
+            val db = TuneMindDatabase.getInstance(ctx)
+            val (recent, scopeMissing) = SpotifyPremiumConnectManager.fetchRecentlyPlayedTracks(ctx)
+            if (scopeMissing || !allowed()) return true
+            if (recent.isEmpty()) return false
+            val tracks = recent.filter { track ->
+                eligible(ctx, track) && gaps.any { ListeningPolicy.inGap(track.addedAtMs, it.startMs, it.endMs, cutoff) }
+            }
+            if (tracks.isNotEmpty()) db.withTransaction {
+                if (!allowed() || db !== TuneMindDatabase.getInstance(ctx)) return@withTransaction
+                val dao = db.crossAppLibraryDao()
+                mergeTracksIntoCrossAppLibrary(dao, tracks, false, 0)
+                recordIdempotentSpotifyRecentPlays(dao, tracks)
+            }
+            return true
+        } finally {
+            syncRunning.set(false)
+        }
+    }
+
     private suspend fun recordIdempotentSpotifyRecentPlays(
         dao: com.tunemind.app.data.local.CrossAppLibraryDao,
         recentTracks: List<SpotifySyncedTrack>
     ) {
-        val existingLogIds = dao.getPlayLogsOnce(1500).map { it.playLogId }.toHashSet()
         val spotifyPkg = SpotifyMusicProvider.SPOTIFY_PACKAGE
         val touchedKeys = mutableSetOf<String>()
 
@@ -439,9 +480,15 @@ object SpotifyLibrarySyncEngine {
             val key = TrackIdentityResolver.buildNormalizedMatchKey(st.title, st.artist)
             if (key.isBlank()) return@forEach
             val deterministicId = "sp_recent_${st.spotifyId}_${st.addedAtMs}"
-            if (existingLogIds.contains(deterministicId)) return@forEach
-
-            val durMs = st.durationMs.coerceAtLeast(30_000L)
+            if (dao.originalPlay(deterministicId) != null) return@forEach
+            val captured = dao.spotifyCaptures(st.addedAtMs - 930_000L, st.addedAtMs + 30_000L)
+            if (captured.any { local ->
+                    ListeningPolicy.overlapsCapture(st.addedAtMs, local.playedAtMs, local.trackDurationMs) &&
+                        (local.trackId == st.spotifyUri || local.canonicalTrackKey == key ||
+                            com.tunemind.app.domain.memory.ListeningPlayDeduplicator.isSameTrack(
+                                local.title, local.artist, null, st.title, st.artist, null))
+                }) return@forEach
+            val durMs = st.durationMs.coerceAtLeast(0L)
             dao.insertPlayLog(
                 CrossAppPlayLogEntity(
                     playLogId = deterministicId,
@@ -453,14 +500,15 @@ object SpotifyLibrarySyncEngine {
                     sourcePackage = spotifyPkg,
                     sourceAppName = "Spotify",
                     playedAtMs = st.addedAtMs,
-                    listenedMs = durMs,
+                    // Spotify reports a play timestamp, not measured seconds or completion.
+                    listenedMs = 0L,
                     trackDurationMs = durMs,
-                    completionRatio = 1.0f,
+                    completionRatio = 0f,
+                    importBatchId = "spotify_recent",
                     wasSkipped = false,
                     syncedToCloud = false
                 )
             )
-            existingLogIds.add(deterministicId)
             touchedKeys.add(key)
         }
 

@@ -242,6 +242,10 @@ object AgentSettingsStore {
 
     fun setPrivateSessionEnabled(context: Context, enabled: Boolean) {
         ensureLoaded(context)
+        if (enabled != _privateSessionEnabled.value) {
+            com.tunemind.app.service.ListeningRecovery.excludeThroughNow(context)
+            com.tunemind.app.data.local.CrossAppPlayRecorder.getInstance(context).resetInMemoryState()
+        }
         prefs(context).edit().putBoolean(KEY_PRIVATE_SESSION, enabled).apply()
         _privateSessionEnabled.value = enabled
     }

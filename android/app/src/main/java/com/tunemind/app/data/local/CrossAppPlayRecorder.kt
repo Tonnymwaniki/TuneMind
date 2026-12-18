@@ -42,6 +42,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
     private val visualRepo: UniversalMusicVisualRepository by lazy { UniversalMusicVisualRepository.getInstance(appContext) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    internal data class ResumePoint(val id: String, val listened: Long, val measured: Long)
+
     internal data class ActiveSessionState(
         var canonicalKey: String,
         var trackId: String,
@@ -63,6 +65,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         var isExplicitReplay: Boolean = false,
         val playLogId: String = UUID.randomUUID().toString(),
         var measurement: PlaybackObservation? = null,
+        @Volatile var resumePoint: ResumePoint? = null,
+        var lastCheckpointMs: Long = 0L,
         var measuredMs: Long = 0L
     )
 
@@ -76,6 +80,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
     @Volatile
     private var backfillChecked = false
 
+    @Synchronized
     fun resetInMemoryState() {
         pendingFlushJobs.values.forEach { it.cancel() }
         pendingFlushJobs.clear()
@@ -87,7 +92,9 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         backfillChecked = false
     }
 
+    @Synchronized
     fun onLiveSnapshotHeartbeat(snap: ActivePlaybackSnapshot) {
+        if (AgentSettingsStore.isPrivateSessionEnabled(appContext)) return
         if (snap.isAdvertisement || MediaAdvertisementFilter.matches(snap.title, snap.artist, snap.packageName)) return
         val pkg = snap.packageName.trim().takeIf { it.isNotEmpty() } ?: "unknown_player"
         val cleanTitle = snap.title.trim().takeIf { it.isNotEmpty() }
@@ -160,23 +167,31 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
             // pause callback can never credit elapsed time to a paused track.
             if (pkg != appContext.packageName) {
                 val liveObserver = com.tunemind.app.service.TuneMindListenerService.activeObserver(appContext)
-                if (liveObserver != null && liveObserver.isStarted && !liveObserver.isPlaying(pkg)) {
+                val live = liveObserver?.getActivePlaybackSnapshot(pkg)
+                if (live == null || live.packageName != pkg || !live.isPlaying || live.isAdvertisement ||
+                    !live.title.trim().equals(current.title.trim(), ignoreCase = true)) {
                     current.lastStateCode = PlaybackState.STATE_PAUSED
                     return@launch
                 }
             }
-            val nowMs = System.currentTimeMillis()
-            val extra = (nowMs - current.lastEventAtMs).coerceIn(0L, MAX_DELTA_MS)
-            current.activeDwellMs += extra
-            current.lastEventAtMs = nowMs
-            val estimatedListened = verifiedListenedMs(current)
-            if (qualifiesAsVerifiedPlay(estimatedListened, current.durationMs)) {
-                current.flushedAsPlay = true
-                persistVerifiedSessionAsync(current, isCompletion = false)
+            synchronized(this@CrossAppPlayRecorder) {
+                if (current !== activeByPackage[pkg] || current.flushedAsPlay ||
+                    current.lastStateCode != PlaybackState.STATE_PLAYING ||
+                    AgentSettingsStore.isPrivateSessionEnabled(appContext)) return@launch
+                val nowMs = System.currentTimeMillis()
+                val extra = (nowMs - current.lastEventAtMs).coerceIn(0L, MAX_DELTA_MS)
+                current.activeDwellMs += extra
+                current.lastEventAtMs = nowMs
+                val estimatedListened = verifiedListenedMs(current)
+                if (qualifiesAsVerifiedPlay(estimatedListened, current.durationMs)) {
+                    current.flushedAsPlay = true
+                    persistVerifiedSessionAsync(current, isCompletion = false)
+                }
             }
         }
     }
 
+    @Synchronized
     fun interruptPlayback(source: String?, atMs: Long) {
         val pkg = source?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown_player"
         lastInterruptionByPackage.merge(pkg, atMs, ::maxOf)
@@ -197,6 +212,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun onObservation(obs: PlaybackObservation) {
         if (AgentSettingsStore.isPrivateSessionEnabled(appContext)) return
         if (obs.observerSessionId == "spotify_web_api_ingestion") return
@@ -252,6 +268,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         val isPlayingNow = stateCode == PlaybackState.STATE_PLAYING
 
         val prev = activeByPackage[pkg]
+        // Room writes and controller callbacks can complete after a newer live snapshot.
+        if (prev != null && obs.eventTimeMs < prev.lastEventAtMs) return
         val sameTrack = prev != null &&
             ListeningPlayDeduplicator.isSameTrack(prev.title, prev.artist, null, title, artist, null)
         val transition = if (prev != null) {
@@ -317,7 +335,9 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                 } else {
                     pendingFlushJobs.remove(pkg)?.cancel()
                 }
-            } else if (prev.everObservedPlaying && estimatedListened > MIN_VERIFIED_PLAY_MS) {
+            } else if (prev.everObservedPlaying && estimatedListened > MIN_VERIFIED_PLAY_MS &&
+                (!isPlayingNow || estimatedListened - prev.lastCheckpointMs >= 15_000L)) {
+                prev.lastCheckpointMs = estimatedListened
                 updateSessionDurationDeltaAsync(prev, estimatedListened)
             }
         } else {
@@ -529,6 +549,15 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                             gapFromLatestMs <= RESUME_DEDUPE_WINDOW_MS
                         if (isWithinMergeWindow || isMidTrackResumeAfterRestart) {
                             shouldIncrementCount = false
+                            // Add only the newly observed interval, never time during downtime.
+                            if (isMidTrackResumeAfterRestart && latestSameTrack.importBatchId == null &&
+                                !latestSameTrack.playLogId.startsWith("sp_recent_")) {
+                                val point = ResumePoint(latestSameTrack.playLogId, latestSameTrack.listenedMs,
+                                    latestSameTrack.measuredPlaybackMs ?: 0L)
+                                session.resumePoint = point
+                                recordingDao.checkpoint(point.id, point.listened + listenedMs,
+                                    point.measured + session.measuredMs, session.lastEventAtMs)
+                            }
                         }
                     }
                 }
@@ -589,7 +618,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                     com.tunemind.app.data.supabase.SupabaseIntelligenceSyncManager
                         .triggerRelationalTrackCardsSyncAsync(appContext)
                 }
-                Log.i(TAG, "✅ Permanent library recorded '$session.title' (${appName}) [completion=$isCompletion]")
+                Log.i(TAG, "Library update ($appName) newPlay=$shouldIncrementCount resumed=${session.resumePoint != null} completion=$isCompletion")
             }.onFailure { err ->
                 Log.w(TAG, "CrossAppPlayRecorder persist warning: ${err.message}")
             }
@@ -601,15 +630,13 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         val measuredMs = session.measuredMs
         scope.launch {
             runCatching {
-                if (measuredMs > 0) recordingDao.updateMeasuredPlayback(session.playLogId, measuredMs)
-                val existing = recordingDao.getTrackByKey(session.canonicalKey) ?: return@launch
-                recordingDao.upsertLibraryTrack(
-                    existing.copy(
-                        totalListenedMs = maxOf(existing.totalListenedMs, totalListenedMs),
-                        lastPlayedAtMs = maxOf(existing.lastPlayedAtMs, session.lastEventAtMs),
-                        updatedAtMs = System.currentTimeMillis()
-                    )
-                )
+                val point = session.resumePoint
+                recordingDao.checkpoint(point?.id ?: session.playLogId,
+                    totalListenedMs + (point?.listened ?: 0L),
+                    measuredMs + (point?.measured ?: 0L), session.lastEventAtMs)
+            }.onFailure {
+                com.tunemind.app.domain.health.ListeningPipelineDiagnostics.recordLocalWriteFailure()
+                Log.w(TAG, "Could not checkpoint playback", it)
             }
         }
     }

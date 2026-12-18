@@ -117,13 +117,31 @@ class MediaSessionObserver(
 
     /** True when callbacks are registered and media-session access is active. */
     val isStarted: Boolean get() = started
+    @Volatile private var registrationFailed = false
+    val isHealthy: Boolean get() = com.tunemind.app.service.ListeningPolicy.healthy(
+        started, !registrationFailed, callbackThread?.isAlive == true, watchdogJob?.isActive == true,
+        SystemClock.elapsedRealtime() - lastRefreshElapsedMs
+    )
+
+    @Synchronized
+    fun recoverIfNeeded() {
+        if (started && (callbackThread?.isAlive != true || watchdogJob?.isActive != true)) stop()
+        refreshSessions(force = true)
+        if (!isHealthy && hasNotificationAccess()) {
+            stop()
+            start()
+        }
+    }
 
     private val activeSessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { active ->
-        lastRefreshElapsedMs = SystemClock.elapsedRealtime()
-        reconcile(active.orEmpty())
+        runCatching { reconcile(active.orEmpty()) }.onFailure {
+            registrationFailed = true
+            Log.w(TAG, "Media session callback failed", it)
+        }
     }
 
     /** Starts observing. Returns false when the caller should schedule a retry. */
+    @Synchronized
     fun start(): Boolean {
         if (started) return true
         if (!hasNotificationAccess()) {
@@ -506,14 +524,18 @@ class MediaSessionObserver(
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
             while (isActive && started) {
-                val intervalMs = if (isPlayingOrBuffering()) WATCHDOG_ACTIVE_MS else WATCHDOG_IDLE_MS
+                val intervalMs = if (runCatching { isPlayingOrBuffering() }.getOrDefault(false)) WATCHDOG_ACTIVE_MS else WATCHDOG_IDLE_MS
                 delay(intervalMs)
                 if (!started) break
                 runCatching { refreshSessions(force = true) }
+                if (started && !isHealthy) {
+                    com.tunemind.app.service.ListeningRecovery.request(appContext)
+                }
             }
         }
     }
 
+    @Synchronized
     fun refreshSessions(force: Boolean = false) {
         if (!started) {
             start()
@@ -523,15 +545,16 @@ class MediaSessionObserver(
         if (!force && (now - lastRefreshElapsedMs) < REFRESH_COOLDOWN_MS) {
             return
         }
-        lastRefreshElapsedMs = now
         try {
             val active = manager?.getActiveSessions(listenerComponent).orEmpty()
             reconcile(active)
         } catch (e: Exception) {
+            registrationFailed = true
             Log.w(TAG, "refreshSessions error: ${e.message}")
         }
     }
 
+    @Synchronized
     fun stop() {
         watchdogJob?.cancel()
         watchdogJob = null
@@ -560,6 +583,7 @@ class MediaSessionObserver(
 
     private fun hasNotificationAccess(): Boolean = NotificationAccess.isEnabled(appContext)
 
+    @Synchronized
     private fun reconcile(activeControllers: List<MediaController>) {
         if (!started || !hasNotificationAccess()) {
             stop()
@@ -643,6 +667,8 @@ class MediaSessionObserver(
             }
         }
 
+        registrationFailed = synchronized(controllersLock) { !controllers.keys.containsAll(activeByToken.keys) }
+        lastRefreshElapsedMs = SystemClock.elapsedRealtime()
         val removedAny = removedEntries.isNotEmpty()
         removedEntries.forEach { entry ->
             runCatching { entry.controller.unregisterCallback(entry.callback) }
@@ -696,6 +722,12 @@ class MediaSessionObserver(
             val topMeta = bestEntry.controller.metadata
             if (!isExcludedSource(topSrc) && !isWebOrNonMusic(topMeta, topSrc)) {
                 val snap = buildSnapshotFromController(bestEntry)
+                // Session progress must survive the entire UI going away. Use the same
+                // filtered snapshot as Now Playing, never a cached notification title.
+                if (snap.isPlaying && !snap.isAdvertisement && snap.title.isNotBlank()) {
+                    com.tunemind.app.data.local.CrossAppPlayRecorder.getInstance(appContext)
+                        .onLiveSnapshotHeartbeat(snap)
+                }
                 val snapKey = "${snap.packageName}|${snap.title}|${snap.artist}|${snap.isPlaying}|${snap.playbackStateCode}|${snap.isAdvertisement}"
                 if (snapKey != lastDispatchedSnapshotKey || snap.isPlaying || bestEntry.controller.sessionToken != previousTopToken || removedAny) {
                     lastDispatchedSnapshotKey = snapKey

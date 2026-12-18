@@ -186,7 +186,8 @@ open class MainActivity : ComponentActivity() {
                     }
 
                     var hasCompletedLaunchStartFlow by rememberSaveable {
-                        mutableStateOf(authSession.hasCompletedStartFlow)
+                        mutableStateOf(authSession.hasCompletedStartFlow &&
+                            com.tunemind.app.ui.onboarding.ListeningSetup.completed(context))
                     }
                     var hasPassedLaunchOnboardingGate by rememberSaveable {
                         mutableStateOf(!ALWAYS_SHOW_ONBOARDING_AFTER_SPLASH_FOR_TESTING)
@@ -1222,12 +1223,6 @@ open class MainActivity : ComponentActivity() {
                 )
             }
         }
-        val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-            contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-        ) {
-            playerPrefs.edit().putBoolean("prompted_post_notifications", true).apply()
-        }
-
         var stalledRecoveryAttempt by remember {
             mutableStateOf<com.tunemind.app.provider.MusicPlayerAutoLauncher.StalledPlaybackAttempt?>(null)
         }
@@ -1277,15 +1272,6 @@ open class MainActivity : ComponentActivity() {
             vm.setUiForegroundActive(true)
             withContext(Dispatchers.IO) {
                 hasNotificationListenerAccess = PermissionUtils.hasNotificationListenerPermission(context)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                !PermissionUtils.hasPostNotificationsPermission(context) &&
-                !playerPrefs.getBoolean("prompted_post_notifications", false)
-            ) {
-                playerPrefs.edit().putBoolean("prompted_post_notifications", true).apply()
-                runCatching {
-                    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                }
             }
         }
 

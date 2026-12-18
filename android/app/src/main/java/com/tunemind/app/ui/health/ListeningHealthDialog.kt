@@ -85,6 +85,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.tunemind.app.service.ListeningPolicy
+import com.tunemind.app.service.ListeningRecovery
+
+private fun relativeCheck(time: Long?): String = if (time == null || time <= 0L) "No record yet"
+    else android.text.format.DateUtils.getRelativeTimeSpanString(time, System.currentTimeMillis(),
+        android.text.format.DateUtils.MINUTE_IN_MILLIS).toString()
 
 private data class ObservedPlayerDiagnostic(
     val packageName: String,
@@ -123,7 +129,7 @@ private suspend fun loadListeningHealthData(context: Context): HealthScreenData 
     val earliestMs = logs.minOfOrNull { it.playedAtMs }
     val incompleteCount = logs.count { it.title.isBlank() || it.artist.isBlank() || it.artist.equals("Unknown Artist", ignoreCase = true) }
     val manualCount = logs.count { it.importBatchId == "manual_user_entry" }
-    val pendingSync = logs.count { !it.syncedToCloud }
+    val pendingSync = logs.count { !it.syncedToCloud && it.importBatchId == null }
 
     val players = logs
         .filter { it.sourcePackage.isNotBlank() }
@@ -145,7 +151,8 @@ private suspend fun loadListeningHealthData(context: Context): HealthScreenData 
     val status = ListeningHealthEngine.resolveObserverStatus(
         hasNotificationAccess = hasNotif,
         isListenerConnected = isConnected,
-        hasActiveMediaSession = activeSnap != null,
+        hasActiveMediaSession = isConnected && activeSnap?.isPlaying == true && !activeSnap.isAdvertisement &&
+            !AgentSettingsStore.isPrivateSessionEnabled(context),
         isBatteryOptimizationIgnored = batteryIgnored,
         hasRecentStorageFailure = ListeningPipelineDiagnostics.localWritesFailed.get() > 0,
     )
@@ -155,10 +162,9 @@ private suspend fun loadListeningHealthData(context: Context): HealthScreenData 
         hasNotificationAccess = hasNotif,
         isListenerConnected = isConnected,
         isBatteryOptimizationIgnored = batteryIgnored,
-        activeSessionPackage = activeSnap?.packageName,
+        activeSessionPackage = activeSnap?.takeIf { it.isPlaying && !it.isAdvertisement }?.packageName,
         activeSessionTitlePresent = !activeSnap?.title.isNullOrBlank(),
-        lastObservationAtMs = ListeningPipelineDiagnostics.lastObservationAtMs.get().takeIf { it > 0L }
-            ?: logs.maxOfOrNull { it.playedAtMs },
+        lastObservationAtMs = logs.firstOrNull { it.importBatchId == null && !it.playLogId.startsWith("sp_recent_") }?.playedAtMs,
         totalLocalPlays = logs.size,
         eventQueueCount = eventQueueCount,
         eventQueueCapacity = EventBufferRepository.MAX_OBSERVATIONS,
@@ -256,12 +262,31 @@ fun ListeningHealthDialog(
                 HealthMetricRow(
                     "Listener Service",
                     when {
-                        TuneMindListenerService.isConnected -> "Connected"
-                        snap.isListenerConnected -> "Connected (Active Observer)"
+                        TuneMindListenerService.isConnected && snap.isListenerConnected -> "Connected"
+                        TuneMindListenerService.isConnected -> "Observer unavailable"
+                        snap.isListenerConnected -> "Observer active · reconnecting"
                         else -> "Disconnected"
                     },
-                    if (snap.isListenerConnected) green else amber
+                    if (snap.isListenerConnected && TuneMindListenerService.isConnected) green else amber
                 )
+                if (AgentSettingsStore.isPrivateSessionEnabled(context)) {
+                    Text("Private session is on. Listening history is paused.", color = amber, fontSize = 13.sp)
+                }
+                HealthMetricRow("Last local play", relativeCheck(snap.lastObservationAtMs), theme.primaryText)
+                HealthMetricRow("Background check", relativeCheck(ListeningRecovery.lastCheck(context)), theme.primaryText)
+                val restored = ListeningRecovery.lastCheck(context, restored = true)
+                if (restored > 0) HealthMetricRow("Tracking resumed", relativeCheck(restored), theme.primaryText)
+                if (!snap.isBatteryOptimizationIgnored || !TuneMindListenerService.isConnected ||
+                    loaded.gaps.any { it.category == "PROCESS_RESTART" }) {
+                    ListeningPolicy.guidance(Build.MANUFACTURER)?.let { hint ->
+                        Text(hint, color = theme.secondaryText, fontSize = 12.sp)
+                    }
+                }
+                if (PermissionUtils.hasXiaomiAutostart) {
+                    OutlinedButton(onClick = { PermissionUtils.openBackgroundLaunch(context) }) {
+                        Text("Review background autostart", color = amber, fontSize = 12.sp)
+                    }
+                }
                 HealthMetricRow("Battery Optimisation", if (snap.isBatteryOptimizationIgnored) "Unrestricted" else "Restricted", if (snap.isBatteryOptimizationIgnored) green else amber)
                 HealthMetricRow(
                     "Active Media Session",
@@ -283,11 +308,7 @@ fun ListeningHealthDialog(
                     if (!snap.isBatteryOptimizationIgnored) {
                         OutlinedButton(
                             onClick = {
-                                runCatching {
-                                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                                    intent.setData(Uri.parse("package:${context.packageName}"))
-                                    context.startActivity(intent)
-                                }
+                                PermissionUtils.openBatteryOptimizationSettings(context)
                             },
                             border = BorderStroke(1.dp, amber.copy(alpha = 0.5f)),
                             shape = RoundedCornerShape(12.dp),
@@ -355,7 +376,7 @@ fun ListeningHealthDialog(
                             val dbCount = withContext(Dispatchers.IO) {
                                 runCatching { TuneMindDatabase.getInstance(context).crossAppLibraryDao().getPlayLogsOnce(5).size }.getOrDefault(-1)
                             }
-                            results += "Local Storage" to if (dbCount >= 0) "Passed (Room DB writable)" else "Failed"
+                            results += "Local Storage" to if (dbCount >= 0) "History readable" else "Read failed"
                             results += "Synchronisation" to if (snap.isCloudSyncEnabled) "Enabled (Signed-in account)" else "Disabled by user (Local-only mode)"
                             testSteps = results.toList()
                             testRunning = false

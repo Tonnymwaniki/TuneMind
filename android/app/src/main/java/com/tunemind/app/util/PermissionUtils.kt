@@ -17,6 +17,16 @@ import com.tunemind.app.service.NotificationAccess
 import com.tunemind.app.service.TuneMindListenerService
 
 object PermissionUtils {
+    val hasXiaomiAutostart: Boolean
+        get() = Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco") ||
+            Build.BRAND.lowercase() in setOf("xiaomi", "redmi", "poco")
+
+    fun backgroundLaunchIntent() = Intent("miui.intent.action.OP_AUTO_START")
+        .setPackage("com.miui.securitycenter")
+
+    fun openBackgroundLaunch(context: Context) = startFirstResolvableActivity(
+        context, backgroundLaunchIntent(), getAppDetailsSettingsIntent(context)
+    )
 
     fun findActivity(context: Context): Activity? {
         var current: Context? = context

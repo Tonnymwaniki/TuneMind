@@ -122,6 +122,33 @@ interface CrossAppLibraryDao {
         deletePlayRows()
     }
 
+    @Query("""SELECT * FROM cross_app_play_log WHERE source_package IN ('com.spotify.music','com.spotify.lite')
+        AND played_at_ms BETWEEN :fromMs AND :toMs AND play_log_id NOT LIKE 'sp_recent_%'""")
+    suspend fun spotifyCaptures(fromMs: Long, toMs: Long): List<CrossAppPlayLogEntity>
+
+    @Query("SELECT * FROM cross_app_play_log WHERE play_log_id = :id LIMIT 1")
+    suspend fun originalPlay(id: String): CrossAppPlayLogEntity?
+
+    @Query("""UPDATE cross_app_play_log SET listened_ms = :elapsed,
+        completion_ratio = MIN(1.0, :elapsed * 1.0 / MAX(1, track_duration_ms)),
+        synced_to_cloud = 0 WHERE play_log_id = :id AND listened_ms < :elapsed""")
+    suspend fun advancePlay(id: String, elapsed: Long): Int
+
+    @Query("""UPDATE cross_app_track_library SET total_listened_ms = total_listened_ms + :delta,
+        last_played_at_ms = MAX(last_played_at_ms, :at), updated_at_ms = :at
+        WHERE canonical_track_key = :key""")
+    suspend fun advanceTrack(key: String, delta: Long, at: Long)
+
+    @Transaction
+    suspend fun checkpoint(id: String, elapsed: Long, measured: Long, at: Long) {
+        val play = originalPlay(id) ?: return
+        val capped = elapsed.coerceAtMost(play.trackDurationMs)
+        if (capped > play.listenedMs && advancePlay(id, capped) == 1) {
+            advanceTrack(play.canonicalTrackKey, capped - play.listenedMs, at)
+        }
+        if (measured > (play.measuredPlaybackMs ?: 0L)) updateMeasuredPlayback(id, measured)
+    }
+
     @Query("UPDATE cross_app_play_log SET measured_playback_ms = MAX(COALESCE(measured_playback_ms, 0), :durationMs) WHERE play_log_id = :id")
     suspend fun updateMeasuredPlayback(id: String, durationMs: Long)
 

@@ -1,10 +1,6 @@
 package com.tunemind.app.ui.onboarding
 
-import android.Manifest
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -25,10 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.*
@@ -40,7 +33,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -101,8 +93,6 @@ fun OnboardingScreen(
     val authManager = remember { TuneMindAuthSessionManager.getInstance(context) }
     val session by authManager.sessionFlow.collectAsState()
 
-    var micPermanentlyDenied by remember { mutableStateOf(false) }
-
     val coroutineScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -112,10 +102,6 @@ fun OnboardingScreen(
                     authManager.refreshSessionState()
                     PermissionUtils.kickstartMediaObservation(context)
                 }
-                if (PermissionUtils.hasMicrophonePermission(context)) {
-                    micPermanentlyDenied = false
-                }
-                viewModel.checkPermissions()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -139,34 +125,6 @@ fun OnboardingScreen(
         targetValue = if (isSplashFinished) 1f else 0f,
         animationSpec = tween(durationMillis = 280),
         label = "onboarding_splash_reveal_alpha"
-    )
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { granted ->
-            if (granted || PermissionUtils.hasMicrophonePermission(context)) {
-                micPermanentlyDenied = false
-            } else if (PermissionUtils.isRuntimePermissionPermanentlyDeniedAfterResult(
-                    context = context,
-                    permission = Manifest.permission.RECORD_AUDIO,
-                    granted = false
-                )
-            ) {
-                micPermanentlyDenied = true
-            }
-            viewModel.checkPermissions()
-        }
-    )
-
-    val settingsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-        onResult = {
-            if (PermissionUtils.hasMicrophonePermission(context)) {
-                micPermanentlyDenied = false
-            }
-            PermissionUtils.kickstartMediaObservation(context)
-            viewModel.checkPermissions()
-        }
     )
 
     StudioAmbientBackground {
@@ -194,94 +152,7 @@ fun OnboardingScreen(
                         onContinue = { viewModel.proceedFromAuthToPermissions() }
                     )
                 }
-                OnboardingStep.MICROPHONE -> {
-                    PermissionSetupStep(
-                        stepIndex = 1,
-                        totalSteps = 3,
-                        icon = Icons.Rounded.Mic,
-                        title = "Allow microphone",
-                        description = "Tap the Voice button inside TuneMind to play songs from your phone, open your preferred music app, or ask about your listening.",
-                        primaryButtonText = if (micPermanentlyDenied) "Open App Settings" else "Allow microphone",
-                        helperNote = if (micPermanentlyDenied) {
-                            "Microphone access was previously turned off in Android. Open App Settings → Permissions → Microphone → Allow."
-                        } else null,
-                        onPrimaryClick = {
-                            if (micPermanentlyDenied) {
-                                runCatching {
-                                    settingsLauncher.launch(PermissionUtils.getAppDetailsSettingsIntent(context))
-                                }.onFailure {
-                                    PermissionUtils.openAppDetailsSettings(context)
-                                }
-                            } else {
-                                runCatching {
-                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }.onFailure {
-                                    PermissionUtils.openAppDetailsSettings(context)
-                                }
-                            }
-                        },
-                        onSkipClick = { viewModel.skipCurrentPermissionStep() }
-                    )
-                }
-                OnboardingStep.NOTIFICATION -> {
-                    PermissionSetupStep(
-                        stepIndex = 2,
-                        totalSteps = 3,
-                        icon = Icons.Rounded.NotificationsActive,
-                        title = "Enable music detection",
-                        description = "Lets TuneMind observe playback across Spotify, YouTube Music, Boomplay, Audiomack, and local players to build your listening history.",
-                        primaryButtonText = "Allow music access",
-                        helperNote = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            "If TuneMind is grayed out in Android Settings: open App Info → tap ⋮ (top right) → Allow restricted settings, then return here."
-                        } else null,
-                        helperActionText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            "Toggle grayed out? Open App Info"
-                        } else null,
-                        onHelperActionClick = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            {
-                                runCatching {
-                                    settingsLauncher.launch(PermissionUtils.getAppDetailsSettingsIntent(context))
-                                }.onFailure {
-                                    PermissionUtils.openAppDetailsSettings(context)
-                                }
-                            }
-                        } else null,
-                        onPrimaryClick = {
-                            runCatching {
-                                settingsLauncher.launch(PermissionUtils.getNotificationListenerIntent(context))
-                            }.onFailure {
-                                PermissionUtils.openNotificationListenerSettings(context)
-                            }
-                        },
-                        onSkipClick = { viewModel.skipCurrentPermissionStep() }
-                    )
-                }
-                OnboardingStep.BATTERY -> {
-                    PermissionSetupStep(
-                        stepIndex = 3,
-                        totalSteps = 3,
-                        icon = Icons.Rounded.BatteryChargingFull,
-                        title = "Keep sync running",
-                        description = "Choose Unrestricted in Battery settings so cross-app music detection stays accurate even when your screen is off.",
-                        primaryButtonText = "Allow background sync",
-                        helperActionText = "Open App Battery Settings",
-                        onHelperActionClick = {
-                            runCatching {
-                                settingsLauncher.launch(PermissionUtils.getAppDetailsSettingsIntent(context))
-                            }.onFailure {
-                                PermissionUtils.openAppDetailsSettings(context)
-                            }
-                        },
-                        onPrimaryClick = {
-                            runCatching {
-                                settingsLauncher.launch(PermissionUtils.getBatteryOptimizationIntent(context))
-                            }.onFailure {
-                                PermissionUtils.openBatteryOptimizationSettings(context)
-                            }
-                        },
-                        onSkipClick = { viewModel.skipCurrentPermissionStep() }
-                    )
-                }
+                OnboardingStep.PERMISSIONS -> ListeningSetupScreen(onFinish = viewModel::finishPermissions)
                 OnboardingStep.COMPLETE -> Unit
             }
         }
@@ -1257,175 +1128,5 @@ private fun StudioStatusBanner(
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium
         )
-    }
-}
-
-@Composable
-private fun PermissionSetupStep(
-    stepIndex: Int,
-    totalSteps: Int,
-    icon: ImageVector,
-    title: String,
-    description: String,
-    primaryButtonText: String,
-    helperNote: String? = null,
-    helperActionText: String? = null,
-    onHelperActionClick: (() -> Unit)? = null,
-    onPrimaryClick: () -> Unit,
-    onSkipClick: () -> Unit
-) {
-    val theme = LocalAdaptiveTheme.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        // Minimal step progress + top-right Skip
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Step $stepIndex of $totalSteps",
-                    color = theme.secondaryText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "Skip",
-                    color = theme.secondaryText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSkipClick() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                for (i in 1..totalSteps) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(3.5.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (i <= stepIndex) theme.primaryAccent else StudioAuthTokens.Divider
-                            )
-                    )
-                }
-            }
-        }
-
-        // Clean centered permission explanation on studio backdrop
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(theme.cardSurface.copy(alpha = 0.85f))
-                    .border(1.dp, StudioAuthTokens.SubtleFieldBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = theme.primaryText,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(22.dp))
-            Text(
-                text = title,
-                color = theme.primaryText,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = description,
-                color = theme.secondaryText,
-                fontSize = 15.sp,
-                textAlign = TextAlign.Center,
-                lineHeight = 22.sp
-            )
-            if (!helperNote.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(18.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(theme.cardSurface.copy(alpha = 0.72f))
-                        .border(1.dp, StudioAuthTokens.SubtleFieldBorder, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        text = helperNote,
-                        color = theme.secondaryText,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        // Bottom primary button + optional helper
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onPrimaryClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = StudioAuthTokens.PrimaryButtonBg,
-                    contentColor = StudioAuthTokens.PrimaryButtonText
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                Text(
-                    text = primaryButtonText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            if (!helperActionText.isNullOrBlank() && onHelperActionClick != null) {
-                TextButton(onClick = onHelperActionClick) {
-                    Text(
-                        text = helperActionText,
-                        color = theme.primaryText.copy(alpha = 0.88f),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-        }
     }
 }
