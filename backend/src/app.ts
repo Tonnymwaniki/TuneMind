@@ -405,10 +405,9 @@ export function createApp(): express.Express {
   });
 
   app.get('/', (req: Request, res: Response) => {
-    const accept = String(req.headers.accept || '').toLowerCase();
-    if (accept.includes('text/html')) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.status(200).send(renderPublicWebsite());
+    res.vary('Accept');
+    if (req.accepts(['html', 'json']) !== 'json') {
+      res.type('html').send(renderPublicWebsite());
       return;
     }
     res.json({

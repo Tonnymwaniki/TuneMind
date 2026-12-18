@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express';
 
+import { pageHead } from './websitePages';
+
 const router = Router();
 
-function renderLegalHtml(title: string, subtitle: string, sections: Array<{ heading: string; body: string }>): string {
+function renderLegalHtml(url: string, title: string, subtitle: string, sections: Array<{ heading: string; body: string }>): string {
   const sectionHtml = sections
     .map(
       (s) => `
@@ -17,25 +19,24 @@ function renderLegalHtml(title: string, subtitle: string, sections: Array<{ head
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${title} — TuneMind</title>
+  ${pageHead(url, title, subtitle)}
   <style>
     :root {
-      --bg: #07090e;
-      --card: #101521;
+      --bg: #120c0b;
+      --card: #211512;
       --border: rgba(255, 255, 255, 0.1);
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --accent: #00f0ff;
+      --text: #faf0e7;
+      --muted: #cbb2a2;
+      --accent: #ffb17b;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       padding: 32px 18px 64px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: radial-gradient(circle at top, #111b2e 0%, var(--bg) 60%);
+      background: radial-gradient(circle at top, #3b1f14 0%, var(--bg) 60%);
       color: var(--text);
-      line-height: 1.65;
+      line-height: 1.65; overflow-wrap: anywhere;
     }
     main {
       max-width: 780px;
@@ -75,11 +76,11 @@ function renderLegalHtml(title: string, subtitle: string, sections: Array<{ head
     h2 {
       margin: 0 0 8px;
       font-size: 16px;
-      color: #e2e8f0;
+      color: #faf0e7;
     }
     p {
       margin: 0;
-      color: #cbd5e1;
+      color: #d9c4b7;
       font-size: 14px;
     }
     footer {
@@ -100,13 +101,14 @@ function renderLegalHtml(title: string, subtitle: string, sections: Array<{ head
 <body>
   <main>
     <header>
-      <div class="brand">TuneMind</div>
+      <a href="/" class="brand">TuneMind</a>
       <h1>${title}</h1>
       <p class="subtitle">${subtitle}</p>
     </header>
     ${sectionHtml}
     <footer>
       <a href="/">Home</a>
+      <a href="/contact">Contact</a>
       <a href="/privacy">Privacy Policy</a>
       <a href="/terms">Terms of Service</a>
       <a href="/refund-policy">Refund Policy</a>
@@ -124,35 +126,36 @@ function renderLegalHtml(title: string, subtitle: string, sections: Array<{ head
  * Public HTML Privacy Policy for Google Play Console & in-app legal links.
  */
 router.get('/privacy', (_req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.status(200).send(
+  res.type('html').send(
     renderLegalHtml(
+      '/privacy',
       'TuneMind Privacy Policy',
-      'Effective November 2026 · Local-First Listening Companion Architecture',
+      'How TuneMind uses playback data, account sync, microphone access and optional AI services.',
       [
         {
-          heading: '1. Data We Collect',
-          body: 'TuneMind collects only the data needed to operate your listening companion: (a) Account Identity — email address, display name, and authentication provider; (b) Music Library & OAuth Data — encrypted OAuth tokens, playlists, liked/saved songs, and playback/listening history; (c) Device & Telemetry Identifiers — device model/OS version, audio route state, and anonymized app session identifiers.'
+          heading: 'Listening and sign-in',
+          body: 'TuneMind Labs processes your account email, display name and sign-in provider. Linked music services can provide tokens, saved tracks, playlists and recent plays. With notification access, TuneMind reads media session data in the background, including song, artist, player, playback position and time. Music detection does not require audio recording. Phone Audio access lets you browse and play local music.'
         },
         {
-          heading: '2. AI Processing & Personalization',
-          body: 'Your listening history, track metadata, satiety/repetition patterns, and voice or text prompts are processed using AI to generate musical insights, daily track recommendations, and conversational playback assistance. TuneMind does not sell your personal data or listening history.'
+          heading: 'Storage and sharing',
+          body: 'TuneMind stores listening history in an account-specific database on your device. Signed-in listening events can sync through our API on Render to Supabase, which provides authentication, database and file storage. Your history helps calculate rankings and repetition patterns. Sharing a public Wrap makes its contents accessible to anyone with the link. TuneMind does not sell your personal data or listening history.'
         },
         {
-          heading: '3. Third-Party Processors & Integrations',
-          body: 'TuneMind relies on the following named processors and integrations: <strong>Anthropic (Claude API)</strong> for AI reasoning and music insights; <strong>Supabase</strong> for authentication, encrypted database storage, and private user file storage; <strong>Spotify</strong>, <strong>Google / YouTube Data API</strong>, and <strong>Audiomack</strong> for cross-app music metadata and playback integration; <strong>Google Play Billing</strong> for subscription management and verification; and <strong>Namecheap Private Email</strong> for transactional account and trial-expiration notifications.'
+          heading: 'Optional AI features',
+          body: 'Chat and recommendations can send prompts, track details and relevant listening history to processing services such as Google Gemini. Starting Voice uses your microphone and streams audio through our server to PyAI Omni. Voice requests can use transcriptions and results from music tools. Avoid sharing confidential information in prompts.'
         },
         {
-          heading: '4. Device & Music Permissions',
-          body: 'Microphone access is activated only when wake-word mode is enabled or when you tap the TuneMind orb. Notification Listener permission reads active media session metadata locally on-device across your installed music players (such as Spotify, YouTube Music, Audiomack, Boomplay, and local audio) so TuneMind can organize per-app listening stats and control active playback. You can pause tracking anytime via Private Session in Profile or Settings.'
+          heading: 'Other services',
+          body: 'Music searches and connected features can send track queries and identifiers to music providers. Firebase Crashlytics can receive device and crash diagnostics. For M-Pesa checkout, PayHero processes the payment request using your mobile number and order details. TuneMind uses payment references and order status to manage access.'
         },
         {
-          heading: '5. Your Data Controls & Hard Deletion',
-          body: 'From TuneMind Profile or Settings you can export your complete listening data in JSON format, clear listening history, or permanently erase your account, OAuth tokens, database records, and private cloud storage files via <strong>Delete Account &amp; Wipe Data</strong> (or at <a href="/delete-account">tunemind.co/delete-account</a>).'
+          heading: 'Your controls',
+          body: 'Turn on Private Session in Profile to pause new listening history. You can also revoke notification, microphone or audio access in Android settings. To remove account data, follow the <a href="/delete-account">deletion instructions</a>. Contact <a href="mailto:support@tunemind.co">support@tunemind.co</a> with privacy questions.'
         }
       ]
     )
   );
+
 });
 
 /**
@@ -160,11 +163,11 @@ router.get('/privacy', (_req: Request, res: Response) => {
  * Public HTML Terms of Service for Google Play Console & in-app legal links.
  */
 router.get('/terms', (_req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.status(200).send(
+  res.type('html').send(
     renderLegalHtml(
+      '/terms',
       'TuneMind Terms of Service',
-      'TuneMind Personal Listening Companion',
+      'Terms for using TuneMind on Android, supported players and personal listening reports.',
       [
         {
           heading: '1. Personal Listening Companion',
@@ -192,31 +195,28 @@ router.get('/terms', (_req: Request, res: Response) => {
  * Public HTML Refund & Subscription Policy for Google Play Billing & web links.
  */
 router.get('/refund-policy', (_req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.status(200).send(
+  res.type('html').send(
     renderLegalHtml(
-      'TuneMind Refund & Subscription Policy',
-      'TuneMind Labs · support@tunemind.co',
+      '/refund-policy',
+      'TuneMind Refund &amp; Subscription Policy',
+      'Payment, renewal and support information for TuneMind subscriptions.',
       [
         {
-          heading: '1. 7-Day Free Trial & Billing Cycle',
-          body: 'TuneMind Pro offers a 7-day free trial on eligible Google Play plans ($4.99/month or $29.99/year, localized by region). You will not be charged if you cancel before the trial ends.'
+          heading: 'Free and paid features',
+          body: 'Listening history and statistics are free. When subscriptions are available, the website displays the monthly price and limits for Pro and Ultra before payment.'
         },
         {
-          heading: '2. One-Click Cancellation',
-          body: 'You can cancel your subscription anytime directly from TuneMind (Settings or Paywall -> Manage or Cancel Subscription in Google Play) or via Google Play Subscriptions. Cancellation stops future renewals while preserving access through the end of the current billing period.'
+          heading: 'Website payments',
+          body: 'Kenyan website orders use M-Pesa through PayHero. Review the plan and amount before approving a prompt. Website renewals require a new payment.'
         },
         {
-          heading: '3. Google Play Refund Rules',
-          body: 'All Android purchases are processed by Google Play Billing. Within 48 hours of an accidental charge or renewal, you can request a refund directly through Google Play Order History. After 48 hours, email support@tunemind.co with your Google Play order ID (GPA.*) for review.'
-        },
-        {
-          heading: '4. Official Contact',
-          body: 'Developer / Business Entity: TuneMind Labs · Official Support: support@tunemind.co · Legal Inquiries: legal@tunemind.co.'
+          heading: 'Refund requests',
+          body: 'For a duplicate charge, missing access or a refund request, email <a href="mailto:support@tunemind.co">support@tunemind.co</a> with the order reference and date. Never send a PIN or password. For any existing Google Play purchase, use Google Play order history or contact us with your order reference.'
         }
       ]
     )
   );
+
 });
 
 /**
@@ -224,27 +224,28 @@ router.get('/refund-policy', (_req: Request, res: Response) => {
  * Public HTML Cookie Policy for tunemind.co and OAuth web surfaces.
  */
 router.get('/cookies', (_req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.status(200).send(
+  res.type('html').send(
     renderLegalHtml(
+      '/cookies',
       'TuneMind Cookie Policy',
-      'TuneMind Labs · tunemind.co',
+      'How TuneMind uses browser storage for sign-in and subscription checkout.',
       [
         {
-          heading: '1. Essential Storage Only by Default',
-          body: 'tunemind.co and TuneMind OAuth sign-in surfaces use strictly necessary session storage and security tokens (such as OAuth state and CSRF protection) required for login and core functionality.'
+          heading: 'Public pages',
+          body: 'You can read the product, company and policy pages without signing in. These pages do not load third-party analytics scripts.'
         },
         {
-          heading: '2. Optional Analytics Cookies (Opt-In)',
-          body: 'Non-essential analytics cookies are blocked by default until you explicitly click "Accept Analytics" on the cookie consent banner. You may withdraw consent at any time by clearing site storage or updating your cookie preference.'
+          heading: 'Subscription checkout',
+          body: 'The subscription page uses browser storage to remember the selected plan and maintain sign-in and order state. Clearing site data can sign you out and remove those local preferences.'
         },
         {
-          heading: '3. Contact',
-          body: 'Questions about cookies or data privacy may be sent to support@tunemind.co.'
+          heading: 'Contact',
+          body: 'For browser storage or privacy questions, email <a href="mailto:support@tunemind.co">support@tunemind.co</a>.'
         }
       ]
     )
   );
+
 });
 
 /**
@@ -252,27 +253,28 @@ router.get('/cookies', (_req: Request, res: Response) => {
  * Public web deletion instructions & contact URL required by Google Play Data Safety.
  */
 router.get('/delete-account', (_req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.status(200).send(
+  res.type('html').send(
     renderLegalHtml(
-      'Delete Your TuneMind Account & Data',
-      'TuneMind Account & Cloud Data Deletion',
+      '/delete-account',
+      'Delete Your TuneMind Account &amp; Data',
+      'How to request deletion of a TuneMind account from Android or by email.',
       [
         {
-          heading: '1. Instant In-App Deletion (Recommended)',
-          body: 'Open TuneMind on Android, go to Profile -> Delete Account & Wipe Data, and confirm. TuneMind immediately removes your profile, synced listening events, agent memory, taste genome, support feedback, and Supabase Auth login.'
+          heading: 'From Android',
+          body: 'Open Profile, select <strong>Delete Account &amp; Wipe Data</strong> and confirm. Wait for confirmation. If deletion fails, retry or contact support.'
         },
         {
-          heading: '2. Request Deletion Without the App',
-          body: 'If you uninstalled TuneMind and want your cloud account and associated listening intelligence deleted, email support@tunemind.co from your registered account email with subject "Delete TuneMind Account". Verified requests are permanently erased within 7 days.'
+          heading: 'Without the app',
+          body: 'Email <a href="mailto:support@tunemind.co?subject=Delete%20TuneMind%20Account">support@tunemind.co</a> from your registered address with the subject “Delete TuneMind Account”. We verify account ownership before processing requests.'
         },
         {
-          heading: '3. Data Removed vs. On-Device Data',
-          body: 'Account deletion permanently erases your Supabase Auth user, profile row, synced listening telemetry, taste genome, discovery outcomes, and support history. Local TuneMind playlists stored on your phone are erased automatically when you clear app data or uninstall.'
+          heading: 'Cloud and device data',
+          body: 'Deletion covers your TuneMind sign-in, profile and associated account records such as synced listening history. Uninstalling alone removes local app data but does not delete your cloud account. Deleting TuneMind does not delete accounts with music providers.'
         }
       ]
     )
   );
+
 });
 
 /**
