@@ -19,6 +19,9 @@ app.get('/', (_, res) => res.type('html').send(renderProductPage(require('./publ
 
 async function build() {
   const files = new Map();
+  // Keep direct Pages exports in sync with the production Render route.
+  const association = '.well-known/assetlinks.json';
+  files.set(association, fs.readFileSync(path.join(__dirname, '../backend/src/public', association)));
   let csp;
   for (const route of [...routes, '/launch.css', '/favicon.svg', '/robots.txt', '/sitemap.xml']) {
     const response = await request(app).get(route).expect(200);
@@ -65,10 +68,11 @@ async function build() {
   // Refuse to publish stray files from earlier builds or untracked local assets.
   fs.mkdirSync(output, {recursive:true});
   for (const name of fs.readdirSync(output,{recursive:true})) {
-    assert(name === 'product' || files.has(name.replaceAll('\\','/')), 'Unexpected output: ' + name);
+    assert(name === 'product' || name === '.well-known' || files.has(name.replaceAll('\\','/')), 'Unexpected output: ' + name);
     assert(!fs.lstatSync(path.join(output,name)).isSymbolicLink());
   }
   fs.mkdirSync(path.join(output,'product'),{recursive:true});
+  fs.mkdirSync(path.join(output,'.well-known'),{recursive:true});
   for (const [name,data] of files) fs.writeFileSync(path.join(output,name),data);
   console.log('Validated and exported',routes.length,'pages and',images.length,'product images.');
 }
