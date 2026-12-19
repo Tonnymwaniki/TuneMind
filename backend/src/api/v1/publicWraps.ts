@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import assetLinks from '../../public/.well-known/assetlinks.json';
 import { Router, type Request, type Response, type RequestHandler, type NextFunction } from 'express';
 import { z } from 'zod';
 import { createRateLimiter } from '../../middleware/rateLimiter';
@@ -501,18 +502,16 @@ export function createPublicWrapsRouter(): Router {
   }));
 
   router.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
-    const fingerprint = (process.env.ANDROID_APP_SHA256_CERT_FINGERPRINT || '').trim();
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.json([
-      {
-        relation: ['delegate_permission/common.handle_all_urls'],
-        target: {
-          namespace: 'android_app',
-          package_name: 'com.tunemind.app',
-          sha256_cert_fingerprints: fingerprint ? [fingerprint] : [],
-        },
-      },
-    ]);
+    const extra = (process.env.ANDROID_APP_SHA256_CERT_FINGERPRINT || '').trim().toUpperCase();
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    if (!/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(extra)) return res.json(assetLinks);
+    return res.json(assetLinks.map(statement => {
+      const { target } = statement;
+      if (target.package_name !== 'com.tunemind.app' ||
+          !statement.relation.includes('delegate_permission/common.handle_all_urls')) return statement;
+      const fingerprints = new Set([...target.sha256_cert_fingerprints, extra]);
+      return { ...statement, target: { ...target, sha256_cert_fingerprints: [...fingerprints] } };
+    }));
   });
 
   router.post('/api/v1/analytics/wrap-events', eventLimiter, async (req: Request, res: Response) => {

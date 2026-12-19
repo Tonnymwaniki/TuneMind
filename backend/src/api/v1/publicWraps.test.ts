@@ -169,6 +169,13 @@ describe('Public Wrap Landing Pages & Growth Analytics', () => {
     const links = await request(baseUrl, '/.well-known/assetlinks.json');
     expect(links.status).toBe(200);
     expect(links.json?.[0]?.target?.package_name).toBe('com.tunemind.app');
+    expect(links.json[0].relation).toContain('delegate_permission/common.handle_all_urls');
+    expect(links.json[0].target.namespace).toBe('android_app');
+    expect(links.json[0].target.sha256_cert_fingerprints).toEqual(expect.arrayContaining([
+      '54:6D:51:AD:9D:E0:8F:63:3A:3C:4D:65:C0:7E:00:7F:53:D4:45:65:64:34:65:17:B6:EE:B7:CF:4E:77:99:80',
+      '28:6E:6B:0D:0B:AF:DD:C5:CD:E0:14:24:D1:09:1A:F5:F4:F5:33:07:46:1C:55:71:45:1E:3D:CA:D2:38:4A:E7',
+      'B5:95:10:E0:36:D9:51:3E:8E:49:B6:AA:2E:26:10:D4:07:E5:61:EE:2D:35:9B:23:A6:F2:D3:B3:CE:C8:6E:94',
+    ]));
 
     const ev = await request(baseUrl, '/api/v1/analytics/wrap-events', {
       method: 'POST',
