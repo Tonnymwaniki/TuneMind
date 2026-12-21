@@ -3,7 +3,8 @@ export function isAiOpenAccess(): boolean {
 }
 
 export function isHostedAiTesting(): boolean {
-  return process.env.NODE_ENV === 'production' && process.env.TUNEMIND_AI_PUBLIC_TESTING === 'true';
+  return process.env.NODE_ENV === 'production' && process.env.TUNEMIND_PLAY_PURCHASES_APPROVED !== 'true'
+    && process.env.TUNEMIND_AI_PUBLIC_TESTING === 'true';
 }
 
 export function canUseAiWithoutSubscription(): boolean {

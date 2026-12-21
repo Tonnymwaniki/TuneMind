@@ -15,10 +15,10 @@ test('only static documents use Pages and no client data crosses origins', async
   assert.equal(response.headers.get('Set-Cookie'),null);
   assert.equal(await response.text(),'site');
 });
-test('Render receives original requests for apps, checkout, shares, JSON and upgrades', async t => {
+test('Render receives original requests for apps, shares, JSON and upgrades', async t => {
   const mock = t.mock.method(globalThis,'fetch', async () => new Response('origin'));
-  for (const route of ['/api/v1/events','/ws/pyai-omni','/subscribe?tier=PRO','/checkout.js',
-    '/api/v1/checkout/payhero/callback/example','/w/example','/s/example','/.well-known/assetlinks.json',
+  for (const route of ['/api/v1/events','/ws/pyai-omni','/checkout.js',
+    '/w/example','/s/example','/.well-known/assetlinks.json',
     '/health','/unknown','/waitlist','/','/privacy']) {
     const req = new Request(origin+route, route === '/' ? {headers:{Accept:'application/json'}} :
       route === '/privacy' ? {method:'POST',body:'data'} : route.startsWith('/ws/') ? {headers:{Upgrade:'websocket'}} : {});

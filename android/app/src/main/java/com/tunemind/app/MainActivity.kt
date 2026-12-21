@@ -2555,6 +2555,17 @@ open class MainActivity : ComponentActivity() {
                         onCheckAccess = {
                             com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).refreshEntitlementFromBackend()
                         },
+                        onPurchase = { productId ->
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
+                                .launchSubscriptionPurchase(this@MainActivity, productId)
+                        },
+                        onRestore = {
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).restorePurchases()
+                        },
+                        onManage = {
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
+                                .openManageSubscriptionsInPlayStore(context)
+                        },
                         onOpenRoadmap = { showRoadmapScreen = true }
                     )
                 }

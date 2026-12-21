@@ -9,7 +9,7 @@ import org.junit.Test
 class BillingUiStateTest {
     @Test
     fun unknownEntitlementKeepsPremiumClosed() {
-        val state = BillingUiState(plans = emptyList(), topUpPacks = emptyList())
+        val state = BillingUiState(plans = emptyList())
         assertFalse(state.hasAiFeatureAccess)
         assertFalse(state.copy(premiumAiEnabled = true, paywallEnforced = false).hasAiFeatureAccess)
         assertFalse(state.hasConfirmedPaywall)
@@ -21,8 +21,7 @@ class BillingUiStateTest {
             entitlementConfirmed = true,
             paywallEnforced = true,
             premiumAiEnabled = true,
-            plans = emptyList(),
-            topUpPacks = emptyList()
+            plans = emptyList()
         )
         assertFalse(state.hasAiFeatureAccess)
         assertEquals(BuildConfig.DEBUG, state.copy(paywallEnforced = false).hasAiFeatureAccess)

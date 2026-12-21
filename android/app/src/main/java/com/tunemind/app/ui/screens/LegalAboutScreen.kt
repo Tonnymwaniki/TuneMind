@@ -122,7 +122,7 @@ fun LegalAboutScreen(
                         )
                         LegalParagraph(
                             title = "6. Third-Party Services",
-                            body = "Supabase provides account authentication and cloud storage. AI features send relevant requests and music context to model providers. Where checkout is available, PayHero processes M-Pesa payments. TuneMind also uses music catalog services and Firebase crash reporting."
+                            body = "Supabase provides account authentication and cloud storage. AI features send relevant requests and music context to model providers. Google Play processes new subscription purchases. TuneMind also uses music catalog services and Firebase crash reporting."
                         )
                         LegalParagraph(
                             title = "7. Your Controls & Permanent Deletion",
@@ -158,7 +158,7 @@ fun LegalAboutScreen(
                         )
                         LegalParagraph(
                             title = "2. Optional AI plans",
-                            body = "Pro and Ultra provide access to Music Research Chat, Voice and For You. Where available, the TuneMind website displays current prices before payment. M-Pesa payments through PayHero renew manually. Access is updated after payment verification."
+                            body = "Pro and Ultra provide access to Music Research Chat, Voice and For You. Purchase in TuneMind using the local price displayed in Google Play. Subscriptions renew monthly unless cancelled in Google Play. Access is updated after payment verification."
                         )
                         LegalParagraph(
                             title = "3. Third-Party Music Players & Copyright",

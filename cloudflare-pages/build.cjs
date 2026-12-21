@@ -15,7 +15,7 @@ const output = path.join(__dirname, 'dist');
 const origin = 'https://tunemind.co';
 const app = express();
 app.use(securityHeaders, website, legal);
-app.get('/', (_, res) => res.type('html').send(renderProductPage(require('./published-plans.json'))));
+app.get('/', (_, res) => res.type('html').send(renderProductPage()));
 
 async function build() {
   const files = new Map();
@@ -57,7 +57,7 @@ async function build() {
       assert(paths.has(new URL(ref,origin).pathname), name + ' links to unknown ' + ref);
   }
   files.set('404.html', '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Page unavailable | TuneMind</title><link rel="stylesheet" href="/launch.css"><main class="wrap story"><h1>Page not found</h1><a href="/">Return to TuneMind</a></main></html>');
-  files.set('_redirects', '/waitlist / 302\n/subscribe https://tunemind.co/subscribe 302\n');
+  files.set('_redirects', '/waitlist / 302\n');
   files.set('_headers', [
     '/*', '  X-Robots-Tag: noindex', '  X-Content-Type-Options: nosniff',
     '  X-Frame-Options: DENY', '  Referrer-Policy: no-referrer',

@@ -1,7 +1,6 @@
 import { Router, static as serveStatic } from 'express';
 import path from 'node:path';
-import { publicCheckoutConfig } from './checkout';
-import { approvedWebsitePlans, WebsiteTier } from '../../domain/billing/WebsitePlans';
+import { PLAY_PLANS } from '../../domain/billing/GooglePlaySubscriptions';
 
 const origin = 'https://tunemind.co';
 const operator = 'Tunemind Technologies';
@@ -20,11 +19,7 @@ export const organization = JSON.stringify({
   identifier: { '@type': 'PropertyValue', propertyID: 'Kenya business registration number', value: registration },
 });
 const email = '<a href="mailto:support@tunemind.co">support@tunemind.co</a>';
-const pages = ['/', '/about', '/technology', '/contact', '/privacy', '/terms', '/cookies', '/refund-policy', '/delete-account'];
-
-export function websitePlans() {
-  return process.env.TUNEMIND_PAYHERO_MODE === 'live' && publicCheckoutConfig().enabled ? approvedWebsitePlans() : null;
-}
+const pages = ['/', '/about', '/technology', '/contact', '/privacy', '/terms', '/cookies', '/refund-policy', '/delete-account', '/subscribe'];
 
 export function pageHead(url: string, title: string, description: string) {
   return `<meta name="viewport" content="width=device-width,initial-scale=1">
@@ -62,22 +57,21 @@ const availability = () => process.env.TUNEMIND_PLAY_PRODUCTION_CONFIRMED === 't
   : 'The Android app has completed closed testing and has been submitted for production review. Public downloads are pending confirmation.';
 
 export function renderPublicWebsite() {
-  return renderProductPage(websitePlans());
+  return renderProductPage();
 }
 
-// The static site needs only the published figures, never payment credentials.
-type DisplayPlans = Record<WebsiteTier, {
-  amountKes: number;
-  allowance: { monthlyVoiceMinutesLimit: number; monthlyAgentLimit: number; monthlyForYouLimit: number };
-}>;
-export function renderProductPage(plans: DisplayPlans | null) {
-  const paid = (tier: WebsiteTier, label: string) => {
-    const plan = plans?.[tier];
-    return `<article class="plan-card ${tier === 'PRO' ? 'featured' : ''}"><div><h3>${label}</h3>
-      <p>${plan ? `KSh ${plan.amountKes} per month` : 'Subscriptions closed'}</p>
-      <p>${plan ? `${plan.allowance.monthlyVoiceMinutesLimit} voice minutes, ${plan.allowance.monthlyAgentLimit} chat requests and ${plan.allowance.monthlyForYouLimit} For You drops per month.` : 'Optional Voice, Research Chat and For You access. Ultra offers higher usage limits than Pro.'}</p></div>
-      ${plan ? `<a class="state" href="/subscribe?tier=${tier}">Review ${label} plan →</a>` : ''}</article>`;
-  };
+function paidPlan(id: keyof typeof PLAY_PLANS, name: string, price: number) {
+  const plan = PLAY_PLANS[id];
+  return `<article class="plan-card"><div><h3>TuneMind ${name}</h3>
+    <p>From KSh ${price}/month in Kenya</p>
+    <p>${plan.voice} Voice minutes and ${plan.chat} Research Chat requests per month. One For You drop per day with up to 15 songs, plus World Wildcards.</p></div></article>`;
+}
+
+function paidPlans() {
+  return paidPlan('tunemind_pro', 'Pro', 249) + paidPlan('tunemind_ultra', 'Ultra', 499);
+}
+
+export function renderProductPage() {
   return page('/', 'TuneMind | Music history and listening insights for Android',
     'See your listening history across supported Android music players. Find your top songs, revisit old favourites and explore your listening patterns with TuneMind.',
     `<section class="hero"><div class="wrap"><div>
@@ -105,14 +99,27 @@ export function renderProductPage(plans: DisplayPlans | null) {
     <section class="block" id="pricing"><div class="wrap"><div class="kicker">Plans</div><h2>Your stats stay free.</h2>
     <p>Our business model is freemium. Pro and Ultra are optional AI subscriptions. Access to personal listening history does not require a paid plan.</p>
     <div class="plans"><article class="plan-card"><div><h3>Free</h3><p>History, rankings, Song Cards, Wraps, Fresh, Resting and Dopamine Vault.</p></div><span class="state">Included on Android</span></article>
-    ${paid('PRO','Pro')}${paid('ULTRA','Ultra')}</div>
-    <p class="note">${plans ? 'Website subscriptions in Kenya use M-Pesa. Renewals require a new payment.' : 'Paid subscriptions are currently unavailable.'} <a href="/refund-policy">Billing and refunds</a></p></div></section>
+    ${paidPlans()}</div>
+    <p class="note">Purchase in TuneMind for Android. Google Play displays your local price. <a href="/subscribe">View subscription plans</a></p></div></section>
     <section class="block strip" id="roadmap"><div class="wrap split"><div><div class="kicker">Business information</div><h2>Built in Nairobi</h2><p>${operatorNotice}</p><p>${founder}</p></div>
     <div class="story"><h3>What’s planned</h3><p>We plan to improve background tracking across phone brands and expand playback control in third-party apps. Direct control depends on each provider’s permissions and APIs.</p>
     <p id="support"><a href="/about">About TuneMind</a> · <a href="/contact">Contact the team</a></p></div></div></section>`);
 }
 
 export const websitePages = Router();
+websitePages.get(['/subscribe', '/pricing'], (_req, res) => {
+  res.type('html').send(page('/subscribe', 'TuneMind plans and subscriptions',
+    'Compare Free, Pro and Ultra and learn how to subscribe in TuneMind for Android.',
+    `<section class="block wrap"><h1>TuneMind subscriptions</h1>
+      <p>Listening history, rankings, Song Cards, Wraps, Time Machine and the Vault stay free.</p>
+      <div class="plans">${paidPlans()}</div>
+      <h2>How do I subscribe?</h2><p>Install TuneMind for Android, sign in and open TuneMind Premium. Google Play displays your local price and confirms the purchase inside the app. Availability and prices vary by country.</p>
+      <p><a class="button" href="https://play.google.com/store/apps/details?id=com.tunemind.app">View TuneMind on Google Play</a></p>
+      <h2>How do I manage my subscription?</h2><p>Plans renew monthly unless you cancel. View your renewal or cancel in Google Play. You can restore access inside TuneMind.</p>
+      <p><a href="https://play.google.com/store/account/subscriptions?package=com.tunemind.app">Manage subscriptions in Google Play</a> · <a href="/refund-policy">Refunds and billing support</a></p>
+      <p>For help with an earlier website payment, contact ${email} with your order reference.</p>
+    </section>`));
+});
 websitePages.use('/product', serveStatic(path.resolve(__dirname, '../../../public/product'), { index: false, redirect: false, maxAge: '1h' }));
 websitePages.get('/robots.txt', (_, res) => res.type('text/plain').send(`User-agent: *
 Allow: /

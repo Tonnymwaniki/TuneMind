@@ -28,6 +28,18 @@ const paidEntitlement = {
   currentPeriodEndMs: Date.now() + 600_000, verificationMode: 'payhero_verified'
 } as Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>;
 
+function mockBillingReads() {
+  jest.spyOn(supabase, 'getLiveSupabaseClient').mockReturnValue(null);
+  const query = {
+    eq: () => query, is: () => query, gte: () => query, lte: () => query, gt: () => query,
+    order: () => query, limit: () => query, maybeSingle: async () => ({ data: null }),
+    then: (resolve: (value: { data: never[] }) => unknown) => Promise.resolve({ data: [] }).then(resolve),
+  };
+  jest.spyOn(supabase, 'getSupabaseAdminClient').mockReturnValue({
+    from: () => ({ select: () => query }),
+  } as any);
+}
+
 function token(claims: Record<string, unknown> = {}): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
   const body = Buffer.from(JSON.stringify({
@@ -48,6 +60,7 @@ beforeEach(() => {
 });
 
 test('hosted AI testing removes the subscription gate while keeping sign-in required', async () => {
+  mockBillingReads();
   process.env.TUNEMIND_AI_PUBLIC_TESTING = 'true';
   process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'false';
   const api = request(createApp());
@@ -128,7 +141,10 @@ test('a concurrent daily refresh for one account shares its pending slot without
   const query = { eq: () => query, maybeSingle: async () => ({ data: null, error: null }) };
   jest.spyOn(supabase, 'getSupabaseAdminClient').mockReturnValue({
     from: () => ({ select: () => query }),
-    rpc: async () => ({ data: { recommendations: [], _newDrop: true }, error: null })
+    rpc: async (name: string) => ({
+      data: name === 'for_you_billing_zone' ? 'Africa/Nairobi' : { recommendations: [], _newDrop: true },
+      error: null,
+    }),
   } as any);
   jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(paidEntitlement);
   jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota').mockResolvedValue({ allowed: true } as any);
@@ -195,6 +211,7 @@ test('cached tokens stop working at their actual expiry', async () => {
 });
 
 test('private views keep the verified identity when two signed-in accounts request each other’s records', async () => {
+  mockBillingReads();
   const api = request(createApp());
   const accounts = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
   for (const owner of accounts) {

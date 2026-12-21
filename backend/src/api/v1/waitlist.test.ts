@@ -24,25 +24,18 @@ describe('Waitlist routes & API', () => {
     expect(resp.headers.location).toBe('/');
   });
 
-  it('keeps checkout unavailable without configuration and blocks unsigned orders', async () => {
-    const config = await request(app).get('/api/v1/checkout/config');
-    expect(config.body).toEqual({ enabled: false });
-    expect(config.headers['cache-control']).toContain('no-store');
-    const order = await request(app).post('/api/v1/checkout/orders').send({ tier: 'PRO', amountKes: 1 });
-    expect(order.status).toBe(401);
-    const callback = await request(app).post('/api/v1/checkout/payhero/callback/wrong').send({});
-    expect(callback.status).toBe(404);
-  });
-
-  it('exposes responsive and reduced-motion styles and isolates checkout scripts', async () => {
+  it('removes the website checkout and keeps the website subscription page informational', async () => {
+    await request(app).get('/api/v1/checkout/config').expect(404);
+    await request(app).post('/api/v1/checkout/orders').send({ tier: 'PRO' }).expect(404);
+    await request(app).get('/checkout.js').expect(404);
+    const page = await request(app).get('/subscribe').expect(200);
+    expect(page.text).toContain('From KSh 249/month in Kenya');
+    expect(page.text).toContain('From KSh 499/month in Kenya');
+    expect(page.text).toContain('play.google.com/store/apps/details?id=com.tunemind.app');
+    expect(page.text).not.toContain('<form');
     const styles = await request(app).get('/launch.css');
     expect(styles.text).toContain('@media(max-width:540px)');
     expect(styles.text).toContain('@media(prefers-reduced-motion:reduce)');
-    const checkout = await request(app).get('/subscribe');
-    expect(checkout.text).toContain('role="status"');
-    expect(checkout.headers['content-security-policy']).toContain("script-src 'self'");
-    const js = await request(app).get('/checkout.js');
-    expect(() => new (require('node:vm').Script)(js.text)).not.toThrow();
   });
 
   it('rejects invalid email addresses on POST /api/v1/waitlist', async () => {

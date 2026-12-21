@@ -17,7 +17,7 @@ Object.assign(process.env, {
   NODE_ENV: 'test', TUNEMIND_OBSERVATION_STORE: 'file', TUNEMIND_OBSERVATION_FILE: path.join(fixture, 'events.json'),
   DISABLE_RATE_LIMIT: 'false', SUPABASE_URL: 'https://placeholder.supabase.co',
   SUPABASE_SERVICE_ROLE_KEY: '', SUPABASE_ANON_KEY: '', SUPABASE_JWT_SECRET: localJwt,
-  GEMINI_API_KEY: '', GOOGLE_API_KEY: '', ANTHROPIC_API_KEY: '', TUNEMIND_PAYHERO_MODE: 'off'
+  GEMINI_API_KEY: '', GOOGLE_API_KEY: '', ANTHROPIC_API_KEY: ''
 });
 global.fetch = async () => { throw new Error('Provider calls are disabled in the V4 loopback fixture'); };
 const log = console.log.bind(console);

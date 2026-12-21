@@ -3,10 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
 import { arePlayPurchasesEnabled, canUseAiWithoutSubscription, isPremiumAiEnabled } from '../../config/premiumLaunch';
-import { readWebsiteAllowance } from './WebsitePlans';
+import { readWebsiteAllowance } from './LegacyWebsiteAllowance';
+import { activePlaySubscription, PLAY_PLANS, playConfigured } from './GooglePlaySubscriptions';
 
 export type SubscriptionTier = 'FREE' | 'PRO' | 'ULTRA';
-export type SubscriptionPlanId =
+export type SubscriptionPlanId = keyof typeof PLAY_PLANS
   | 'tunemind_pro_monthly'
   | 'tunemind_pro_annual'
   | 'tunemind_ultra_monthly'
@@ -160,96 +161,10 @@ const PACKAGE_NAME = 'com.tunemind.app';
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const USD_TO_KES_RATE = 130.15;
 
-export const TUNEMIND_BILLING_PLANS: BillingPlanOffer[] = [
-  {
-    planId: 'tunemind_pro_annual',
-    tier: 'PRO',
-    title: 'TuneMind Pro Yearly',
-    billingPeriod: 'YEARLY',
-    trialDays: 0,
-    isRecommended: true,
-    priceUsd: 19.99,
-    priceKes: 2490,
-    globalPriceUsd: '$19.99 / year',
-    eastAfricaPriceKes: 'KSh 2,490 / year',
-    savingsBadge: 'Save 17% · Most Popular',
-    description: 'Full Gemini AI Voice, Research Chat & Daily For You drops. Billed yearly.',
-    dailyVoiceMinutes: 5,
-    monthlyVoiceMinutes: 20,
-    maxContinuousVoiceMinutes: 5,
-    dailyResearchRequests: 5,
-    monthlyResearchRequests: 45,
-    monthlyDeepResearchRequests: 2,
-    dailyForYouRequests: 1,
-    monthlyForYouRequests: 30,
-  },
-  {
-    planId: 'tunemind_pro_monthly',
-    tier: 'PRO',
-    title: 'TuneMind Pro Monthly',
-    billingPeriod: 'MONTHLY',
-    trialDays: 0,
-    isRecommended: false,
-    priceUsd: 1.99,
-    priceKes: 249,
-    globalPriceUsd: '$1.99 / month',
-    eastAfricaPriceKes: 'KSh 249 / month',
-    savingsBadge: 'Essential AI',
-    description: 'Full Gemini AI Voice, Research Chat & Daily For You drops. Cancel anytime.',
-    dailyVoiceMinutes: 5,
-    monthlyVoiceMinutes: 20,
-    maxContinuousVoiceMinutes: 5,
-    dailyResearchRequests: 5,
-    monthlyResearchRequests: 45,
-    monthlyDeepResearchRequests: 2,
-    dailyForYouRequests: 1,
-    monthlyForYouRequests: 30,
-  },
-  {
-    planId: 'tunemind_ultra_annual',
-    tier: 'ULTRA',
-    title: 'TuneMind Ultra Yearly',
-    billingPeriod: 'YEARLY',
-    trialDays: 0,
-    isRecommended: false,
-    priceUsd: 49.99,
-    priceKes: 5990,
-    globalPriceUsd: '$49.99 / year',
-    eastAfricaPriceKes: 'KSh 5,990 / year',
-    savingsBadge: 'Save 17% · Power AI',
-    description: '3x larger monthly Voice, Research & Deep Research allowances all year.',
-    dailyVoiceMinutes: 15,
-    monthlyVoiceMinutes: 75,
-    maxContinuousVoiceMinutes: 10,
-    dailyResearchRequests: 15,
-    monthlyResearchRequests: 150,
-    monthlyDeepResearchRequests: 10,
-    dailyForYouRequests: 2,
-    monthlyForYouRequests: 45,
-  },
-  {
-    planId: 'tunemind_ultra_monthly',
-    tier: 'ULTRA',
-    title: 'TuneMind Ultra Monthly',
-    billingPeriod: 'MONTHLY',
-    trialDays: 0,
-    isRecommended: false,
-    priceUsd: 4.99,
-    priceKes: 599,
-    globalPriceUsd: '$4.99 / month',
-    eastAfricaPriceKes: 'KSh 599 / month',
-    savingsBadge: 'Power Capacity',
-    description: '75 Voice min/mo, 150 Research queries & 10 Deep Research sessions. Cancel anytime.',
-    dailyVoiceMinutes: 15,
-    monthlyVoiceMinutes: 75,
-    maxContinuousVoiceMinutes: 10,
-    dailyResearchRequests: 15,
-    monthlyResearchRequests: 150,
-    monthlyDeepResearchRequests: 10,
-    dailyForYouRequests: 2,
-    monthlyForYouRequests: 45,
-  },
-];
+export const TUNEMIND_BILLING_PLANS = Object.entries(PLAY_PLANS).map(([productId, plan]) => ({
+  productId, basePlanId: plan.basePlan, tier: plan.tier, billingPeriod: 'MONTHLY',
+  voiceMinutes: plan.voice, researchRequests: plan.chat, songsPerDailyDrop: 15,
+}));
 
 export const TUNEMIND_TOPUP_PACKS: TopUpPackOffer[] = [
   {
@@ -298,14 +213,6 @@ export const TUNEMIND_TOPUP_PACKS: TopUpPackOffer[] = [
     badge: 'Best Bundle',
   },
 ];
-
-function isSubscriptionPlanId(productId: string): productId is SubscriptionPlanId {
-  return TUNEMIND_BILLING_PLANS.some((p) => p.planId === productId);
-}
-
-function isTopUpPackId(productId: string): productId is TopUpPackId {
-  return TUNEMIND_TOPUP_PACKS.some((p) => p.packId === productId);
-}
 
 export class SubscriptionEntitlementStore {
   private static subsByUser = new Map<string, StoredSubscriptionRecord>();
@@ -397,25 +304,25 @@ export class SubscriptionEntitlementStore {
     switch (tier) {
       case 'ULTRA':
         return {
-          dailyAgentLimit: 15,
-          monthlyAgentLimit: 150,
-          dailyVoiceMinutesLimit: 15,
-          monthlyVoiceMinutesLimit: 75,
-          maxContinuousVoiceMinutes: 10,
-          monthlyDeepResearchLimit: 10,
-          dailyForYouLimit: 2,
-          monthlyForYouLimit: 45,
+          dailyAgentLimit: 60,
+          monthlyAgentLimit: 60,
+          dailyVoiceMinutesLimit: 36,
+          monthlyVoiceMinutesLimit: 36,
+          maxContinuousVoiceMinutes: 3,
+          monthlyDeepResearchLimit: 0,
+          dailyForYouLimit: 1,
+          monthlyForYouLimit: 31,
         };
       case 'PRO':
         return {
-          dailyAgentLimit: 5,
-          monthlyAgentLimit: 45,
-          dailyVoiceMinutesLimit: 5,
-          monthlyVoiceMinutesLimit: 20,
-          maxContinuousVoiceMinutes: 5,
-          monthlyDeepResearchLimit: 2,
+          dailyAgentLimit: 25,
+          monthlyAgentLimit: 25,
+          dailyVoiceMinutesLimit: 15,
+          monthlyVoiceMinutesLimit: 15,
+          maxContinuousVoiceMinutes: 3,
+          monthlyDeepResearchLimit: 0,
           dailyForYouLimit: 1,
-          monthlyForYouLimit: 30,
+          monthlyForYouLimit: 31,
         };
       default:
         return {
@@ -628,7 +535,8 @@ export class SubscriptionEntitlementStore {
   private static evaluateEffectiveTier(rec: StoredSubscriptionRecord, nowMs = Date.now()): SubscriptionTier {
     if (rec.tier === 'FREE') return 'FREE';
     const activeEnd = rec.currentPeriodEndMs ?? 0;
-    if (activeEnd > 0 && nowMs > activeEnd) {
+    if (!Number.isFinite(activeEnd) || activeEnd <= nowMs ||
+        rec.verificationMode === 'play_token_recorded_pending_service_account') {
       return 'FREE';
     }
     if (rec.tier === 'ULTRA' || rec.planId?.startsWith('tunemind_ultra_')) return 'ULTRA';
@@ -637,13 +545,19 @@ export class SubscriptionEntitlementStore {
 
   public static async getEntitlement(userId: string): Promise<UserEntitlementSnapshot> {
     const cleanId = this.normalizeUserId(userId);
-    const rec = await this.loadSubscriptionRecord(cleanId);
+    const legacy = await this.loadSubscriptionRecord(cleanId);
+    const play = this.isDurableBilling() ? await activePlaySubscription(cleanId) : null;
+    const rec: StoredSubscriptionRecord = play ? {
+      ...legacy, tier: play.tier, planId: play.product, billingSource: 'google_play',
+      currentPeriodEndMs: play.expiry, autoRenewing: play.renew,
+      verificationMode: 'google_play_v2_verified', updatedAtMs: play.checked,
+    } : legacy;
     const playTier = this.evaluateEffectiveTier(rec);
     const website = await this.activeWebsiteSubscription(cleanId);
     const useWebsite = website && (playTier === 'FREE' || (playTier === 'PRO' && website.tier === 'ULTRA'));
     const effectiveTier = useWebsite ? website.tier : playTier;
     const limits = useWebsite ? website.allowance : this.resolveLimitsForTier(effectiveTier);
-    const usage = this.getUsageBucket(cleanId);
+    const usage = this.isDurableBilling() ? await this.readDurableUsage(cleanId) : this.getUsageBucket(cleanId);
     const boostWallet = this.getBoostWalletBalance(cleanId);
 
     return {
@@ -657,7 +571,7 @@ export class SubscriptionEntitlementStore {
       isTrial: false,
       planId: useWebsite ? (website.tier === 'PRO' ? 'tunemind_pro_monthly' : 'tunemind_ultra_monthly') : effectiveTier === 'FREE' ? null : rec.planId,
       billingSource: useWebsite ? 'payhero' : effectiveTier === 'FREE' ? 'none' : rec.billingSource,
-      playPurchasesEnabled: arePlayPurchasesEnabled(),
+      playPurchasesEnabled: arePlayPurchasesEnabled() && playConfigured(),
       trialEndsAtMs: null,
       currentPeriodEndMs: useWebsite ? website.expiry : effectiveTier === 'FREE' ? null : rec.currentPeriodEndMs,
       trialDaysRemaining: 0,
@@ -731,6 +645,26 @@ export class SubscriptionEntitlementStore {
       };
     }
 
+    if (this.isDurableBilling()) {
+      const db = getSupabaseAdminClient();
+      if (!db) throw new Error('AI quota storage is unavailable');
+      const [daily, monthly] = feature === 'agent'
+        ? [ent.dailyAgentLimit, ent.monthlyAgentLimit]
+        : feature === 'voice' ? [ent.dailyVoiceMinutesLimit, ent.monthlyVoiceMinutesLimit]
+        : feature === 'for_you' ? [ent.monthlyForYouLimit, ent.monthlyForYouLimit]
+        : [ent.monthlyDeepResearchLimit, ent.monthlyDeepResearchLimit];
+      const { data, error } = await db.rpc('consume_subscription_ai_usage', {
+        p_user: cleanId, p_feature: feature, p_units: units, p_daily: daily,
+        p_monthly: monthly, p_consume: shouldConsume,
+      });
+      if (error) throw new Error('AI quota storage is unavailable');
+      if (data !== true) {
+        return { allowed: false, entitlement: ent, code: 'PRO_FAIR_USE_REACHED',
+          message: 'Your AI allowance has been used. Try again after it resets.' };
+      }
+      return { allowed: true, consumedFrom: 'plan_allowance',
+        entitlement: shouldConsume ? await this.getEntitlement(cleanId) : ent };
+    }
     const usage = this.getUsageBucket(cleanId);
 
     if (feature === 'agent') {
@@ -817,312 +751,26 @@ export class SubscriptionEntitlementStore {
     };
   }
 
-  private static async getGooglePlayAccessToken(serviceAccountJsonRaw: string): Promise<string | null> {
-    try {
-      const creds = JSON.parse(serviceAccountJsonRaw);
-      const clientEmail = String(creds?.client_email || '').trim();
-      const privateKey = String(creds?.private_key || '').trim();
-      if (!clientEmail || !privateKey) return null;
-
-      const nowSec = Math.floor(Date.now() / 1000);
-      const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
-      const claimB64 = Buffer.from(
-        JSON.stringify({
-          iss: clientEmail,
-          scope: 'https://www.googleapis.com/auth/androidpublisher',
-          aud: 'https://oauth2.googleapis.com/token',
-          iat: nowSec,
-          exp: nowSec + 3600,
-        })
-      ).toString('base64url');
-      const signingInput = `${headerB64}.${claimB64}`;
-      const signer = crypto.createSign('RSA-SHA256');
-      signer.update(signingInput);
-      const sigB64 = signer.sign(privateKey, 'base64url');
-      const jwt = `${signingInput}.${sigB64}`;
-
-      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-          assertion: jwt,
-        }),
-      });
-      if (!tokenRes.ok) return null;
-      const body: any = await tokenRes.json();
-      return typeof body?.access_token === 'string' ? body.access_token : null;
-    } catch {
-      return null;
-    }
+  private static isDurableBilling(): boolean {
+    return process.env.NODE_ENV === 'production' || process.env.TUNEMIND_DURABLE_BILLING === 'true';
   }
 
-  public static async verifyGooglePlayPurchase(input: VerifyGooglePlayInput): Promise<{
-    verified: boolean;
-    entitlement: UserEntitlementSnapshot;
-    error?: string;
-    isConsumableTopUp?: boolean;
-  }> {
-    const cleanUserId = this.normalizeUserId(input.userId);
-    const pkg = (input.packageName || PACKAGE_NAME).trim();
-    const productId = String(input.productId || '').trim();
-    const purchaseToken = String(input.purchaseToken || '').trim();
-
-    if (pkg !== PACKAGE_NAME) {
-      return {
-        verified: false,
-        entitlement: await this.getEntitlement(cleanUserId),
-        error: 'Invalid packageName',
-      };
-    }
-    if (!isSubscriptionPlanId(productId) && !isTopUpPackId(productId)) {
-      return {
-        verified: false,
-        entitlement: await this.getEntitlement(cleanUserId),
-        error: 'Unsupported Google Play productId',
-      };
-    }
-    if (purchaseToken.length < 16) {
-      return {
-        verified: false,
-        entitlement: await this.getEntitlement(cleanUserId),
-        error: 'Invalid purchaseToken',
-      };
-    }
-
-    const tokenHash = this.hashToken(purchaseToken);
-    const nowMs = Date.now();
-    const saRaw = (process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '').trim();
-
-    // Handle Top-Up Consumable INAPP Packs
-    if (isTopUpPackId(productId)) {
-      this.ensureDiskLoaded();
-      const pack = TUNEMIND_TOPUP_PACKS.find((p) => p.packId === productId)!;
-      if (this.claimedBoostTokens.has(tokenHash)) {
-        return {
-          verified: true,
-          isConsumableTopUp: true,
-          entitlement: await this.getEntitlement(cleanUserId),
-        };
-      }
-
-      if (saRaw.startsWith('{')) {
-        const oauthToken = await this.getGooglePlayAccessToken(saRaw);
-        if (oauthToken) {
-          try {
-            const prodUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(
-              PACKAGE_NAME
-            )}/purchases/products/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(purchaseToken)}`;
-            const verifyRes = await fetch(prodUrl, {
-              method: 'GET',
-              headers: { Authorization: `Bearer ${oauthToken}` },
-            });
-            if (!verifyRes.ok) {
-              return {
-                verified: false,
-                entitlement: await this.getEntitlement(cleanUserId),
-                error: `Google Play top-up verification failed (${verifyRes.status})`,
-              };
-            }
-            const prodInfo: any = await verifyRes.json();
-            if (Number(prodInfo?.purchaseState) !== 0) {
-              return {
-                verified: false,
-                entitlement: await this.getEntitlement(cleanUserId),
-                error: 'Top-up purchase is pending or canceled',
-              };
-            }
-          } catch (err: any) {
-            return {
-              verified: false,
-              entitlement: await this.getEntitlement(cleanUserId),
-              error: err?.message || 'Google Play top-up network verification failed',
-            };
-          }
-        }
-      } else if (process.env.NODE_ENV === 'production') {
-        return {
-          verified: false,
-          entitlement: await this.getEntitlement(cleanUserId),
-          error: 'Google Play billing verification is not configured on the server.',
-        };
-      }
-
-      const existing = this.getActiveBoostGrants(cleanUserId, nowMs);
-      existing.push({
-        tokenHash,
-        packId: productId,
-        voiceMinutesRemaining: pack.voiceMinutes,
-        researchRemaining: pack.researchRequests,
-        deepResearchRemaining: pack.deepResearchRequests,
-        forYouRemaining: pack.forYouRequests,
-        grantedAtMs: nowMs,
-        expiresAtMs: nowMs + pack.expiryDays * DAY_MS,
-      });
-      this.boostsByUser.set(cleanUserId, existing);
-      this.claimedBoostTokens.add(tokenHash);
-      this.persistToDisk();
-
-      return {
-        verified: true,
-        isConsumableTopUp: true,
-        entitlement: await this.getEntitlement(cleanUserId),
-      };
-    }
-
-    // Handle Subscription SKUs (PRO or ULTRA, 0-day trial)
-    const subProductId = productId as SubscriptionPlanId;
-    const planMeta = TUNEMIND_BILLING_PLANS.find((p) => p.planId === subProductId)!;
-
-    if (saRaw.startsWith('{')) {
-      const oauthToken = await this.getGooglePlayAccessToken(saRaw);
-      if (oauthToken) {
-        try {
-          const apiUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(
-            PACKAGE_NAME
-          )}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
-          const verifyRes = await fetch(apiUrl, {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${oauthToken}` },
-          });
-
-          if (!verifyRes.ok) {
-            return {
-              verified: false,
-              entitlement: await this.getEntitlement(cleanUserId),
-              error: `Google Play verification failed (${verifyRes.status})`,
-            };
-          }
-
-          const subInfo: any = await verifyRes.json();
-          const state = String(subInfo?.subscriptionState || '');
-          const isActiveState =
-            state === 'SUBSCRIPTION_STATE_ACTIVE' ||
-            state === 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD';
-
-          if (!isActiveState) {
-            await this.saveSubscriptionRecord({
-              userId: cleanUserId,
-              tier: 'FREE',
-              planId: null,
-              billingSource: 'google_play',
-              currentPeriodEndMs: null,
-              autoRenewing: false,
-              purchaseTokenHash: tokenHash,
-              verificationMode: `google_play_${state.toLowerCase()}`,
-              updatedAtMs: nowMs,
-            });
-            return {
-              verified: false,
-              entitlement: await this.getEntitlement(cleanUserId),
-              error: `Subscription not active (${state})`,
-            };
-          }
-
-          const lineItem = Array.isArray(subInfo?.lineItems) ? subInfo.lineItems[0] : null;
-          const expiryIso = lineItem?.expiryTime ? String(lineItem.expiryTime) : null;
-          const defaultWindowDays = planMeta.billingPeriod === 'YEARLY' ? 365 : 30;
-          const expiryMs = expiryIso ? new Date(expiryIso).getTime() : nowMs + defaultWindowDays * DAY_MS;
-          const autoRenew = Boolean(lineItem?.autoRenewingPlan?.autoRenewEnabled);
-
-          await this.saveSubscriptionRecord({
-            userId: cleanUserId,
-            tier: planMeta.tier,
-            planId: subProductId,
-            billingSource: 'google_play',
-            currentPeriodEndMs: expiryMs,
-            autoRenewing: autoRenew,
-            purchaseTokenHash: tokenHash,
-            verificationMode: 'google_play_v3_verified',
-            updatedAtMs: nowMs,
-          });
-
-          return {
-            verified: true,
-            entitlement: await this.getEntitlement(cleanUserId),
-          };
-        } catch (err: any) {
-          return {
-            verified: false,
-            entitlement: await this.getEntitlement(cleanUserId),
-            error: err?.message || 'Google Play network verification failed',
-          };
-        }
-      }
-    }
-
-    if (process.env.NODE_ENV === 'production') {
-      return {
-        verified: false,
-        entitlement: await this.getEntitlement(cleanUserId),
-        error: 'Google Play billing verification is not configured on the server.',
-      };
-    }
-
-    // Staging / Non-Production mode: immediately activate PRO or ULTRA (zero free trial)
-    const periodMs = (planMeta.billingPeriod === 'YEARLY' ? 365 : 30) * DAY_MS;
-    await this.saveSubscriptionRecord({
-      userId: cleanUserId,
-      tier: planMeta.tier,
-      planId: subProductId,
-      billingSource: 'google_play',
-      currentPeriodEndMs: nowMs + periodMs,
-      autoRenewing: true,
-      purchaseTokenHash: tokenHash,
-      verificationMode: 'play_token_recorded_pending_service_account',
-      updatedAtMs: nowMs,
-    });
-
+  private static async readDurableUsage(userId: string): Promise<UsageBucket> {
+    const db = getSupabaseAdminClient();
+    if (!db) throw new Error('AI usage storage unavailable');
+    const today = this.todayUtcDateKey();
+    const { data, error } = await db.from('subscription_ai_usage').select('usage_date,feature,units')
+      .eq('user_id', userId).gte('usage_date', this.currentUtcMonthKey() + '-01').lte('usage_date', today);
+    if (error) throw new Error('AI usage storage unavailable');
+    const total = (feature: AiFeatureKind, daily = false) => data
+      .filter(row => row.feature === feature && (!daily || row.usage_date === today))
+      .reduce((sum, row) => sum + row.units, 0);
     return {
-      verified: true,
-      entitlement: await this.getEntitlement(cleanUserId),
+      dateKey: today, monthKey: this.currentUtcMonthKey(),
+      agentDailyUsed: total('agent', true), agentMonthlyUsed: total('agent'),
+      voiceDailyMinutesUsed: total('voice', true), voiceMonthlyMinutesUsed: total('voice'),
+      deepResearchMonthlyUsed: total('deep_research'),
+      forYouDailyUsed: total('for_you', true), forYouMonthlyUsed: total('for_you'),
     };
-  }
-
-  public static async handlePlayRtdnNotification(rawNotification: any): Promise<{
-    handled: boolean;
-    notificationType?: number;
-  }> {
-    try {
-      const subNotif = rawNotification?.subscriptionNotification;
-      if (!subNotif) return { handled: false };
-      const notificationType = Number(subNotif.notificationType || 0);
-      const purchaseToken = String(subNotif.purchaseToken || '').trim();
-      const productId = String(subNotif.subscriptionId || 'tunemind_pro_annual');
-      if (!purchaseToken) return { handled: false };
-
-      this.ensureDiskLoaded();
-      const tokenHash = this.hashToken(purchaseToken);
-      const mappedUserId = this.tokenHashToUser.get(tokenHash);
-      if (!mappedUserId) {
-        return { handled: false, notificationType };
-      }
-
-      // Expired (13), Revoked (12), On Hold (5), Paused (10)
-      if ([5, 10, 12, 13].includes(notificationType)) {
-        await this.saveSubscriptionRecord({
-          userId: mappedUserId,
-          tier: 'FREE',
-          planId: null,
-          billingSource: 'google_play',
-          currentPeriodEndMs: null,
-          autoRenewing: false,
-          purchaseTokenHash: tokenHash,
-          verificationMode: `rtdn_revoked_${notificationType}`,
-          updatedAtMs: Date.now(),
-        });
-        return { handled: true, notificationType };
-      }
-
-      await this.verifyGooglePlayPurchase({
-        userId: mappedUserId,
-        productId,
-        purchaseToken,
-        packageName: PACKAGE_NAME,
-      });
-      return { handled: true, notificationType };
-    } catch {
-      return { handled: false };
-    }
   }
 }

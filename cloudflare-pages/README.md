@@ -1,5 +1,7 @@
 # TuneMind website migration to Cloudflare Pages Free
 
+The deployment notes below describe the December 19 cutover. The Google Play Billing development branch replaces the legacy checkout with a static subscription information page. See the [billing migration report](../TUNEMIND_GOOGLE_PLAY_BILLING_MIGRATION.md) for the pending production routing and release steps.
+
 ## Live since 19 December 2026
 
 The nine public pages and their assets can run on Pages without a server. Keep Android, authentication, checkout, callbacks and shared links on Render. **Do not replace the apex with a Pages CNAME.** Existing Android builds use https://tunemind.co and wss://tunemind.co. A static replacement would strand those clients. Cloudflare now serves the public pages through a Worker. The nameserver change was approved and completed. Render and GitHub main were not redeployed.

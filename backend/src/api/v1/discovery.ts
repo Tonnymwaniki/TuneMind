@@ -28,18 +28,24 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
   generatingDailyDrop.add(effectiveUserId);
   try {
     const body = req.body || {};
-    const timezone = forYouTimeZone(body.timezone);
-    const dropDate = forYouDay(timezone) + '@12AM';
+    let timezone = forYouTimeZone(body.timezone);
     const db = getSupabaseAdminClient();
     if (!db) {
       res.status(503).json({ message: 'For You is temporarily unavailable.' });
       return;
     }
+    stage = 'read_entitlement';
+    const entitlement = await SubscriptionEntitlementStore.getEntitlement(effectiveUserId);
+    const metered = process.env.NODE_ENV === 'production' && !entitlement.aiOpenAccess;
+    if (metered) {
+      const calendar = await db.rpc('for_you_billing_zone', { p_user: effectiveUserId, p_zone: timezone });
+      if (calendar.error || typeof calendar.data !== 'string') throw new Error('For You calendar unavailable');
+      timezone = calendar.data;
+    }
+    const dropDate = forYouDay(timezone) + '@12AM';
     const { data: cached, error: readError } = await db.from('for_you_daily_drops').select('payload')
       .eq('user_id', effectiveUserId).eq('drop_date', dropDate).maybeSingle();
     if (readError) throw readError;
-    stage = 'read_entitlement';
-    const entitlement = await SubscriptionEntitlementStore.getEntitlement(effectiveUserId);
     if (cached) {
       res.json({ ...cached.payload, entitlement, cacheHit: true });
       return;
@@ -113,19 +119,29 @@ router.post('/daily-drop', requireAuth, requirePremium, async (req: Request, res
       return;
     }
     stage = 'commit_drop';
-    const { data: committed, error: commitError } = await db.rpc('commit_for_you_drop', {
-      p_user: effectiveUserId, p_day: dropDate, p_payload: result
+    const { data: committed, error: commitError } = await db.rpc(metered ? 'commit_metered_for_you_drop' : 'commit_for_you_drop', {
+      p_user: effectiveUserId, p_day: dropDate, p_payload: result,
+      ...(metered ? { p_monthly: entitlement.monthlyForYouLimit } : {})
     });
+    if (metered && commitError?.code === 'P0003') {
+      res.status(409).json({ message: 'A new day started. Sync the current drop.' });
+      return;
+    }
+    if (metered && commitError?.code === 'P0002') {
+      res.status(429).json({ status: 'quota_reached', message: 'Your For You allowance has been used.' });
+      return;
+    }
     if (commitError) throw commitError;
     if (!committed || typeof committed !== 'object' || !Array.isArray(committed.recommendations)) {
       throw new Error('Invalid For You commit result');
     }
     const { _newDrop, ...drop } = committed;
     stage = 'record_usage';
-    const usage = result.isAiGenerated && _newDrop
+    const usage = !metered && result.isAiGenerated && _newDrop
       ? await SubscriptionEntitlementStore.checkAndConsumeAiQuota(effectiveUserId, 'for_you')
       : null;
-    res.json({ ...drop, entitlement: usage?.entitlement ?? entitlement });
+    res.json({ ...drop, entitlement: metered && _newDrop
+      ? await SubscriptionEntitlementStore.getEntitlement(effectiveUserId) : usage?.entitlement ?? entitlement });
   } catch (error) {
     console.error(`[discovery] Daily drop unavailable at ${stage}:`, error);
     res.status(503).json({ message: 'Your daily drop is temporarily unavailable.' });

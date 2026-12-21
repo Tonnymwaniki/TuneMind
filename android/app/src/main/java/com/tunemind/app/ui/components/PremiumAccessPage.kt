@@ -23,6 +23,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,9 @@ internal fun PremiumAccessPage(
     reason: String?,
     onBack: () -> Unit,
     onCheckAccess: suspend () -> BillingUiState,
+    onPurchase: (String) -> Unit,
+    onRestore: () -> Unit,
+    onManage: () -> Unit,
     onOpenRoadmap: () -> Unit = {}
 ) {
     val theme = LocalAdaptiveTheme.current
@@ -174,22 +178,19 @@ internal fun PremiumAccessPage(
                     }
                 }
                 val voiceMonthLeft = (billingState.monthlyVoiceMinutesLimit - billingState.monthlyVoiceMinutesUsed).coerceAtLeast(0)
-                val voiceDayLeft = (billingState.dailyVoiceMinutesLimit - billingState.dailyVoiceMinutesUsed).coerceAtLeast(0)
                 val chatMonthLeft = (billingState.monthlyAgentLimit - billingState.monthlyAgentUsed).coerceAtLeast(0)
-                val deepMonthLeft = (billingState.monthlyDeepResearchLimit - billingState.monthlyDeepResearchUsed).coerceAtLeast(0)
-                val forYouMonthLeft = (billingState.monthlyForYouLimit - billingState.monthlyForYouUsed).coerceAtLeast(0)
                 StudioHairlineDivider()
                 AllowanceLine(
                     label = "Autonomous Voice AI",
-                    detail = "$voiceMonthLeft of ${billingState.monthlyVoiceMinutesLimit} min left · $voiceDayLeft/${billingState.dailyVoiceMinutesLimit} today"
+                    detail = "$voiceMonthLeft of ${billingState.monthlyVoiceMinutesLimit} minutes left this month"
                 )
                 AllowanceLine(
                     label = "Music Research Chat",
-                    detail = "$chatMonthLeft of ${billingState.monthlyAgentLimit} queries left · $deepMonthLeft/${billingState.monthlyDeepResearchLimit} Deep Research"
+                    detail = "$chatMonthLeft of ${billingState.monthlyAgentLimit} requests left this month"
                 )
                 AllowanceLine(
                     label = "For You & Wildcards",
-                    detail = "$forYouMonthLeft of ${billingState.monthlyForYouLimit} drops left this month"
+                    detail = "One personalized drop per day, with up to 15 songs"
                 )
             }
         }
@@ -222,19 +223,31 @@ internal fun PremiumAccessPage(
         StudioSectionHeader("Monthly plans")
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PlanRowBlock(
-                name = "TuneMind Pro",
-                price = "KSh 249 / mo",
-                tag = if (billingState.tier == TuneMindTier.PRO && isSubscribed) "Active" else "Everyday",
-                highlighted = true,
-                summary = "20 Voice min/mo (5/day) · 45 Chat queries/mo (2 Deep Research) · 30 For You drops/mo"
+                name = "TuneMind Free",
+                price = "Free",
+                tag = if (!isSubscribed) "Current plan" else "Included",
+                highlighted = false,
+                summary = "Listening history, statistics, Song Cards, Wraps, Time Machine and the Vault"
             )
-            PlanRowBlock(
-                name = "TuneMind Ultra",
-                price = "KSh 599 / mo",
-                tag = if (billingState.tier == TuneMindTier.ULTRA && isSubscribed) "Active" else "3.5× capacity",
-                highlighted = billingState.tier == TuneMindTier.ULTRA && isSubscribed,
-                summary = "75 Voice min/mo (15/day) · 150 Chat queries/mo (10 Deep Research) · 45 For You drops/mo"
-            )
+            billingState.plans.forEach { plan ->
+                val current = isSubscribed && billingState.activePlanId == plan.productId
+                PlanRowBlock(
+                    name = plan.title,
+                    price = if (plan.isPlayProductReady) plan.formattedPrice + " / month" else "Price unavailable",
+                    tag = if (current) "Current plan" else "Monthly",
+                    highlighted = current,
+                    summary = plan.voiceAllowanceSummary + " · " + plan.researchAllowanceSummary +
+                        " · Daily For You and World Wildcards"
+                )
+                if (signedIn && !current && billingState.billingSource != "payhero") {
+                    Button(
+                        enabled = billingState.playPurchasesEnabled && plan.isPlayProductReady && !billingState.isLoading,
+                        onClick = { onPurchase(plan.productId) }
+                    ) {
+                        Text(if (isSubscribed) "Switch to " + plan.title else "Subscribe to " + plan.title)
+                    }
+                }
+            }
         }
 
         // ── 5. PLAY-STORE-SAFE ACTIVATION & REFRESH ──
@@ -245,12 +258,19 @@ internal fun PremiumAccessPage(
                     text = if (isSubscribed) {
                         "Your membership syncs automatically to this TuneMind account. Tap below if you recently renewed or upgraded."
                     } else {
-                        "Manage or activate your Pro or Ultra membership on tunemind.co using this same TuneMind account, then tap Refresh access below."
+                        "Choose a plan above. Google Play confirms your local price. Subscriptions renew monthly until cancelled."
                     },
                     color = theme.secondaryText,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp
                 )
+                billingState.statusMessage?.let { Text(it, color = theme.secondaryText) }
+                if (billingState.billingSource == "payhero") {
+                    Text("Your current membership stays active until the date shown above.", color = theme.secondaryText)
+                } else {
+                    TextButton(onClick = onRestore, enabled = !billingState.isLoading) { Text("Restore purchases") }
+                    TextButton(onClick = onManage) { Text("Manage in Google Play") }
+                }
 
                 if (!refreshFeedback.isNullOrBlank()) {
                     Text(

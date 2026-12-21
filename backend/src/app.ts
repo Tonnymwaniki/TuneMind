@@ -23,7 +23,6 @@ import { createConnectionRouter } from './api/v1/connection';
 import { createUniversalLinksRouter } from './api/v1/universalLinks';
 import waitlistRouter from './api/v1/waitlist';
 import publicWebsiteRouter, { renderPublicWebsite } from './api/v1/publicWebsite';
-import { createCheckoutRouter } from './api/v1/checkout';
 import { SupabaseIntelligenceStore } from './domain/storage/SupabaseIntelligenceStore';
 import { DEFAULT_VAULT_MODEL_CONFIG, DopamineVaultEngine, VaultListeningEvidence } from './domain/vault/DopamineVaultEngine';
 import { DopamineVaultStore } from './domain/vault/DopamineVaultStore';
@@ -45,7 +44,7 @@ export function createApp(): express.Express {
     next();
   });
   app.use(requestLogger);
-  app.use(['/api/v1/checkout', '/api/v1/support', '/api/v1/account', '/api/v1/billing', '/api/v1/waitlist'],
+  app.use(['/api/v1/support', '/api/v1/account', '/api/v1/billing', '/api/v1/waitlist'],
     express.json({ limit: '48kb' }));
   app.use(['/api/chat', '/api/v1/reasoning', '/api/v1/realtime', '/api/v1/discovery'],
     express.json({ limit: '512kb' }));
@@ -399,7 +398,6 @@ export function createApp(): express.Express {
   });
 
   app.use(publicWebsiteRouter);
-  app.use('/api/v1/checkout', createCheckoutRouter());
   app.get('/waitlist', (_req: Request, res: Response) => {
     res.redirect(302, '/');
   });

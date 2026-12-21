@@ -147,7 +147,7 @@ router.get('/privacy', (_req: Request, res: Response) => {
         },
         {
           heading: 'Other services',
-          body: 'Music searches and connected features can send track queries and identifiers to music providers. Firebase Crashlytics can receive device and crash diagnostics. For M-Pesa checkout, PayHero processes the payment request using your mobile number and order details. TuneMind uses payment references and order status to manage access.'
+          body: 'Music searches and connected features can send track queries and identifiers to music providers. Firebase Crashlytics can receive device and crash diagnostics. Google Play processes new subscription payments. TuneMind uses purchase identifiers and verified subscription status to provide access. Historical payment records may be retained for reconciliation and support.'
         },
         {
           heading: 'Your controls',
@@ -207,12 +207,12 @@ router.get('/refund-policy', (_req: Request, res: Response) => {
           body: 'Listening history and statistics are free. When subscriptions are available, the website displays the monthly price and limits for Pro and Ultra before payment.'
         },
         {
-          heading: 'Website payments',
-          body: 'Kenyan website orders use M-Pesa through PayHero. Review the plan and amount before approving a prompt. Website renewals require a new payment.'
+          heading: 'Google Play billing',
+          body: 'New subscriptions are purchased inside TuneMind for Android and renew monthly unless cancelled. Manage your plan in Google Play subscriptions.'
         },
         {
           heading: 'Refund requests',
-          body: 'For a duplicate charge, missing access or a refund request, email <a href="mailto:support@tunemind.co">support@tunemind.co</a> with the order reference and date. Never send a PIN or password. For any existing Google Play purchase, use Google Play order history or contact us with your order reference.'
+          body: 'For a duplicate charge, missing access or a refund request, email <a href="mailto:support@tunemind.co">support@tunemind.co</a> with the order reference and date. Never send a PIN or password. For Google Play purchases, review your Play order history and Google Play refund options. TuneMind support can help investigate missing access or an earlier website order.'
         }
       ]
     )
@@ -229,15 +229,15 @@ router.get('/cookies', (_req: Request, res: Response) => {
     renderLegalHtml(
       '/cookies',
       'TuneMind Cookie Policy',
-      'How TuneMind uses browser storage for sign-in and subscription checkout.',
+      'How TuneMind uses browser storage.',
       [
         {
           heading: 'Public pages',
           body: 'You can read the product, company and policy pages without signing in. These pages do not load third-party analytics scripts.'
         },
         {
-          heading: 'Subscription checkout',
-          body: 'The subscription page uses browser storage to remember the selected plan and maintain sign-in and order state. Clearing site data can sign you out and remove those local preferences.'
+          heading: 'Google Play',
+          body: 'Our subscription information page links to Google Play. Google Play may use browser storage under its own policies.'
         },
         {
           heading: 'Contact',

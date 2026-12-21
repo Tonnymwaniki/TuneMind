@@ -8,7 +8,7 @@ import { describeTuneMindCapabilities, describeTuneMindTool, getResearchTools, r
 import { projectDeviceFacts, tuneMindDeviceTools } from '../../domain/reasoning/TuneMindDeviceTools';
 import { askTuneMindBrain, askTuneMindBrainTool, encodePcm16AsWavBase64, globalCatalogVoiceTool, isVoicePlannerEnabled, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
 import { detectGlobalSongsByMemory, fetchOpenMusicCharts, searchOpenMusicCatalog } from './musicProfiles';
-import { isHostedAiTesting, isPremiumAiEnabled } from '../../config/premiumLaunch';
+import { arePlayPurchasesEnabled, isHostedAiTesting, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
 import { hasActivePremiumAccess } from '../../middleware/requirePremium';
 
@@ -180,7 +180,7 @@ const createUpstream = (url: string, protocols: string[]) => new WebSocket(url, 
 
 export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiListeningTool, readContext = readPyAiVoiceContext) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME, perMessageDeflate: false });
-  let busy = false;
+  const busy = new Set<string>();
 
   return async (request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
     const onSocketError = () => socket.destroy();
@@ -188,7 +188,7 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
       socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     socket.on('error', onSocketError);
     const deadline = setTimeout(() => socket.destroy(), CONNECT_MS);
-    let reserved = false;
+    let reserved: string | undefined;
     let upgraded = false;
     try {
       const key = process.env.PYAI_API_KEY?.trim();
@@ -198,8 +198,9 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
         Boolean(founderId) && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address ?? '');
       const hostedIds = (process.env.PYAI_OMNI_USER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean);
       const hostedTesting = isHostedAiTesting();
+      const playLaunch = arePlayPurchasesEnabled();
       const hosted = process.env.NODE_ENV === 'production' && process.env.PYAI_OMNI_ENABLED === 'true' &&
-        (hostedTesting || hostedIds.length > 0);
+        (hostedTesting || playLaunch || hostedIds.length > 0);
       if (!key || (!local && !hosted)) {
         reject('404 Not Found');
         return;
@@ -208,15 +209,20 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
       const user = token ? (await verifySupabaseJwt(token)).user : null;
       if (socket.destroyed) return;
       if (!user) { reject('401 Unauthorized'); return; }
-      if (local ? user.id !== founderId : !hostedTesting && !hostedIds.includes(user.id)) { reject('403 Forbidden'); return; }
-      if (busy) {
+      if (local ? user.id !== founderId : !hostedTesting && !playLaunch && !hostedIds.includes(user.id)) { reject('403 Forbidden'); return; }
+      const sessionKey = local ? 'local' : user.id;
+      const configuredLimit = Number(process.env.PYAI_OMNI_MAX_CONCURRENT || '10');
+      const capacity = Number.isSafeInteger(configuredLimit) && configuredLimit > 0 ? configuredLimit : 10;
+      if (busy.has(sessionKey) || busy.size >= capacity) {
         socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nX-TuneMind-Voice-Status: busy\r\n\r\n');
         return;
       }
-      busy = reserved = true;
+      busy.add(sessionKey);
+      reserved = sessionKey;
       if (hosted && !hostedTesting) {
         if (!isPremiumAiEnabled()) { reject('503 Service Unavailable'); return; }
-        if (!hasActivePremiumAccess(await SubscriptionEntitlementStore.getEntitlement(user.id))) {
+        const entitlement = await SubscriptionEntitlementStore.getEntitlement(user.id);
+        if (!hasActivePremiumAccess(entitlement) || (entitlement.currentPeriodEndMs ?? 0) < Date.now() + SESSION_MS) {
           reject('402 Payment Required');
           return;
         }
@@ -242,7 +248,7 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
           relay(
             client,
             dial(`${OMNI_URL_BASE}${inputSampleRate}`, ['pyai.v1', `pyai-key.${key}`]),
-            () => { busy = false; },
+            () => { busy.delete(sessionKey); },
             timeZone,
             toolsEnabled ? (name, args, signal) => runTool(user.id, timeZone, name, args, signal) : undefined,
             toolsEnabled ? signal => readContext(user.id, timeZone, signal) : undefined,
@@ -256,7 +262,7 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             installedPlayers
           );
         } catch {
-          busy = false;
+          busy.delete(sessionKey);
           client.close(1011, 'voice_unavailable');
         }
       });
@@ -264,7 +270,7 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
       if (!socket.destroyed) reject('503 Service Unavailable');
     } finally {
       clearTimeout(deadline);
-      if (reserved && !upgraded) busy = false;
+      if (reserved && !upgraded) busy.delete(reserved);
     }
   };
 }

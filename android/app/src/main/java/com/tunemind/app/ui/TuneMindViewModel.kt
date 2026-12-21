@@ -314,25 +314,6 @@ class TuneMindViewModel : ViewModel() {
         _paywallFocusTopUps.value = false
     }
 
-    fun startProPurchase(activity: android.app.Activity, productId: String) {
-        com.tunemind.app.billing.TuneMindBillingManager.getInstance(activity)
-            .launchSubscriptionPurchase(activity, productId)
-    }
-
-    fun startTopUpPurchase(activity: android.app.Activity, packId: String) {
-        com.tunemind.app.billing.TuneMindBillingManager.getInstance(activity)
-            .launchTopUpPurchase(activity, packId)
-    }
-
-    fun restoreProPurchases(context: android.content.Context) {
-        com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).restorePurchases()
-    }
-
-    fun manageProSubscription(context: android.content.Context) {
-        com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
-            .openManageSubscriptionsInPlayStore(context)
-    }
-
     private val playedOrConsumedQueueKeys = LinkedHashSet<String>()
     @Volatile
     private var queueRotationOffset: Int = 0
