@@ -576,8 +576,8 @@ private fun SelectablePlanCard(
 
         // Concise Allowance Summary
         Text(
-            text = "${plan.voiceAllowanceSummary.replace(" minutes/month", " min Voice")}  ·  " +
-                "${plan.researchAllowanceSummary.replace(" requests/month", " Chat/mo")}  ·  Daily For You",
+            text = "${plan.voiceAllowanceSummary.replace(" minutes/month", " min/mo")}  ·  " +
+                "${plan.researchAllowanceSummary.replace(" requests/month", "/mo")}  ·  Daily For You",
             color = theme.secondaryText,
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
