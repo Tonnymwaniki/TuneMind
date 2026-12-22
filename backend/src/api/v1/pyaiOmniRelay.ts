@@ -227,10 +227,21 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
           return;
         }
         if (socket.destroyed) return;
-        const allowance = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(user.id, 'voice', { units: 3 });
+        // Fair per-minute Voice billing: charge 1 minute on connect, then +1 min per additional minute actually used.
+        const allowance = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(user.id, 'voice', { units: 1 });
         if (socket.destroyed) return;
         if (!allowance.allowed) { reject('429 Too Many Requests'); return; }
       }
+      const chargeExtraMinute = hosted && !hostedTesting
+        ? async () => {
+            try {
+              const next = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(user.id, 'voice', { units: 1 });
+              return next.allowed;
+            } catch {
+              return false;
+            }
+          }
+        : undefined;
       wss.handleUpgrade(request, socket, head, client => {
         upgraded = true;
         socket.removeListener('error', onSocketError);
@@ -259,7 +270,8 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             inputSampleRate,
             request.headers['x-tunemind-voice-ui'] === '1',
             preferredPlayer,
-            installedPlayers
+            installedPlayers,
+            chargeExtraMinute
           );
         } catch {
           busy.delete(sessionKey);
@@ -289,7 +301,8 @@ function relay(
   inputSampleRate = 24000,
   voiceUiEnabled = false,
   preferredPlayer = '',
-  installedPlayers: string[] = []
+  installedPlayers: string[] = [],
+  chargeExtraMinute?: () => Promise<boolean>
 ) {
   const start = performance.now();
   const inputSamplesPerMs = inputSampleRate / 1000;
@@ -369,6 +382,14 @@ function relay(
   let idle: ReturnType<typeof setTimeout> | undefined;
   const connect = setTimeout(() => end(1011, 'setup_timeout'), CONNECT_MS);
   const maxDuration = setTimeout(() => end(1000, 'session_limit', true), SESSION_MS);
+  const minuteTicker = chargeExtraMinute
+    ? setInterval(() => {
+        if (ended) return;
+        void chargeExtraMinute().then(allowed => {
+          if (!allowed && !ended) end(1000, 'quota_limit', true);
+        });
+      }, 60_000)
+    : undefined;
 
   function end(code: number, reason: string, graceful = false) {
     if (ended) return;
@@ -376,6 +397,7 @@ function relay(
     toolAbort.abort();
     clearTimeout(connect);
     clearTimeout(maxDuration);
+    if (minuteTicker) clearInterval(minuteTicker);
     clearTimeout(idle);
     clearTimeout(pendingDeviceCall?.timer);
     pendingDeviceCall?.onComplete?.({ success: false, status: 'session_ended' });

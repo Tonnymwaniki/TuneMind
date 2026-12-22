@@ -7,6 +7,23 @@ export const PLAY_PLANS = {
   tunemind_pro: { tier: 'PRO', basePlan: 'pro-monthly', voice: 15, chat: 25 },
   tunemind_ultra: { tier: 'ULTRA', basePlan: 'ultra-monthly', voice: 36, chat: 60 },
 } as const;
+export const PLAY_BOOST_PACKS = {
+  tunemind_boost_voice: {
+    title: 'Voice Boost',
+    subtitle: '+10 Autonomous AI Voice minutes (valid 30 days)',
+    voiceMinutes: 10,
+    researchRequests: 0,
+    validityDays: 30,
+  },
+  tunemind_boost_ai: {
+    title: 'AI Power Boost',
+    subtitle: '+15 Voice minutes & +25 Research Chat requests (valid 30 days)',
+    voiceMinutes: 15,
+    researchRequests: 25,
+    validityDays: 30,
+  },
+} as const;
+export type BoostPackId = keyof typeof PLAY_BOOST_PACKS;
 const origin = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/' + PLAY_PACKAGE;
 const activeStates = new Set(['SUBSCRIPTION_STATE_ACTIVE', 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD', 'SUBSCRIPTION_STATE_CANCELED']);
 const accountVerifier = new OAuth2Client();
@@ -220,5 +237,76 @@ export async function authenticatePlayPush(header: string | undefined, scheduled
     return claim?.email_verified === true && claim.email === expectedEmail;
   } catch {
     return false;
+  }
+}
+
+export async function verifyPlayBoostPurchase(productId: string, token: string, userId: string): Promise<boolean> {
+  if (!(productId in PLAY_BOOST_PACKS)) return false;
+  const pack = PLAY_BOOST_PACKS[productId as BoostPackId];
+  const db = getSupabaseAdminClient();
+  if (!db || !playConfigured()) throw new Error('Play boost verification unavailable');
+  const response = await publisher(
+    `/purchases/products/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}`,
+    'GET'
+  );
+  if (response.status === 404 || response.status === 410) return false;
+  if (response.status < 200 || response.status >= 300) throw new Error('Play product lookup failed');
+  const purchase = response.data as { purchaseState?: number; obfuscatedExternalAccountId?: string };
+  // purchaseState 0 = Purchased, 1 = Canceled, 2 = Pending
+  if (purchase?.purchaseState !== 0) return false;
+  if (purchase.obfuscatedExternalAccountId && purchase.obfuscatedExternalAccountId !== playAccount(userId)) {
+    return false;
+  }
+  const expiresAt = new Date(Date.now() + pack.validityDays * 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await db.rpc('record_play_boost_purchase', {
+    p_user: userId,
+    p_hash: playHash(token),
+    p_product: productId,
+    p_voice: pack.voiceMinutes,
+    p_research: pack.researchRequests,
+    p_expires: expiresAt,
+  });
+  if (error) throw new Error('Play boost storage unavailable');
+  return data === true;
+}
+
+export async function readDurableBoostBalance(userId: string): Promise<{
+  voiceMinutesRemaining: number;
+  researchRemaining: number;
+  deepResearchRemaining: number;
+  forYouRemaining: number;
+  expiresAtMs: number | null;
+}> {
+  const db = getSupabaseAdminClient();
+  if (!db) {
+    return { voiceMinutesRemaining: 0, researchRemaining: 0, deepResearchRemaining: 0, forYouRemaining: 0, expiresAtMs: null };
+  }
+  try {
+    const { data, error } = await db
+      .from('play_boost_purchases')
+      .select('voice_minutes_remaining,research_remaining,expires_at')
+      .eq('user_id', userId)
+      .gt('expires_at', new Date().toISOString());
+    if (error || !Array.isArray(data) || data.length === 0) {
+      return { voiceMinutesRemaining: 0, researchRemaining: 0, deepResearchRemaining: 0, forYouRemaining: 0, expiresAtMs: null };
+    }
+    let voice = 0;
+    let research = 0;
+    let maxExpiry = 0;
+    for (const row of data) {
+      voice += Number(row.voice_minutes_remaining || 0);
+      research += Number(row.research_remaining || 0);
+      const exp = Date.parse(String(row.expires_at || ''));
+      if (Number.isFinite(exp) && exp > maxExpiry) maxExpiry = exp;
+    }
+    return {
+      voiceMinutesRemaining: voice,
+      researchRemaining: research,
+      deepResearchRemaining: 0,
+      forYouRemaining: 0,
+      expiresAtMs: maxExpiry > 0 ? maxExpiry : null,
+    };
+  } catch {
+    return { voiceMinutesRemaining: 0, researchRemaining: 0, deepResearchRemaining: 0, forYouRemaining: 0, expiresAtMs: null };
   }
 }

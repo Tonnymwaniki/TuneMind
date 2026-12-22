@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../../middleware/authMiddleware';
-import { SubscriptionEntitlementStore, TUNEMIND_BILLING_PLANS } from '../../domain/billing/SubscriptionEntitlementStore';
+import { SubscriptionEntitlementStore, TUNEMIND_BILLING_PLANS, TUNEMIND_PLAY_BOOST_PACKS } from '../../domain/billing/SubscriptionEntitlementStore';
 import { arePlayPurchasesEnabled, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import {
-  authenticatePlayPush, PLAY_PACKAGE, playConfigured, preparePlayAccount, reconcileDuePlayPurchases, syncPlayPurchase,
+  authenticatePlayPush, PLAY_PACKAGE, playConfigured, preparePlayAccount, reconcileDuePlayPurchases, syncPlayPurchase, verifyPlayBoostPurchase,
 } from '../../domain/billing/GooglePlaySubscriptions';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 
@@ -16,7 +16,7 @@ router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); ne
 router.get('/plans', (_req, res) => {
   const enabled = arePlayPurchasesEnabled() && playConfigured();
   res.json({ status: 'ok', premiumAiEnabled: isPremiumAiEnabled(), playPurchasesEnabled: enabled,
-    trialDays: 0, plans: enabled ? TUNEMIND_BILLING_PLANS : [] });
+    trialDays: 0, plans: enabled ? TUNEMIND_BILLING_PLANS : [], boostPacks: enabled ? TUNEMIND_PLAY_BOOST_PACKS : [] });
 });
 router.get('/entitlement', requireAuth, async (req, res) => {
   try {
@@ -49,6 +49,21 @@ router.post('/google-play/verify', requireAuth, limitVerify, async (req, res) =>
     res.status(verified ? 200 : 422).json({ verified, entitlement });
   } catch {
     res.status(503).json({ message: 'Google Play verification is temporarily unavailable.' });
+  }
+});
+router.post('/google-play/verify-boost', requireAuth, limitVerify, async (req, res) => {
+  const parsed = z.object({
+    productId: z.string().trim().min(3).max(80),
+    purchaseToken,
+  }).safeParse(req.body);
+  if (!parsed.success) { res.sendStatus(400); return; }
+  try {
+    const user = req.authUser!.id;
+    const verified = await verifyPlayBoostPurchase(parsed.data.productId, parsed.data.purchaseToken, user);
+    const entitlement = await SubscriptionEntitlementStore.getEntitlement(user);
+    res.status(verified ? 200 : 422).json({ verified, entitlement });
+  } catch {
+    res.status(503).json({ message: 'Google Play boost verification is temporarily unavailable.' });
   }
 });
 router.post('/google-play/restore', requireAuth, limitVerify, async (req, res) => {

@@ -2567,6 +2567,10 @@ open class MainActivity : ComponentActivity() {
                                     com.tunemind.app.billing.TuneMindBillingManager.PRODUCT_ULTRA_MONTHLY
                                 )
                         },
+                        onPurchaseBoost = { productId ->
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
+                                .launchBoostPurchase(this@MainActivity, productId)
+                        },
                         onRestore = {
                             com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).restorePurchases()
                         },

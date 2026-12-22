@@ -4,7 +4,9 @@ import path from 'path';
 import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
 import { arePlayPurchasesEnabled, canUseAiWithoutSubscription, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { readWebsiteAllowance } from './LegacyWebsiteAllowance';
-import { activePlaySubscription, PLAY_PLANS, playConfigured } from './GooglePlaySubscriptions';
+import {
+  activePlaySubscription, PLAY_BOOST_PACKS, PLAY_PLANS, playConfigured, readDurableBoostBalance,
+} from './GooglePlaySubscriptions';
 
 export type SubscriptionTier = 'FREE' | 'PRO' | 'ULTRA';
 export type SubscriptionPlanId = keyof typeof PLAY_PLANS
@@ -87,10 +89,14 @@ export interface UserEntitlementSnapshot {
   dailyAgentLimit: number;
   dailyAgentUsed: number;
   dailyAgentRemaining: number;
+  weeklyAgentLimit: number;
+  weeklyAgentUsed: number;
   monthlyAgentLimit: number;
   monthlyAgentUsed: number;
   dailyVoiceMinutesLimit: number;
   dailyVoiceMinutesUsed: number;
+  weeklyVoiceMinutesLimit: number;
+  weeklyVoiceMinutesUsed: number;
   monthlyVoiceMinutesLimit: number;
   monthlyVoiceMinutesUsed: number;
   maxContinuousVoiceMinutes: number;
@@ -149,8 +155,10 @@ interface UsageBucket {
   dateKey: string;
   monthKey: string;
   agentDailyUsed: number;
+  agentWeeklyUsed?: number;
   agentMonthlyUsed: number;
   voiceDailyMinutesUsed: number;
+  voiceWeeklyMinutesUsed?: number;
   voiceMonthlyMinutesUsed: number;
   deepResearchMonthlyUsed: number;
   forYouDailyUsed: number;
@@ -164,6 +172,15 @@ export const USD_TO_KES_RATE = 130.15;
 export const TUNEMIND_BILLING_PLANS = Object.entries(PLAY_PLANS).map(([productId, plan]) => ({
   productId, basePlanId: plan.basePlan, tier: plan.tier, billingPeriod: 'MONTHLY',
   voiceMinutes: plan.voice, researchRequests: plan.chat, songsPerDailyDrop: 15,
+}));
+
+export const TUNEMIND_PLAY_BOOST_PACKS = Object.entries(PLAY_BOOST_PACKS).map(([productId, pack]) => ({
+  productId,
+  title: pack.title,
+  subtitle: pack.subtitle,
+  voiceMinutes: pack.voiceMinutes,
+  researchRequests: pack.researchRequests,
+  validityDays: pack.validityDays,
 }));
 
 export const TUNEMIND_TOPUP_PACKS: TopUpPackOffer[] = [
@@ -304,20 +321,24 @@ export class SubscriptionEntitlementStore {
     switch (tier) {
       case 'ULTRA':
         return {
-          dailyAgentLimit: 60,
+          dailyAgentLimit: 10,
+          weeklyAgentLimit: 25,
           monthlyAgentLimit: 60,
-          dailyVoiceMinutesLimit: 36,
+          dailyVoiceMinutesLimit: 6,
+          weeklyVoiceMinutesLimit: 15,
           monthlyVoiceMinutesLimit: 36,
           maxContinuousVoiceMinutes: 3,
           monthlyDeepResearchLimit: 0,
-          dailyForYouLimit: 1,
-          monthlyForYouLimit: 31,
+          dailyForYouLimit: 2,
+          monthlyForYouLimit: 62,
         };
       case 'PRO':
         return {
-          dailyAgentLimit: 25,
+          dailyAgentLimit: 5,
+          weeklyAgentLimit: 12,
           monthlyAgentLimit: 25,
-          dailyVoiceMinutesLimit: 15,
+          dailyVoiceMinutesLimit: 3,
+          weeklyVoiceMinutesLimit: 7,
           monthlyVoiceMinutesLimit: 15,
           maxContinuousVoiceMinutes: 3,
           monthlyDeepResearchLimit: 0,
@@ -327,8 +348,10 @@ export class SubscriptionEntitlementStore {
       default:
         return {
           dailyAgentLimit: 0,
+          weeklyAgentLimit: 0,
           monthlyAgentLimit: 0,
           dailyVoiceMinutesLimit: 0,
+          weeklyVoiceMinutesLimit: 0,
           monthlyVoiceMinutesLimit: 0,
           maxContinuousVoiceMinutes: 0,
           monthlyDeepResearchLimit: 0,
@@ -556,9 +579,17 @@ export class SubscriptionEntitlementStore {
     const website = await this.activeWebsiteSubscription(cleanId);
     const useWebsite = website && (playTier === 'FREE' || (playTier === 'PRO' && website.tier === 'ULTRA'));
     const effectiveTier = useWebsite ? website.tier : playTier;
-    const limits = useWebsite ? website.allowance : this.resolveLimitsForTier(effectiveTier);
+    const limits = useWebsite
+      ? {
+          ...website.allowance,
+          weeklyAgentLimit: website.allowance.monthlyAgentLimit,
+          weeklyVoiceMinutesLimit: website.allowance.monthlyVoiceMinutesLimit,
+        }
+      : this.resolveLimitsForTier(effectiveTier);
     const usage = this.isDurableBilling() ? await this.readDurableUsage(cleanId) : this.getUsageBucket(cleanId);
-    const boostWallet = this.getBoostWalletBalance(cleanId);
+    const boostWallet = this.isDurableBilling()
+      ? await readDurableBoostBalance(cleanId)
+      : this.getBoostWalletBalance(cleanId);
 
     return {
       userId: cleanId,
@@ -580,10 +611,14 @@ export class SubscriptionEntitlementStore {
       dailyAgentLimit: limits.dailyAgentLimit,
       dailyAgentUsed: usage.agentDailyUsed,
       dailyAgentRemaining: Math.max(0, limits.dailyAgentLimit - usage.agentDailyUsed),
+      weeklyAgentLimit: limits.weeklyAgentLimit,
+      weeklyAgentUsed: usage.agentWeeklyUsed ?? usage.agentDailyUsed,
       monthlyAgentLimit: limits.monthlyAgentLimit,
       monthlyAgentUsed: usage.agentMonthlyUsed,
       dailyVoiceMinutesLimit: limits.dailyVoiceMinutesLimit,
       dailyVoiceMinutesUsed: usage.voiceDailyMinutesUsed,
+      weeklyVoiceMinutesLimit: limits.weeklyVoiceMinutesLimit,
+      weeklyVoiceMinutesUsed: usage.voiceWeeklyMinutesUsed ?? usage.voiceDailyMinutesUsed,
       monthlyVoiceMinutesLimit: limits.monthlyVoiceMinutesLimit,
       monthlyVoiceMinutesUsed: usage.voiceMonthlyMinutesUsed,
       maxContinuousVoiceMinutes: limits.maxContinuousVoiceMinutes,
@@ -648,22 +683,56 @@ export class SubscriptionEntitlementStore {
     if (this.isDurableBilling()) {
       const db = getSupabaseAdminClient();
       if (!db) throw new Error('AI quota storage is unavailable');
-      const [daily, monthly] = feature === 'agent'
-        ? [ent.dailyAgentLimit, ent.monthlyAgentLimit]
-        : feature === 'voice' ? [ent.dailyVoiceMinutesLimit, ent.monthlyVoiceMinutesLimit]
-        : feature === 'for_you' ? [ent.monthlyForYouLimit, ent.monthlyForYouLimit]
-        : [ent.monthlyDeepResearchLimit, ent.monthlyDeepResearchLimit];
-      const { data, error } = await db.rpc('consume_subscription_ai_usage', {
+      const [daily, weekly, monthly] = feature === 'agent'
+        ? [ent.dailyAgentLimit, ent.weeklyAgentLimit, ent.monthlyAgentLimit]
+        : feature === 'voice' ? [ent.dailyVoiceMinutesLimit, ent.weeklyVoiceMinutesLimit, ent.monthlyVoiceMinutesLimit]
+        : feature === 'for_you' ? [ent.dailyForYouRefreshLimit, ent.monthlyForYouLimit, ent.monthlyForYouLimit]
+        : [ent.monthlyDeepResearchLimit, ent.monthlyDeepResearchLimit, ent.monthlyDeepResearchLimit];
+
+      let allowedByPlan = false;
+      const paced = await db.rpc('consume_subscription_ai_usage_paced', {
         p_user: cleanId, p_feature: feature, p_units: units, p_daily: daily,
-        p_monthly: monthly, p_consume: shouldConsume,
+        p_weekly: weekly, p_monthly: monthly, p_consume: shouldConsume,
       });
-      if (error) throw new Error('AI quota storage is unavailable');
-      if (data !== true) {
-        return { allowed: false, entitlement: ent, code: 'PRO_FAIR_USE_REACHED',
-          message: 'Your AI allowance has been used. Try again after it resets.' };
+      if (!paced.error) {
+        allowedByPlan = paced.data === true;
+      } else {
+        // Safe fallback if migration 014 has not been applied yet
+        const legacyRpc = await db.rpc('consume_subscription_ai_usage', {
+          p_user: cleanId, p_feature: feature, p_units: units, p_daily: daily,
+          p_monthly: monthly, p_consume: shouldConsume,
+        });
+        if (legacyRpc.error) throw new Error('AI quota storage is unavailable');
+        allowedByPlan = legacyRpc.data === true;
       }
-      return { allowed: true, consumedFrom: 'plan_allowance',
-        entitlement: shouldConsume ? await this.getEntitlement(cleanId) : ent };
+
+      if (allowedByPlan) {
+        return {
+          allowed: true,
+          consumedFrom: 'plan_allowance',
+          entitlement: shouldConsume ? await this.getEntitlement(cleanId) : ent,
+        };
+      }
+
+      if (feature === 'voice' || feature === 'agent') {
+        const boost = await db.rpc('consume_play_boost_usage', {
+          p_user: cleanId, p_feature: feature, p_units: units, p_consume: shouldConsume,
+        });
+        if (!boost.error && boost.data === true) {
+          return {
+            allowed: true,
+            consumedFrom: 'boost_wallet',
+            entitlement: shouldConsume ? await this.getEntitlement(cleanId) : ent,
+          };
+        }
+      }
+
+      return {
+        allowed: false,
+        entitlement: ent,
+        code: 'PRO_FAIR_USE_REACHED',
+        message: 'You reached your current AI allowance. Upgrade to Ultra, add a Boost Pack, or wait for your next reset.',
+      };
     }
     const usage = this.getUsageBucket(cleanId);
 
@@ -755,22 +824,44 @@ export class SubscriptionEntitlementStore {
     return process.env.NODE_ENV === 'production' || process.env.TUNEMIND_DURABLE_BILLING === 'true';
   }
 
+  private static currentUtcWeekStartKey(): string {
+    const now = new Date();
+    const utcDay = now.getUTCDay(); // 0 = Sun, 1 = Mon, ...
+    const diffToMonday = utcDay === 0 ? 6 : utcDay - 1;
+    const monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - diffToMonday));
+    return monday.toISOString().slice(0, 10);
+  }
+
   private static async readDurableUsage(userId: string): Promise<UsageBucket> {
     const db = getSupabaseAdminClient();
     if (!db) throw new Error('AI usage storage unavailable');
     const today = this.todayUtcDateKey();
+    const weekStart = this.currentUtcWeekStartKey();
+    const monthStart = this.currentUtcMonthKey() + '-01';
+    const scanStart = weekStart < monthStart ? weekStart : monthStart;
     const { data, error } = await db.from('subscription_ai_usage').select('usage_date,feature,units')
-      .eq('user_id', userId).gte('usage_date', this.currentUtcMonthKey() + '-01').lte('usage_date', today);
+      .eq('user_id', userId).gte('usage_date', scanStart).lte('usage_date', today);
     if (error) throw new Error('AI usage storage unavailable');
-    const total = (feature: AiFeatureKind, daily = false) => data
-      .filter(row => row.feature === feature && (!daily || row.usage_date === today))
+    const total = (feature: AiFeatureKind, scope: 'day' | 'week' | 'month') => data
+      .filter(row => {
+        if (row.feature !== feature) return false;
+        if (scope === 'day') return row.usage_date === today;
+        if (scope === 'week') return row.usage_date >= weekStart;
+        return row.usage_date >= monthStart;
+      })
       .reduce((sum, row) => sum + row.units, 0);
     return {
-      dateKey: today, monthKey: this.currentUtcMonthKey(),
-      agentDailyUsed: total('agent', true), agentMonthlyUsed: total('agent'),
-      voiceDailyMinutesUsed: total('voice', true), voiceMonthlyMinutesUsed: total('voice'),
-      deepResearchMonthlyUsed: total('deep_research'),
-      forYouDailyUsed: total('for_you', true), forYouMonthlyUsed: total('for_you'),
+      dateKey: today,
+      monthKey: this.currentUtcMonthKey(),
+      agentDailyUsed: total('agent', 'day'),
+      agentWeeklyUsed: total('agent', 'week'),
+      agentMonthlyUsed: total('agent', 'month'),
+      voiceDailyMinutesUsed: total('voice', 'day'),
+      voiceWeeklyMinutesUsed: total('voice', 'week'),
+      voiceMonthlyMinutesUsed: total('voice', 'month'),
+      deepResearchMonthlyUsed: total('deep_research', 'month'),
+      forYouDailyUsed: total('for_you', 'day'),
+      forYouMonthlyUsed: total('for_you', 'month'),
     };
   }
 }

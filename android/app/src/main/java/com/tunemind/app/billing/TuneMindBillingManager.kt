@@ -9,6 +9,7 @@ import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
 import com.android.billingclient.api.BillingFlowParams
 import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.ConsumeParams
 import com.android.billingclient.api.PendingPurchasesParams
 import com.android.billingclient.api.ProductDetails
 import com.android.billingclient.api.Purchase
@@ -57,6 +58,16 @@ data class PlayPlanUiModel(
     val isPlayProductReady: Boolean = false
 )
 
+data class PlayBoostPackUiModel(
+    val productId: String,
+    val title: String,
+    val subtitle: String,
+    val formattedPrice: String = "",
+    val voiceMinutes: Int = 0,
+    val researchRequests: Int = 0,
+    val isPlayProductReady: Boolean = false
+)
+
 data class BillingUiState(
     val playPurchasesEnabled: Boolean = false,
     val premiumAiEnabled: Boolean = false,
@@ -73,10 +84,14 @@ data class BillingUiState(
     val dailyAgentLimit: Int = 0,
     val dailyAgentUsed: Int = 0,
     val dailyAgentRemaining: Int = 0,
+    val weeklyAgentLimit: Int = 0,
+    val weeklyAgentUsed: Int = 0,
     val monthlyAgentLimit: Int = 0,
     val monthlyAgentUsed: Int = 0,
     val dailyVoiceMinutesLimit: Int = 0,
     val dailyVoiceMinutesUsed: Int = 0,
+    val weeklyVoiceMinutesLimit: Int = 0,
+    val weeklyVoiceMinutesUsed: Int = 0,
     val monthlyVoiceMinutesLimit: Int = 0,
     val monthlyVoiceMinutesUsed: Int = 0,
     val maxContinuousVoiceMinutes: Int = 0,
@@ -99,6 +114,7 @@ data class BillingUiState(
     val isPlayBillingReady: Boolean = false,
     val statusMessage: String? = null,
     val plans: List<PlayPlanUiModel> = defaultFallbackPlans(),
+    val boostPacks: List<PlayBoostPackUiModel> = defaultFallbackBoostPacks(),
 ) {
     val hasActivePremiumAccess: Boolean
         get() = hasProAccess && tier != TuneMindTier.FREE &&
@@ -119,12 +135,30 @@ data class BillingUiState(
 
     val isNearDailyLimit: Boolean
         get() {
-            if (!hasConfirmedPaywall || !hasActivePremiumAccess) return false
-            val agentHot = dailyAgentLimit > 0 && dailyAgentUsed >= (dailyAgentLimit * 0.8f).toInt()
-            val voiceHot = dailyVoiceMinutesLimit > 0 && dailyVoiceMinutesUsed >= (dailyVoiceMinutesLimit * 0.75f).toInt()
+            if (!hasConfirmedPaywall || !hasActivePremiumAccess || hasAnyBoostBalance) return false
+            val agentLeftToday = (dailyAgentLimit - dailyAgentUsed).coerceAtLeast(0)
+            val voiceLeftToday = (dailyVoiceMinutesLimit - dailyVoiceMinutesUsed).coerceAtLeast(0)
+            val agentHot = dailyAgentLimit >= 4 && dailyAgentUsed > 0 && agentLeftToday <= 1
+            val voiceHot = dailyVoiceMinutesLimit >= 3 && dailyVoiceMinutesUsed > 0 && voiceLeftToday <= 1
             return agentHot || voiceHot
         }
 }
+
+fun defaultFallbackBoostPacks(): List<PlayBoostPackUiModel> = listOf(
+    PlayBoostPackUiModel(
+        productId = TuneMindBillingManager.PRODUCT_BOOST_VOICE,
+        title = "Voice Boost",
+        subtitle = "+10 Voice minutes · valid 30 days",
+        voiceMinutes = 10
+    ),
+    PlayBoostPackUiModel(
+        productId = TuneMindBillingManager.PRODUCT_BOOST_AI,
+        title = "AI Power Boost",
+        subtitle = "+15 Voice min & +25 Research Chat · valid 30 days",
+        voiceMinutes = 15,
+        researchRequests = 25
+    )
+)
 
 fun defaultFallbackPlans(): List<PlayPlanUiModel> = listOf(
     Triple(TuneMindBillingManager.PRODUCT_PRO_MONTHLY, TuneMindTier.PRO, 15 to 25),
@@ -174,6 +208,9 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
     @Volatile
     private var subsDetailsMap: Map<String, ProductDetails> = emptyMap()
+
+    @Volatile
+    private var inAppDetailsMap: Map<String, ProductDetails> = emptyMap()
 
     @Volatile
     private var isConnecting = false
@@ -254,6 +291,63 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             }
         }
 
+        // 2. One-Time Boost Packs (INAPP consumables)
+        val boostProducts = listOf(PRODUCT_BOOST_VOICE, PRODUCT_BOOST_AI).map { pid ->
+            QueryProductDetailsParams.Product.newBuilder()
+                .setProductId(pid)
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+        }
+        billingClient.queryProductDetailsAsync(
+            QueryProductDetailsParams.newBuilder().setProductList(boostProducts).build()
+        ) { billingResult, result ->
+            val detailsList = result.productDetailsList
+            if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && detailsList.isNotEmpty()) {
+                val map = detailsList.associateBy { it.productId }
+                inAppDetailsMap = map
+                _state.value = _state.value.copy(boostPacks = buildBoostPacksFromPlayDetails(map))
+            }
+        }
+    }
+
+    private fun buildBoostPacksFromPlayDetails(details: Map<String, ProductDetails>): List<PlayBoostPackUiModel> =
+        defaultFallbackBoostPacks().map { pack ->
+            val price = details[pack.productId]?.oneTimePurchaseOfferDetails?.formattedPrice
+            pack.copy(formattedPrice = price ?: "", isPlayProductReady = !price.isNullOrBlank())
+        }
+
+    fun launchBoostPurchase(activity: Activity, productId: String) {
+        if (!_state.value.playPurchasesEnabled) {
+            showPurchasesUnavailable()
+            return
+        }
+        val details = inAppDetailsMap[productId]
+        if (!billingClient.isReady || details == null) {
+            _state.value = _state.value.copy(statusMessage = "Connecting to Google Play. Try again when pricing is available.")
+            if (billingClient.isReady) queryPlayProducts() else ensurePlayConnection()
+            return
+        }
+        scope.launch {
+            _state.value = _state.value.copy(isLoading = true, statusMessage = null)
+            val auth = TuneMindAuthSessionManager.getInstance(appContext)
+            val user = auth.sessionFlow.value.userId
+            val accountId = preparePlayAccount()
+            if (accountId == null || auth.sessionFlow.value.userId != user || activity.isFinishing || activity.isDestroyed) {
+                _state.value = _state.value.copy(isLoading = false, statusMessage = "Google Play could not start checkout. Refresh access and try again.")
+                return@launch
+            }
+            val params = BillingFlowParams.ProductDetailsParams.newBuilder()
+                .setProductDetails(details)
+                .build()
+            val checkout = BillingFlowParams.newBuilder()
+                .setObfuscatedAccountId(accountId)
+                .setProductDetailsParamsList(listOf(params))
+                .build()
+            val result = withContext(Dispatchers.Main) { billingClient.launchBillingFlow(activity, checkout) }
+            if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+                _state.value = _state.value.copy(isLoading = false, statusMessage = "Google Play checkout could not open. Try again.")
+            }
+        }
     }
 
     private fun ProductDetails.monthlyOffer(): ProductDetails.SubscriptionOfferDetails? {
@@ -469,6 +563,16 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
     private suspend fun verifyAndHandlePurchase(purchase: Purchase): Boolean {
         val productId = purchase.products.firstOrNull() ?: return false
+        if (productId == PRODUCT_BOOST_VOICE || productId == PRODUCT_BOOST_AI) {
+            val verified = verifyBoostWithBackend(productId, purchase.purchaseToken)
+            if (verified) {
+                val consumeParams = ConsumeParams.newBuilder()
+                    .setPurchaseToken(purchase.purchaseToken)
+                    .build()
+                billingClient.consumeAsync(consumeParams) { _, _ -> }
+            }
+            return verified
+        }
         val verifiedOnBackend = verifyPurchaseWithBackend(
             productId = productId,
             purchaseToken = purchase.purchaseToken,
@@ -478,6 +582,38 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         if (!verifiedOnBackend) return false
 
         return true
+    }
+
+    private suspend fun verifyBoostWithBackend(
+        productId: String,
+        purchaseToken: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(appContext).trimEnd('/')
+            val authManager = TuneMindAuthSessionManager.getInstance(appContext)
+            val authSession = authManager.sessionFlow.value
+            val accessToken = authManager.ensureFreshAccessToken()
+            if (accessToken.isBlank() || authManager.sessionFlow.value.userId != authSession.userId) return@withContext false
+            val bodyJson = JSONObject().apply {
+                put("productId", productId)
+                put("purchaseToken", purchaseToken)
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/api/v1/billing/google-play/verify-boost")
+                .header("Authorization", "Bearer $accessToken")
+                .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful || text.isBlank()) return@withContext false
+                val root = JSONObject(text)
+                root.optJSONObject("entitlement")?.let { applyEntitlementJson(it) }
+                root.optBoolean("verified", false)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Backend Play boost verification error: ${e.message}")
+            false
+        }
     }
 
     private suspend fun verifyPurchaseWithBackend(
@@ -588,10 +724,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             dailyAgentLimit = entJson.optInt("dailyAgentLimit", 0),
             dailyAgentUsed = entJson.optInt("dailyAgentUsed", 0),
             dailyAgentRemaining = entJson.optInt("dailyAgentRemaining", 0),
+            weeklyAgentLimit = entJson.optInt("weeklyAgentLimit", 0),
+            weeklyAgentUsed = entJson.optInt("weeklyAgentUsed", 0),
             monthlyAgentLimit = entJson.optInt("monthlyAgentLimit", 0),
             monthlyAgentUsed = entJson.optInt("monthlyAgentUsed", 0),
             dailyVoiceMinutesLimit = entJson.optInt("dailyVoiceMinutesLimit", 0),
             dailyVoiceMinutesUsed = entJson.optInt("dailyVoiceMinutesUsed", 0),
+            weeklyVoiceMinutesLimit = entJson.optInt("weeklyVoiceMinutesLimit", 0),
+            weeklyVoiceMinutesUsed = entJson.optInt("weeklyVoiceMinutesUsed", 0),
             monthlyVoiceMinutesLimit = entJson.optInt("monthlyVoiceMinutesLimit", 0),
             monthlyVoiceMinutesUsed = entJson.optInt("monthlyVoiceMinutesUsed", 0),
             maxContinuousVoiceMinutes = entJson.optInt("maxContinuousVoiceMinutes", 0),
@@ -637,10 +777,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 put("dailyAgentLimit", s.dailyAgentLimit)
                 put("dailyAgentUsed", s.dailyAgentUsed)
                 put("dailyAgentRemaining", s.dailyAgentRemaining)
+                put("weeklyAgentLimit", s.weeklyAgentLimit)
+                put("weeklyAgentUsed", s.weeklyAgentUsed)
                 put("monthlyAgentLimit", s.monthlyAgentLimit)
                 put("monthlyAgentUsed", s.monthlyAgentUsed)
                 put("dailyVoiceMinutesLimit", s.dailyVoiceMinutesLimit)
                 put("dailyVoiceMinutesUsed", s.dailyVoiceMinutesUsed)
+                put("weeklyVoiceMinutesLimit", s.weeklyVoiceMinutesLimit)
+                put("weeklyVoiceMinutesUsed", s.weeklyVoiceMinutesUsed)
                 put("monthlyVoiceMinutesLimit", s.monthlyVoiceMinutesLimit)
                 put("monthlyVoiceMinutesUsed", s.monthlyVoiceMinutesUsed)
                 put("maxContinuousVoiceMinutes", s.maxContinuousVoiceMinutes)
@@ -679,10 +823,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 dailyAgentLimit = obj.optInt("dailyAgentLimit", 0),
                 dailyAgentUsed = obj.optInt("dailyAgentUsed", 0),
                 dailyAgentRemaining = obj.optInt("dailyAgentRemaining", 0),
+                weeklyAgentLimit = obj.optInt("weeklyAgentLimit", 0),
+                weeklyAgentUsed = obj.optInt("weeklyAgentUsed", 0),
                 monthlyAgentLimit = obj.optInt("monthlyAgentLimit", 0),
                 monthlyAgentUsed = obj.optInt("monthlyAgentUsed", 0),
                 dailyVoiceMinutesLimit = obj.optInt("dailyVoiceMinutesLimit", 0),
                 dailyVoiceMinutesUsed = obj.optInt("dailyVoiceMinutesUsed", 0),
+                weeklyVoiceMinutesLimit = obj.optInt("weeklyVoiceMinutesLimit", 0),
+                weeklyVoiceMinutesUsed = obj.optInt("weeklyVoiceMinutesUsed", 0),
                 monthlyVoiceMinutesLimit = obj.optInt("monthlyVoiceMinutesLimit", 0),
                 monthlyVoiceMinutesUsed = obj.optInt("monthlyVoiceMinutesUsed", 0),
                 maxContinuousVoiceMinutes = obj.optInt("maxContinuousVoiceMinutes", 0),
@@ -711,6 +859,8 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
         const val PRODUCT_PRO_MONTHLY = "tunemind_pro"
         const val PRODUCT_ULTRA_MONTHLY = "tunemind_ultra"
+        const val PRODUCT_BOOST_VOICE = "tunemind_boost_voice"
+        const val PRODUCT_BOOST_AI = "tunemind_boost_ai"
 
         @Volatile
         private var INSTANCE: TuneMindBillingManager? = null

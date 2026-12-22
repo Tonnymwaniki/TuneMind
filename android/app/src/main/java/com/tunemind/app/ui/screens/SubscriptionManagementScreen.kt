@@ -59,6 +59,7 @@ fun SubscriptionManagementScreen(
     onBack: () -> Unit,
     onOpenPlans: () -> Unit,
     onUpgradeToUltra: () -> Unit,
+    onPurchaseBoost: (String) -> Unit = {},
     onRestore: () -> Unit,
     onManageInPlay: () -> Unit,
     onRefreshAccess: suspend () -> BillingUiState
@@ -198,10 +199,10 @@ fun SubscriptionManagementScreen(
             }
         }
 
-        // ── 2. MONTHLY AI USAGE (SUBSCRIBED USERS) ──
+        // ── 2. AI USAGE (DAILY · WEEKLY · MONTHLY) ──
         if (isSubscribed) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StudioSectionHeader("Monthly AI usage")
+                StudioSectionHeader("AI usage")
 
                 Column(
                     modifier = Modifier
@@ -212,28 +213,42 @@ fun SubscriptionManagementScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    val voiceLimit = billingState.monthlyVoiceMinutesLimit.coerceAtLeast(1)
-                    val voiceUsed = billingState.monthlyVoiceMinutesUsed.coerceIn(0, voiceLimit)
-                    val voiceLeft = (voiceLimit - voiceUsed).coerceAtLeast(0)
+                    val voiceMonthLimit = billingState.monthlyVoiceMinutesLimit.coerceAtLeast(1)
+                    val voiceMonthUsed = billingState.monthlyVoiceMinutesUsed.coerceIn(0, voiceMonthLimit)
+                    val voiceMonthLeft = (voiceMonthLimit - voiceMonthUsed).coerceAtLeast(0)
+                    val voiceDayLeft = (billingState.dailyVoiceMinutesLimit - billingState.dailyVoiceMinutesUsed).coerceAtLeast(0)
+                    val voiceWeekLeft = (billingState.weeklyVoiceMinutesLimit - billingState.weeklyVoiceMinutesUsed).coerceAtLeast(0)
+                    val voicePacing = if (billingState.weeklyVoiceMinutesLimit > 0 && billingState.weeklyVoiceMinutesLimit < voiceMonthLimit) {
+                        "Today: $voiceDayLeft/${billingState.dailyVoiceMinutesLimit} min · Week: $voiceWeekLeft/${billingState.weeklyVoiceMinutesLimit} min · Month: $voiceMonthLeft/$voiceMonthLimit min"
+                    } else {
+                        "$voiceMonthUsed of $voiceMonthLimit minutes used this month"
+                    }
 
                     UsageMeterRow(
                         label = "Autonomous Voice AI",
-                        remainingLabel = "$voiceLeft min left",
-                        detailLabel = "$voiceUsed of $voiceLimit minutes used this month",
-                        progress = voiceUsed.toFloat() / voiceLimit.toFloat()
+                        remainingLabel = "$voiceMonthLeft min left",
+                        detailLabel = voicePacing,
+                        progress = voiceMonthUsed.toFloat() / voiceMonthLimit.toFloat()
                     )
 
                     StudioHairlineDivider()
 
-                    val chatLimit = billingState.monthlyAgentLimit.coerceAtLeast(1)
-                    val chatUsed = billingState.monthlyAgentUsed.coerceIn(0, chatLimit)
-                    val chatLeft = (chatLimit - chatUsed).coerceAtLeast(0)
+                    val chatMonthLimit = billingState.monthlyAgentLimit.coerceAtLeast(1)
+                    val chatMonthUsed = billingState.monthlyAgentUsed.coerceIn(0, chatMonthLimit)
+                    val chatMonthLeft = (chatMonthLimit - chatMonthUsed).coerceAtLeast(0)
+                    val chatDayLeft = (billingState.dailyAgentLimit - billingState.dailyAgentUsed).coerceAtLeast(0)
+                    val chatWeekLeft = (billingState.weeklyAgentLimit - billingState.weeklyAgentUsed).coerceAtLeast(0)
+                    val chatPacing = if (billingState.weeklyAgentLimit > 0 && billingState.weeklyAgentLimit < chatMonthLimit) {
+                        "Today: $chatDayLeft/${billingState.dailyAgentLimit} · Week: $chatWeekLeft/${billingState.weeklyAgentLimit} · Month: $chatMonthLeft/$chatMonthLimit"
+                    } else {
+                        "$chatMonthUsed of $chatMonthLimit requests used this month"
+                    }
 
                     UsageMeterRow(
                         label = "Music Research Chat",
-                        remainingLabel = "$chatLeft left",
-                        detailLabel = "$chatUsed of $chatLimit requests used this month",
-                        progress = chatUsed.toFloat() / chatLimit.toFloat()
+                        remainingLabel = "$chatMonthLeft left",
+                        detailLabel = chatPacing,
+                        progress = chatMonthUsed.toFloat() / chatMonthLimit.toFloat()
                     )
 
                     StudioHairlineDivider()
@@ -362,6 +377,50 @@ fun SubscriptionManagementScreen(
                 fontSize = 13.sp,
                 lineHeight = 19.sp
             )
+        }
+
+        // ── 3B. BUY MORE USAGE (GOOGLE PLAY ONE-TIME BOOST PACKS) ──
+        val readyBoostPacks = remember(billingState.boostPacks) {
+            billingState.boostPacks.filter { it.isPlayProductReady }
+        }
+        if (isSubscribed && !isPayHeroLegacy && billingState.playPurchasesEnabled && readyBoostPacks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StudioSectionHeader("Buy more usage")
+                Text(
+                    text = "One-time packs valid for 30 days. Used automatically whenever you hit a daily, weekly, or monthly cap.",
+                    color = theme.secondaryText,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+                readyBoostPacks.forEach { pack ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(theme.cardSurface.copy(alpha = 0.58f))
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(pack.title, color = theme.primaryText, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(pack.subtitle, color = theme.secondaryText, fontSize = 12.sp, lineHeight = 16.sp)
+                        }
+                        Button(
+                            enabled = signedIn && !billingState.isLoading,
+                            onClick = { onPurchaseBoost(pack.productId) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFAFAFA),
+                                contentColor = Color(0xFF0B0B0F)
+                            )
+                        ) {
+                            Text(pack.formattedPrice, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
 
         // Inline status/feedback banner
