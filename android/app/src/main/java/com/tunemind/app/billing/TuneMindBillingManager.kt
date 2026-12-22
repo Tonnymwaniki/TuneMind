@@ -152,6 +152,12 @@ fun defaultFallbackBoostPacks(): List<PlayBoostPackUiModel> = listOf(
         voiceMinutes = 10
     ),
     PlayBoostPackUiModel(
+        productId = TuneMindBillingManager.PRODUCT_BOOST_CHAT,
+        title = "Chat Boost",
+        subtitle = "+25 Research Chat requests · valid 30 days",
+        researchRequests = 25
+    ),
+    PlayBoostPackUiModel(
         productId = TuneMindBillingManager.PRODUCT_BOOST_AI,
         title = "AI Power Boost",
         subtitle = "+15 Voice min & +25 Research Chat · valid 30 days",
@@ -292,7 +298,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }
 
         // 2. One-Time Boost Packs (INAPP consumables)
-        val boostProducts = listOf(PRODUCT_BOOST_VOICE, PRODUCT_BOOST_AI).map { pid ->
+        val boostProducts = listOf(PRODUCT_BOOST_VOICE, PRODUCT_BOOST_CHAT, PRODUCT_BOOST_AI).map { pid ->
             QueryProductDetailsParams.Product.newBuilder()
                 .setProductId(pid)
                 .setProductType(BillingClient.ProductType.INAPP)
@@ -563,7 +569,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
     private suspend fun verifyAndHandlePurchase(purchase: Purchase): Boolean {
         val productId = purchase.products.firstOrNull() ?: return false
-        if (productId == PRODUCT_BOOST_VOICE || productId == PRODUCT_BOOST_AI) {
+        if (productId == PRODUCT_BOOST_VOICE || productId == PRODUCT_BOOST_CHAT || productId == PRODUCT_BOOST_AI) {
             val verified = verifyBoostWithBackend(productId, purchase.purchaseToken)
             if (verified) {
                 val consumeParams = ConsumeParams.newBuilder()
@@ -860,6 +866,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         const val PRODUCT_PRO_MONTHLY = "tunemind_pro"
         const val PRODUCT_ULTRA_MONTHLY = "tunemind_ultra"
         const val PRODUCT_BOOST_VOICE = "tunemind_boost_voice"
+        const val PRODUCT_BOOST_CHAT = "tunemind_boost_chat"
         const val PRODUCT_BOOST_AI = "tunemind_boost_ai"
 
         @Volatile

@@ -53,7 +53,7 @@ grant execute on function public.consume_subscription_ai_usage_paced(uuid,text,i
 create table if not exists public.play_boost_purchases (
   token_hash text primary key,
   user_id uuid not null,
-  product_id text not null check (product_id in ('tunemind_boost_voice', 'tunemind_boost_ai')),
+  product_id text not null check (product_id in ('tunemind_boost_voice', 'tunemind_boost_chat', 'tunemind_boost_ai')),
   voice_minutes_remaining integer not null default 0 check (voice_minutes_remaining >= 0),
   research_remaining integer not null default 0 check (research_remaining >= 0),
   purchased_at timestamptz not null default now(),

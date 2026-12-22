@@ -15,6 +15,13 @@ export const PLAY_BOOST_PACKS = {
     researchRequests: 0,
     validityDays: 30,
   },
+  tunemind_boost_chat: {
+    title: 'Chat Boost',
+    subtitle: '+25 Music Research Chat requests (valid 30 days)',
+    voiceMinutes: 0,
+    researchRequests: 25,
+    validityDays: 30,
+  },
   tunemind_boost_ai: {
     title: 'AI Power Boost',
     subtitle: '+15 Voice minutes & +25 Research Chat requests (valid 30 days)',
