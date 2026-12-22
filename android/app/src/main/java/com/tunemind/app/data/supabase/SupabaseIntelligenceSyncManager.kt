@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.tunemind.app.data.auth.TuneMindAccountStorage
 import com.tunemind.app.data.auth.TuneMindAuthSessionManager
+import com.tunemind.app.data.local.CrossAppPlayLogEntity
 import com.tunemind.app.data.local.CrossAppTrackEntity
 import com.tunemind.app.data.local.TuneMindDatabase
 import com.tunemind.app.data.local.TuneMindPlaylistEntity
@@ -248,6 +249,7 @@ object SupabaseIntelligenceSyncManager {
 
                 var restoredCards = 0
                 var restoredPlaylists = 0
+                var restoredPlayLogs = 0
 
                 httpClient.newCall(snapReq).execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -440,6 +442,61 @@ object SupabaseIntelligenceSyncManager {
                             }
                         }
                     }
+
+                    val playEventsArr = json.optJSONArray("play_events")
+                    if (playEventsArr != null && playEventsArr.length() > 0) {
+                        val restoredLogs = mutableListOf<CrossAppPlayLogEntity>()
+                        for (i in 0 until playEventsArr.length()) {
+                            val ev = playEventsArr.optJSONObject(i) ?: continue
+                            val playId = ev.optString("play_event_id", "").trim()
+                            val canonicalKey = ev.optString("canonical_track_key", "").trim().lowercase()
+                            val title = ev.optString("title", "").trim()
+                            val playedAtMs = parseIsoToMs(ev.optString("played_at", ""))
+                            if (playId.isBlank() || canonicalKey.isBlank() || title.isBlank() || playedAtMs <= 0L) continue
+
+                            val artist = ev.optString("artist", "").trim()
+                            val album = ev.optString("album", "").trim()
+                            val trackId = ev.optString("track_id", "").trim().ifBlank { canonicalKey }
+                            val recordingId = ev.optString("recording_id", "").trim()
+                                .takeIf { it.isNotBlank() && it != "null" }
+                                ?: TrackIdentityResolver.resolveCanonicalRecordingId(
+                                    trackId = trackId,
+                                    title = title,
+                                    artist = artist,
+                                    album = album
+                                )
+                            val sourcePkg = ev.optString("source_package", "unknown_player").trim().ifBlank { "unknown_player" }
+                            val sourceApp = ev.optString("source_app_name", "Music Player").trim().ifBlank { "Music Player" }
+                            val listenedMs = ev.optLong("listened_ms", 0L).coerceAtLeast(0L)
+                            val durationMs = ev.optLong("track_duration_ms", 0L).coerceAtLeast(0L)
+                            val ratio = ev.optDouble("completion_ratio", 0.0).toFloat().coerceIn(0f, 1f)
+                            val wasSkipped = ev.optBoolean("was_skipped", false)
+
+                            restoredLogs.add(
+                                CrossAppPlayLogEntity(
+                                    playLogId = playId,
+                                    canonicalTrackKey = canonicalKey,
+                                    trackId = trackId,
+                                    recordingId = recordingId,
+                                    title = title,
+                                    artist = artist,
+                                    album = album,
+                                    sourcePackage = sourcePkg,
+                                    sourceAppName = sourceApp,
+                                    playedAtMs = playedAtMs,
+                                    listenedMs = listenedMs,
+                                    trackDurationMs = durationMs,
+                                    completionRatio = ratio,
+                                    wasSkipped = wasSkipped,
+                                    syncedToCloud = true
+                                )
+                            )
+                        }
+                        if (restoredLogs.isNotEmpty()) {
+                            crossAppDao.insertRestoredPlayLogs(restoredLogs)
+                            restoredPlayLogs = restoredLogs.size
+                        }
+                    }
                 }
 
                 // Also restore cloud vault tracks if local vault prefs for this account are still empty
@@ -486,7 +543,7 @@ object SupabaseIntelligenceSyncManager {
                 lastRestoreCompletedMs = System.currentTimeMillis()
                 Log.i(
                     TAG,
-                    "☁️ Cloud snapshot restore finished for user=${identity.userId}: cards=$restoredCards, playlists=$restoredPlaylists"
+                    "☁️ Cloud snapshot restore finished for user=${identity.userId}: cards=$restoredCards, playlists=$restoredPlaylists, playLogs=$restoredPlayLogs"
                 )
             } catch (e: Exception) {
                 Log.d(TAG, "Cloud snapshot restore note: ${e.message}")

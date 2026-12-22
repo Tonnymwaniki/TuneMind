@@ -554,6 +554,7 @@ export class TrackCardStore {
     source: 'supabase' | 'memory';
     track_cards: StoredTrackCardRecord[];
     playlists: any[];
+    play_events: any[];
     has_more: boolean;
     next_offset: number;
   }> {
@@ -613,6 +614,62 @@ export class TrackCardStore {
             .order('updated_at', { ascending: false })
             .limit(100);
 
+          let playEvents: any[] = [];
+          if (offset === 0) {
+            const { data: evRows } = await adminClient
+              .from('track_play_events')
+              .select(
+                `
+                play_event_id,
+                recording_id,
+                source_package,
+                source_app_name,
+                played_at,
+                listened_ms,
+                track_duration_ms,
+                completion_ratio,
+                was_skipped,
+                track_card:track_cards (
+                  canonical_track_key,
+                  track_id,
+                  recording_id,
+                  title,
+                  artist,
+                  album
+                )
+              `
+              )
+              .eq('user_id', cleanUserId)
+              .order('played_at', { ascending: false })
+              .limit(1000);
+            if (Array.isArray(evRows)) {
+              playEvents = evRows
+                .filter((ev: any) => {
+                  const card = Array.isArray(ev.track_card) ? ev.track_card[0] : ev.track_card;
+                  return card && !isPlaybackAdvertisement(card);
+                })
+                .map((ev: any) => {
+                  const card = Array.isArray(ev.track_card) ? ev.track_card[0] : ev.track_card;
+                  return {
+                    play_event_id: String(ev.play_event_id || ''),
+                    canonical_track_key: String(card?.canonical_track_key || ''),
+                    track_id: String(card?.track_id || card?.canonical_track_key || ''),
+                    recording_id: String(ev.recording_id || card?.recording_id || ''),
+                    title: String(card?.title || ''),
+                    artist: String(card?.artist || ''),
+                    album: String(card?.album || ''),
+                    source_package: String(ev.source_package || 'unknown_player'),
+                    source_app_name: String(ev.source_app_name || 'Music Player'),
+                    played_at: ev.played_at,
+                    listened_ms: Number(ev.listened_ms || 0),
+                    track_duration_ms: Number(ev.track_duration_ms || 0),
+                    completion_ratio: Number(ev.completion_ratio || 0),
+                    was_skipped: Boolean(ev.was_skipped)
+                  };
+                });
+            }
+          }
+
           return {
             source: 'supabase',
             track_cards: pageCards.filter(card => !isPlaybackAdvertisement(card)) as StoredTrackCardRecord[],
@@ -620,6 +677,7 @@ export class TrackCardStore {
               ...playlist,
               user_playlist_items: (playlist.user_playlist_items || []).filter(item => !isPlaybackAdvertisement(item.track_card))
             })),
+            play_events: playEvents,
             has_more: hasMore,
             next_offset: offset + pageCards.length
           };
@@ -632,10 +690,35 @@ export class TrackCardStore {
     const mem = getMemoryUser(cleanUserId || 'anonymous');
     const allCards = Array.from(mem.cardsByKey.values());
     const pageCards = allCards.slice(offset, offset + limit);
+    const memPlayEvents = offset === 0
+      ? Array.from(mem.playEventsById.values())
+          .sort((a, b) => b.playedAtMs - a.playedAtMs)
+          .slice(0, 1000)
+          .map(ev => {
+            const card = mem.cardsByKey.get(ev.canonicalKey);
+            return {
+              play_event_id: ev.playEventId,
+              canonical_track_key: ev.canonicalKey,
+              track_id: card?.track_id || ev.canonicalKey,
+              recording_id: ev.recordingId,
+              title: card?.title || '',
+              artist: card?.artist || '',
+              album: card?.album || '',
+              source_package: ev.sourcePackage,
+              source_app_name: ev.sourceAppName,
+              played_at: ev.playedAtIso,
+              listened_ms: ev.listenedMs,
+              track_duration_ms: ev.trackDurationMs,
+              completion_ratio: ev.completionRatio,
+              was_skipped: ev.wasSkipped
+            };
+          })
+      : [];
     return {
       source: 'memory',
       track_cards: pageCards,
       playlists: Array.from(mem.playlistsById.values()).slice(0, 100),
+      play_events: memPlayEvents,
       has_more: offset + pageCards.length < allCards.length,
       next_offset: offset + pageCards.length
     };

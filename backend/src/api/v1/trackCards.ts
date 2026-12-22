@@ -57,6 +57,7 @@ router.get('/snapshot', requireAuthInProduction, async (req: Request, res: Respo
       source: snapshot.source,
       track_cards: snapshot.track_cards,
       playlists: snapshot.playlists,
+      play_events: snapshot.play_events,
       has_more: snapshot.has_more,
       next_offset: snapshot.next_offset
     });

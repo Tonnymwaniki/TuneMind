@@ -71,6 +71,9 @@ interface CrossAppLibraryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlayLog(entry: CrossAppPlayLogEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRestoredPlayLogs(entries: List<CrossAppPlayLogEntity>)
+
     @Query("UPDATE cross_app_track_library SET is_liked = :liked, updated_at_ms = :updatedAtMs WHERE canonical_track_key = :canonicalTrackKey")
     suspend fun setTrackLiked(canonicalTrackKey: String, liked: Boolean, updatedAtMs: Long = System.currentTimeMillis())
 
