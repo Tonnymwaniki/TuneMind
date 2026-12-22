@@ -24,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +72,12 @@ fun SubscriptionManagementScreen(
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(signedIn) {
+        if (signedIn) {
+            onRefreshAccess()
+        }
+    }
 
     val isSubscribed = billingState.hasActivePremiumAccess
     val isPro = isSubscribed && billingState.tier == TuneMindTier.PRO
@@ -235,7 +242,7 @@ fun SubscriptionManagementScreen(
                 }
 
                 Text(
-                    text = "Upgrade to TuneMind Ultra for 36 Voice minutes (+21 min) and 60 Research Chat requests (+35) every month. Google Play applies prorated credit automatically.",
+                    text = "Upgrade to TuneMind Ultra for 75 Voice minutes (+45 min) and 300 Research Chat requests (+180) every month. Google Play applies prorated credit automatically.",
                     color = theme.secondaryText,
                     fontSize = 13.sp,
                     lineHeight = 19.sp
@@ -421,22 +428,33 @@ private fun SubscriptionAiUsage(billingState: BillingUiState, showDaily: Boolean
                 showDaily, billingState.dailyVoiceMinutesLimit, billingState.dailyVoiceMinutesUsed,
                 billingState.monthlyVoiceMinutesLimit, billingState.monthlyVoiceMinutesUsed
             )
-            val voiceMonthLeft = (billingState.monthlyVoiceMinutesLimit - billingState.monthlyVoiceMinutesUsed).coerceAtLeast(0)
+            val voiceDailyLimitSec = billingState.dailyVoiceMinutesLimit * 60
+            val voiceDailyUsedSec = if (billingState.dailyVoiceSecondsUsed > 0) billingState.dailyVoiceSecondsUsed else billingState.dailyVoiceMinutesUsed * 60
+            val voiceWeekLimitSec = billingState.weeklyVoiceMinutesLimit * 60
+            val voiceWeekUsedSec = if (billingState.weeklyVoiceSecondsUsed > 0) billingState.weeklyVoiceSecondsUsed else billingState.weeklyVoiceMinutesUsed * 60
+            val voiceMonthLimitSec = billingState.monthlyVoiceMinutesLimit * 60
+            val voiceMonthUsedSec = if (billingState.monthlyVoiceSecondsUsed > 0) billingState.monthlyVoiceSecondsUsed else billingState.monthlyVoiceMinutesUsed * 60
+
+            val voiceSecMeter = selectAiUsageMeter(
+                showDaily, voiceDailyLimitSec, voiceDailyUsedSec,
+                voiceMonthLimitSec, voiceMonthUsedSec
+            )
+            val voiceMonthLeftSec = (voiceMonthLimitSec - voiceMonthUsedSec).coerceAtLeast(0)
             val voiceDetail = when {
-                voice.limit == 0 -> "Allowance unavailable"
-                voice.daily -> "${voice.used} of ${voice.limit} minutes used today · $voiceMonthLeft min left this month"
-                billingState.weeklyVoiceMinutesLimit in 1 until voice.limit -> {
-                    val todayLeft = (billingState.dailyVoiceMinutesLimit - billingState.dailyVoiceMinutesUsed).coerceAtLeast(0)
-                    val weekLeft = (billingState.weeklyVoiceMinutesLimit - billingState.weeklyVoiceMinutesUsed).coerceAtLeast(0)
-                    "Today: $todayLeft/${billingState.dailyVoiceMinutesLimit} min · Week: $weekLeft/${billingState.weeklyVoiceMinutesLimit} min · Month: $voiceMonthLeft/${voice.limit} min"
+                voiceSecMeter.limit == 0 -> "Allowance unavailable"
+                voiceSecMeter.daily -> "${formatVoiceDuration(voiceSecMeter.used)} of ${billingState.dailyVoiceMinutesLimit}m used today · ${formatVoiceDuration(voiceMonthLeftSec)} left this month"
+                billingState.weeklyVoiceMinutesLimit in 1 until billingState.monthlyVoiceMinutesLimit -> {
+                    val todayLeftSec = (voiceDailyLimitSec - voiceDailyUsedSec).coerceAtLeast(0)
+                    val weekLeftSec = (voiceWeekLimitSec - voiceWeekUsedSec).coerceAtLeast(0)
+                    "Today: ${formatVoiceDuration(todayLeftSec)}/${billingState.dailyVoiceMinutesLimit}m · Week: ${formatVoiceDuration(weekLeftSec)}/${billingState.weeklyVoiceMinutesLimit}m · Month: ${formatVoiceDuration(voiceMonthLeftSec)}/${billingState.monthlyVoiceMinutesLimit}m"
                 }
-                else -> "${voice.used} of ${voice.limit} minutes used this month"
+                else -> "${formatVoiceDuration(voiceSecMeter.used)} of ${billingState.monthlyVoiceMinutesLimit}m used this month"
             }
             UsageMeterRow(
                 label = "Autonomous Voice AI",
-                remainingLabel = "${voice.remaining} min left" + if (voice.daily) " today" else "",
+                remainingLabel = "${formatVoiceDuration(voiceSecMeter.remaining)} left" + if (voiceSecMeter.daily) " today" else "",
                 detailLabel = voiceDetail,
-                progress = voice.progress
+                progress = voiceSecMeter.progress
             )
 
             StudioHairlineDivider()
@@ -482,7 +500,7 @@ private fun SubscriptionAiUsage(billingState: BillingUiState, showDaily: Boolean
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "1 personalized drop per day (up to 15 songs)",
+                        text = "17 daily picks (5 Familiar · 5 Balanced · 5 Explore + 2 Wildcards)",
                         color = theme.secondaryText,
                         fontSize = 12.sp
                     )
@@ -524,6 +542,17 @@ internal fun selectAiUsageMeter(
     val limit = (if (daily) dailyLimit else monthlyLimit).coerceAtLeast(0)
     val used = (if (daily) dailyUsed else monthlyUsed).coerceIn(0, limit)
     return AiUsageMeter(daily, limit, used)
+}
+
+private fun formatVoiceDuration(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return when {
+        mins == 0 -> "${secs}s"
+        secs == 0 -> "${mins}m"
+        else -> "${mins}m ${secs}s"
+    }
 }
 
 @Composable

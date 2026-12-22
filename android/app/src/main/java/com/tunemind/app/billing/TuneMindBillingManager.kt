@@ -90,10 +90,13 @@ data class BillingUiState(
     val monthlyAgentUsed: Int = 0,
     val dailyVoiceMinutesLimit: Int = 0,
     val dailyVoiceMinutesUsed: Int = 0,
+    val dailyVoiceSecondsUsed: Int = 0,
     val weeklyVoiceMinutesLimit: Int = 0,
     val weeklyVoiceMinutesUsed: Int = 0,
+    val weeklyVoiceSecondsUsed: Int = 0,
     val monthlyVoiceMinutesLimit: Int = 0,
     val monthlyVoiceMinutesUsed: Int = 0,
+    val monthlyVoiceSecondsUsed: Int = 0,
     val maxContinuousVoiceMinutes: Int = 0,
     val monthlyDeepResearchLimit: Int = 0,
     val monthlyDeepResearchUsed: Int = 0,
@@ -137,9 +140,11 @@ data class BillingUiState(
         get() {
             if (!hasConfirmedPaywall || !hasActivePremiumAccess || hasAnyBoostBalance) return false
             val agentLeftToday = (dailyAgentLimit - dailyAgentUsed).coerceAtLeast(0)
-            val voiceLeftToday = (dailyVoiceMinutesLimit - dailyVoiceMinutesUsed).coerceAtLeast(0)
+            val voiceUsedTodaySec = if (dailyVoiceSecondsUsed > 0) dailyVoiceSecondsUsed else dailyVoiceMinutesUsed * 60
+            val voiceLimitTodaySec = dailyVoiceMinutesLimit * 60
+            val voiceLeftTodaySec = (voiceLimitTodaySec - voiceUsedTodaySec).coerceAtLeast(0)
             val agentHot = dailyAgentLimit >= 4 && dailyAgentUsed > 0 && agentLeftToday <= 1
-            val voiceHot = dailyVoiceMinutesLimit >= 3 && dailyVoiceMinutesUsed > 0 && voiceLeftToday <= 1
+            val voiceHot = voiceLimitTodaySec >= 180 && voiceUsedTodaySec > 0 && voiceLeftTodaySec <= 60
             return agentHot || voiceHot
         }
 }
@@ -167,8 +172,8 @@ fun defaultFallbackBoostPacks(): List<PlayBoostPackUiModel> = listOf(
 )
 
 fun defaultFallbackPlans(): List<PlayPlanUiModel> = listOf(
-    Triple(TuneMindBillingManager.PRODUCT_PRO_MONTHLY, TuneMindTier.PRO, 15 to 25),
-    Triple(TuneMindBillingManager.PRODUCT_ULTRA_MONTHLY, TuneMindTier.ULTRA, 36 to 60)
+    Triple(TuneMindBillingManager.PRODUCT_PRO_MONTHLY, TuneMindTier.PRO, 30 to 120),
+    Triple(TuneMindBillingManager.PRODUCT_ULTRA_MONTHLY, TuneMindTier.ULTRA, 75 to 300)
 ).map { (product, tier, allowance) ->
     PlayPlanUiModel(
         productId = product, tier = tier,
@@ -178,7 +183,7 @@ fun defaultFallbackPlans(): List<PlayPlanUiModel> = listOf(
         subtext = "Renews monthly through Google Play until cancelled",
         voiceAllowanceSummary = allowance.first.toString() + " Voice minutes/month",
         researchAllowanceSummary = allowance.second.toString() + " Research Chat requests/month",
-        forYouAllowanceSummary = "One daily For You drop, up to 15 songs"
+        forYouAllowanceSummary = "17 daily picks (5 Familiar · 5 Balanced · 5 Explore + 2 Wildcards)"
     )
 }
 
@@ -736,10 +741,13 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             monthlyAgentUsed = entJson.optInt("monthlyAgentUsed", 0),
             dailyVoiceMinutesLimit = entJson.optInt("dailyVoiceMinutesLimit", 0),
             dailyVoiceMinutesUsed = entJson.optInt("dailyVoiceMinutesUsed", 0),
+            dailyVoiceSecondsUsed = entJson.optInt("dailyVoiceSecondsUsed", entJson.optInt("dailyVoiceMinutesUsed", 0) * 60),
             weeklyVoiceMinutesLimit = entJson.optInt("weeklyVoiceMinutesLimit", 0),
             weeklyVoiceMinutesUsed = entJson.optInt("weeklyVoiceMinutesUsed", 0),
+            weeklyVoiceSecondsUsed = entJson.optInt("weeklyVoiceSecondsUsed", entJson.optInt("weeklyVoiceMinutesUsed", 0) * 60),
             monthlyVoiceMinutesLimit = entJson.optInt("monthlyVoiceMinutesLimit", 0),
             monthlyVoiceMinutesUsed = entJson.optInt("monthlyVoiceMinutesUsed", 0),
+            monthlyVoiceSecondsUsed = entJson.optInt("monthlyVoiceSecondsUsed", entJson.optInt("monthlyVoiceMinutesUsed", 0) * 60),
             maxContinuousVoiceMinutes = entJson.optInt("maxContinuousVoiceMinutes", 0),
             monthlyDeepResearchLimit = entJson.optInt("monthlyDeepResearchLimit", 0),
             monthlyDeepResearchUsed = entJson.optInt("monthlyDeepResearchUsed", 0),
@@ -789,10 +797,13 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 put("monthlyAgentUsed", s.monthlyAgentUsed)
                 put("dailyVoiceMinutesLimit", s.dailyVoiceMinutesLimit)
                 put("dailyVoiceMinutesUsed", s.dailyVoiceMinutesUsed)
+                put("dailyVoiceSecondsUsed", s.dailyVoiceSecondsUsed)
                 put("weeklyVoiceMinutesLimit", s.weeklyVoiceMinutesLimit)
                 put("weeklyVoiceMinutesUsed", s.weeklyVoiceMinutesUsed)
+                put("weeklyVoiceSecondsUsed", s.weeklyVoiceSecondsUsed)
                 put("monthlyVoiceMinutesLimit", s.monthlyVoiceMinutesLimit)
                 put("monthlyVoiceMinutesUsed", s.monthlyVoiceMinutesUsed)
+                put("monthlyVoiceSecondsUsed", s.monthlyVoiceSecondsUsed)
                 put("maxContinuousVoiceMinutes", s.maxContinuousVoiceMinutes)
                 put("monthlyDeepResearchLimit", s.monthlyDeepResearchLimit)
                 put("monthlyDeepResearchUsed", s.monthlyDeepResearchUsed)
@@ -835,10 +846,13 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 monthlyAgentUsed = obj.optInt("monthlyAgentUsed", 0),
                 dailyVoiceMinutesLimit = obj.optInt("dailyVoiceMinutesLimit", 0),
                 dailyVoiceMinutesUsed = obj.optInt("dailyVoiceMinutesUsed", 0),
+                dailyVoiceSecondsUsed = obj.optInt("dailyVoiceSecondsUsed", obj.optInt("dailyVoiceMinutesUsed", 0) * 60),
                 weeklyVoiceMinutesLimit = obj.optInt("weeklyVoiceMinutesLimit", 0),
                 weeklyVoiceMinutesUsed = obj.optInt("weeklyVoiceMinutesUsed", 0),
+                weeklyVoiceSecondsUsed = obj.optInt("weeklyVoiceSecondsUsed", obj.optInt("weeklyVoiceMinutesUsed", 0) * 60),
                 monthlyVoiceMinutesLimit = obj.optInt("monthlyVoiceMinutesLimit", 0),
                 monthlyVoiceMinutesUsed = obj.optInt("monthlyVoiceMinutesUsed", 0),
+                monthlyVoiceSecondsUsed = obj.optInt("monthlyVoiceSecondsUsed", obj.optInt("monthlyVoiceMinutesUsed", 0) * 60),
                 maxContinuousVoiceMinutes = obj.optInt("maxContinuousVoiceMinutes", 0),
                 monthlyDeepResearchLimit = obj.optInt("monthlyDeepResearchLimit", 0),
                 monthlyDeepResearchUsed = obj.optInt("monthlyDeepResearchUsed", 0),

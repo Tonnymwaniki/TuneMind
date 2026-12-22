@@ -227,15 +227,17 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
           return;
         }
         if (socket.destroyed) return;
-        // Fair per-minute Voice billing: charge 1 minute on connect, then +1 min per additional minute actually used.
-        const allowance = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(user.id, 'voice', { units: 1 });
+        // Fair active-second Voice billing: admit with a non-consuming quota check so failed
+        // connects or retries never charge seconds; bill exact active speech seconds only.
+        const allowance = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(user.id, 'voice_sec', { units: 1, consume: false });
         if (socket.destroyed) return;
         if (!allowance.allowed) { reject('429 Too Many Requests'); return; }
       }
-      const chargeExtraMinute = hosted && !hostedTesting
-        ? async () => {
+      const chargeVoiceSeconds = hosted && !hostedTesting
+        ? async (seconds: number) => {
+            if (seconds < 1) return true;
             try {
-              const next = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(user.id, 'voice', { units: 1 });
+              const next = await SubscriptionEntitlementStore.checkAndConsumeAiQuota(user.id, 'voice_sec', { units: seconds });
               return next.allowed;
             } catch {
               return false;
@@ -271,7 +273,7 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             request.headers['x-tunemind-voice-ui'] === '1',
             preferredPlayer,
             installedPlayers,
-            chargeExtraMinute
+            chargeVoiceSeconds
           );
         } catch {
           busy.delete(sessionKey);
@@ -302,7 +304,7 @@ function relay(
   voiceUiEnabled = false,
   preferredPlayer = '',
   installedPlayers: string[] = [],
-  chargeExtraMinute?: () => Promise<boolean>
+  chargeVoiceSeconds?: (seconds: number) => Promise<boolean>
 ) {
   const start = performance.now();
   const inputSamplesPerMs = inputSampleRate / 1000;
@@ -380,15 +382,37 @@ function relay(
   } | undefined;
   let deviceCallQueue: Promise<void> = Promise.resolve();
   let idle: ReturnType<typeof setTimeout> | undefined;
+  let accumulatedActiveMs = 0;
+  let lastVoiceActivityAt = 0;
+  let billedSeconds = 0;
+  function noteActiveVoiceMs() {
+    if (!configured || ended) return;
+    const now = performance.now();
+    // Only accumulate continuous active voice gaps <= 2.5s so idle/MUSIC_FOLLOW_UP time is never billed.
+    if (lastVoiceActivityAt > 0 && now - lastVoiceActivityAt <= 2500) {
+      accumulatedActiveMs += now - lastVoiceActivityAt;
+    } else if (lastVoiceActivityAt === 0) {
+      accumulatedActiveMs += 200;
+    }
+    lastVoiceActivityAt = now;
+  }
+  function flushBilledSeconds(finalFlush = false) {
+    if (!chargeVoiceSeconds) return;
+    const totalSec = Math.floor(accumulatedActiveMs / 1000);
+    const targetSec = finalFlush && totalSec === 0 && micFrames >= 10 ? 1 : totalSec;
+    const delta = targetSec - billedSeconds;
+    if (delta <= 0) return;
+    billedSeconds += delta;
+    void chargeVoiceSeconds(delta).then(allowed => {
+      if (!allowed && !ended) end(1000, 'quota_limit', true);
+    });
+  }
   const connect = setTimeout(() => end(1011, 'setup_timeout'), CONNECT_MS);
   const maxDuration = setTimeout(() => end(1000, 'session_limit', true), SESSION_MS);
-  const minuteTicker = chargeExtraMinute
+  const billingTicker = chargeVoiceSeconds
     ? setInterval(() => {
-        if (ended) return;
-        void chargeExtraMinute().then(allowed => {
-          if (!allowed && !ended) end(1000, 'quota_limit', true);
-        });
-      }, 60_000)
+        if (!ended && configured) flushBilledSeconds(false);
+      }, 15_000)
     : undefined;
 
   function end(code: number, reason: string, graceful = false) {
@@ -397,7 +421,8 @@ function relay(
     toolAbort.abort();
     clearTimeout(connect);
     clearTimeout(maxDuration);
-    if (minuteTicker) clearInterval(minuteTicker);
+    if (billingTicker) clearInterval(billingTicker);
+    flushBilledSeconds(true);
     clearTimeout(idle);
     clearTimeout(pendingDeviceCall?.timer);
     pendingDeviceCall?.onComplete?.({ success: false, status: 'session_ended' });
@@ -859,6 +884,7 @@ function relay(
           }
         }
         upstream.send(frame, { binary: true });
+        noteActiveVoiceMs();
       }
     } else if (configured && frame[0] === CONTROL) {
       const outcome = readControl(frame);

@@ -1,5 +1,12 @@
 begin;
 
+-- 0. Allow exact active-second Voice tracking ('voice_sec') in subscription_ai_usage.
+alter table public.subscription_ai_usage
+  drop constraint if exists subscription_ai_usage_feature_check;
+alter table public.subscription_ai_usage
+  add constraint subscription_ai_usage_feature_check
+  check (feature in ('agent', 'voice', 'voice_sec', 'for_you', 'deep_research'));
+
 -- 1. Paced Daily + Weekly + Monthly AI usage enforcement (UTC calendar day, ISO week, calendar month).
 create or replace function public.consume_subscription_ai_usage_paced(
   p_user uuid,
@@ -21,16 +28,30 @@ declare
 begin
   if p_units < 1 or p_daily < 0 or p_weekly < 0 or p_monthly < 0 then return false; end if;
   perform pg_advisory_xact_lock(hashtextextended(p_user::text || ':' || p_feature, 681));
-  select
-    coalesce(sum(units) filter (where usage_date = today), 0),
-    coalesce(sum(units) filter (where usage_date >= week_start), 0),
-    coalesce(sum(units) filter (where usage_date >= month_start), 0)
-  into daily_used, weekly_used, monthly_used
-  from public.subscription_ai_usage
-  where user_id = p_user
-    and feature = p_feature
-    and usage_date >= scan_start
-    and usage_date <= today;
+  if p_feature = 'voice_sec' then
+    -- Include both new exact-second rows ('voice_sec') and any legacy minute rows ('voice' * 60).
+    select
+      coalesce(sum(case when feature = 'voice' then units * 60 else units end) filter (where usage_date = today), 0),
+      coalesce(sum(case when feature = 'voice' then units * 60 else units end) filter (where usage_date >= week_start), 0),
+      coalesce(sum(case when feature = 'voice' then units * 60 else units end) filter (where usage_date >= month_start), 0)
+    into daily_used, weekly_used, monthly_used
+    from public.subscription_ai_usage
+    where user_id = p_user
+      and feature in ('voice_sec', 'voice')
+      and usage_date >= scan_start
+      and usage_date <= today;
+  else
+    select
+      coalesce(sum(units) filter (where usage_date = today), 0),
+      coalesce(sum(units) filter (where usage_date >= week_start), 0),
+      coalesce(sum(units) filter (where usage_date >= month_start), 0)
+    into daily_used, weekly_used, monthly_used
+    from public.subscription_ai_usage
+    where user_id = p_user
+      and feature = p_feature
+      and usage_date >= scan_start
+      and usage_date <= today;
+  end if;
 
   if daily_used + p_units > p_daily
      or weekly_used + p_units > p_weekly
@@ -59,6 +80,11 @@ create table if not exists public.play_boost_purchases (
   purchased_at timestamptz not null default now(),
   expires_at timestamptz not null
 );
+alter table public.play_boost_purchases
+  drop constraint if exists play_boost_purchases_product_id_check;
+alter table public.play_boost_purchases
+  add constraint play_boost_purchases_product_id_check
+  check (product_id in ('tunemind_boost_voice', 'tunemind_boost_chat', 'tunemind_boost_ai'));
 create index if not exists play_boost_owner_expiry
   on public.play_boost_purchases (user_id, expires_at);
 alter table public.play_boost_purchases enable row level security;
@@ -106,14 +132,17 @@ declare
   rec record;
   take_now integer;
 begin
-  if p_units < 1 or p_feature not in ('voice', 'agent') then return false; end if;
+  if p_units < 1 or p_feature not in ('voice', 'voice_sec', 'agent') then return false; end if;
   perform pg_advisory_xact_lock(hashtextextended('tunemind-play-boost-spend:' || p_user::text || ':' || p_feature, 733));
 
-  if p_feature = 'voice' then
+  if p_feature in ('voice', 'voice_sec') then
+    if p_feature = 'voice_sec' then
+      needed := greatest(1, ceil(p_units::numeric / 60.0)::integer);
+    end if;
     select coalesce(sum(voice_minutes_remaining), 0) into available
       from public.play_boost_purchases
       where user_id = p_user and expires_at > now() and voice_minutes_remaining > 0;
-    if available < p_units then return false; end if;
+    if available < needed then return false; end if;
     if not p_consume then return true; end if;
     for rec in
       select token_hash, voice_minutes_remaining from public.play_boost_purchases
@@ -132,7 +161,7 @@ begin
     select coalesce(sum(research_remaining), 0) into available
       from public.play_boost_purchases
       where user_id = p_user and expires_at > now() and research_remaining > 0;
-    if available < p_units then return false; end if;
+    if available < needed then return false; end if;
     if not p_consume then return true; end if;
     for rec in
       select token_hash, research_remaining from public.play_boost_purchases

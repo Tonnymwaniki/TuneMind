@@ -4,8 +4,8 @@ import { getSupabaseAdminClient } from '../../config/supabase';
 
 export const PLAY_PACKAGE = 'com.tunemind.app';
 export const PLAY_PLANS = {
-  tunemind_pro: { tier: 'PRO', basePlan: 'pro-monthly', voice: 15, chat: 25 },
-  tunemind_ultra: { tier: 'ULTRA', basePlan: 'ultra-monthly', voice: 36, chat: 60 },
+  tunemind_pro: { tier: 'PRO', basePlan: 'pro-monthly', voice: 30, chat: 120 },
+  tunemind_ultra: { tier: 'ULTRA', basePlan: 'ultra-monthly', voice: 75, chat: 300 },
 } as const;
 export const PLAY_BOOST_PACKS = {
   tunemind_boost_voice: {

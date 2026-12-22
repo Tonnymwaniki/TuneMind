@@ -249,7 +249,7 @@ internal fun PremiumAccessPage(
                 CompactBenefitRow(
                     icon = Icons.Rounded.Explore,
                     title = "For You & World Wildcards",
-                    subtitle = "Daily calibrated picks plus 48-hour regional chart discoveries"
+                    subtitle = "17 daily picks (5 Familiar · 5 Balanced · 5 Explore + 2 World Wildcards)"
                 )
             }
 
@@ -577,7 +577,7 @@ private fun SelectablePlanCard(
         // Concise Allowance Summary
         Text(
             text = "${plan.voiceAllowanceSummary.replace(" minutes/month", " min/mo")}  ·  " +
-                "${plan.researchAllowanceSummary.replace(" requests/month", "/mo")}  ·  Daily For You",
+                "${plan.researchAllowanceSummary.replace(" requests/month", "/mo")}  ·  17 daily picks",
             color = theme.secondaryText,
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
