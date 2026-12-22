@@ -265,8 +265,8 @@ fun RhythmDnaScreen(
     if (requestedSubDeck != null && requestedSubDeck in 0..2 && activeRhythmSubDeck != requestedSubDeck) {
         activeRhythmSubDeck = requestedSubDeck
     }
-    // 0 = Recently Played, 1 = Most Played, 2 = Top Artists, 3 = Daily Replay
-    var historyFilterMode by rememberSaveable { mutableIntStateOf(HISTORY_DAILY_REPLAY) }
+    var savedHistoryMode by rememberSaveable { mutableIntStateOf(HistoryMode.REPLAY.savedValue) }
+    val historyMode = HistoryMode.entries.firstOrNull { it.savedValue == savedHistoryMode } ?: HistoryMode.REPLAY
     var selectedHistoryArtist by remember { mutableStateOf<ArtistListeningStats?>(null) }
     val dailyInsightsEnabled = RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_DAILY_INTELLIGENCE)
     val timeMachineEnabled = RetentionFeatureFlags.isEnabled(context, RetentionFeatureFlags.KEY_TIME_MACHINE)
@@ -295,7 +295,6 @@ fun RhythmDnaScreen(
 
     val activeSubDeckAccent = when (activeRhythmSubDeck) {
         1 -> Color(0xFF38BDF8)
-        2 -> Color(0xFF00E5FF)
         else -> theme.primaryAccent
     }
 
@@ -315,7 +314,7 @@ fun RhythmDnaScreen(
             ) {
                 Text(
                     text = screenTitle,
-                    color = Color(0xFFF8FAFC),
+                    color = if (activeRhythmSubDeck == 2) theme.primaryText else Color(0xFFF8FAFC),
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.4).sp
@@ -362,7 +361,7 @@ fun RhythmDnaScreen(
                 tabs = listOf(
                     MagicalTabItem("Overview", theme.primaryAccent),
                     MagicalTabItem("Library", Color(0xFF38BDF8)),
-                    MagicalTabItem("History", Color(0xFF00E5FF))
+                    MagicalTabItem("History", theme.primaryAccent)
                 ),
                 selectedIndex = activeRhythmSubDeck.coerceIn(0, 2),
                 onSelectTab = { activeRhythmSubDeck = it }
@@ -411,8 +410,8 @@ fun RhythmDnaScreen(
                     }
 
                     2 -> FlowListeningHistory(
-                        mode = historyFilterMode,
-                        onModeChange = { historyFilterMode = it },
+                        mode = historyMode,
+                        onModeChange = { savedHistoryMode = it.savedValue },
                         plays = cleanPlayHistory,
                         stats = listeningStats,
                         library = crossAppLibraryTracks,

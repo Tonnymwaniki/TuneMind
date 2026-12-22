@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,7 +42,8 @@ import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 fun TuneMindUpgradePromptBanner(
     billingState: BillingUiState,
     visible: Boolean,
-    onOpenPricing: (focusTopUps: Boolean, reason: String) -> Unit,
+    onViewUsage: () -> Unit,
+    onViewPlans: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -62,19 +64,11 @@ fun TuneMindUpgradePromptBanner(
                 .clip(RoundedCornerShape(12.dp))
                 .background(theme.cardSurface.copy(alpha = 0.94f))
                 .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                .clickable {
-                    if (showQuotaWarning) {
-                        onOpenPricing(
-                            true,
-                            "Running low on today's AI allowance."
-                        )
-                    } else {
-                        onOpenPricing(
-                            false,
-                            "Unlock Voice AI, Music Research Chat & Daily For You — Pro from KSh 249/mo."
-                        )
-                    }
-                }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (showQuotaWarning) "View today's AI usage" else "View subscription plans",
+                    onClick = if (showQuotaWarning) onViewUsage else onViewPlans
+                )
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -97,7 +91,7 @@ fun TuneMindUpgradePromptBanner(
                 )
                 Text(
                     text = if (showQuotaWarning) {
-                        "View your remaining monthly allowance"
+                        "View what you have left today"
                     } else {
                         "Voice AI, Research Chat & For You · from KSh 249/mo"
                     },

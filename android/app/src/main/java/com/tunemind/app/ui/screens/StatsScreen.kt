@@ -69,6 +69,7 @@ import java.util.Locale
 fun StatsScreen(
     vm: TuneMindViewModel,
     onBack: () -> Unit,
+    onCloseForTrackAction: () -> Unit,
     onPlayTrack: (title: String, artist: String, spotifyUri: String?, sourcePackage: String) -> Unit,
     onOpenWeeklyReport: () -> Unit,
     onOpenHearingHealth: () -> Unit,
@@ -242,7 +243,7 @@ fun StatsScreen(
                 onMoveToFresh = if (vStatus.isCoolingDown || vStatus.isInVault) {
                     { vm.toggleTrackFreshStatus(tr.title, tr.artist, tr.primarySourcePackage, tr.spotifyUri, tr.trackId) }
                 } else null,
-                onAskAgent = { onBack() },
+                onAskAgent = { onCloseForTrackAction() },
                 onSyncAtmosphere = { vm.syncAtmosphereToTrack(tr.title, tr.artist) }
             )
         }

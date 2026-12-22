@@ -41,6 +41,7 @@ import com.tunemind.app.ui.AppHolder
 import com.tunemind.app.ui.components.FloatingGlassDock
 import com.tunemind.app.ui.onboarding.OnboardingScreen
 import com.tunemind.app.ui.retention.MusicTimeMachineScreen
+import com.tunemind.app.ui.review.PlayStoreReview
 import com.tunemind.app.ui.screens.DopamineVaultScreen
 import com.tunemind.app.ui.screens.FlowOverviewDestination
 import com.tunemind.app.ui.screens.FlowPlaybackOutputScreen
@@ -49,6 +50,7 @@ import com.tunemind.app.ui.screens.RhythmDnaScreen
 import com.tunemind.app.ui.theme.TuneMindTheme
 import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -62,6 +64,7 @@ private fun Modifier.placeWhenVisible(visible: Boolean): Modifier = layout { mea
 
 open class MainActivity : ComponentActivity() {
 
+    private val playStoreReview = PlayStoreReview(this)
     private var startupError: Throwable? = null
     private val pendingRecoveryBundleFlow =
         kotlinx.coroutines.flow.MutableStateFlow<Bundle?>(null)
@@ -361,6 +364,11 @@ open class MainActivity : ComponentActivity() {
         var showSupportScreen by remember { mutableStateOf(false) }
         var showRoadmapScreen by remember { mutableStateOf(false) }
         var showSubscriptionManagementScreen by remember { mutableStateOf(false) }
+        var subscriptionUsageFirst by remember { mutableStateOf(false) }
+        fun openSubscriptionManagement(usageFirst: Boolean = false) {
+            subscriptionUsageFirst = usageFirst
+            showSubscriptionManagementScreen = true
+        }
         var showNotificationsScreen by remember { mutableStateOf(false) }
         var notificationsInitialTab by remember { mutableStateOf(0) }
         var focusedDailyInsight by remember { mutableStateOf<com.tunemind.app.domain.retention.DailyInsight?>(null) }
@@ -1554,6 +1562,22 @@ open class MainActivity : ComponentActivity() {
                 showAgentGuideSheet ||
                 showWelcomeTour
 
+            fun finishViewingStats() {
+                showStatsScreen = false
+                coroutineScope.launch {
+                    withFrameNanos { }
+                    playStoreReview.maybeLaunch(vm.listeningStats.value.totalVerifiedPlays) {
+                        coroutineScope.isActive && !showStatsScreen && !showWelcomeTour &&
+                            !showAgentGuideSheet && !showAgentCompanionScreen && !showNowPlayingScreen &&
+                            !showPaywallSheet && !showSubscriptionManagementScreen && !showPremiumWelcomeDialog &&
+                            activeListeningStudioTab == null && activeWrapStoryPeriod == null &&
+                            !(billingState.hasActivePremiumAccess && billingState.isNearDailyLimit) &&
+                            !realtimeState.isSessionActive &&
+                            realtimeState.phase != com.tunemind.app.domain.voice.RealtimePhase.CONNECTING
+                    }
+                }
+            }
+
             androidx.activity.compose.BackHandler(enabled = hasOverlayOpen) {
                 when {
                     showWelcomeTour -> {
@@ -1578,7 +1602,7 @@ open class MainActivity : ComponentActivity() {
                     showMusicProfileScreen -> showMusicProfileScreen = false
                     showWeeklyReportScreen -> showWeeklyReportScreen = false
                     showHearingScreen -> showHearingScreen = false
-                    showStatsScreen -> showStatsScreen = false
+                    showStatsScreen -> finishViewingStats()
                     showPlaylistsScreen -> showPlaylistsScreen = false
                     showNowPlayingScreen -> showNowPlayingScreen = false
                     showSearchScreen -> showSearchScreen = false
@@ -2004,8 +2028,9 @@ open class MainActivity : ComponentActivity() {
                 com.tunemind.app.ui.components.TuneMindUpgradePromptBanner(
                     billingState = billingState,
                     visible = canShowInlineUpgradeBanner,
-                    onOpenPricing = { topUps, reason ->
-                        vm.openPaywall(reason = reason, focusTopUps = topUps)
+                    onViewUsage = { openSubscriptionManagement(usageFirst = true) },
+                    onViewPlans = {
+                        vm.openPaywall(reason = "Unlock Voice AI, Music Research Chat & Daily For You — Pro from KSh 249/mo.")
                     },
                     onDismiss = { upgradeBannerDismissedForSession = true },
                     modifier = Modifier
@@ -2110,7 +2135,8 @@ open class MainActivity : ComponentActivity() {
                 if (showStatsScreen) {
                     com.tunemind.app.ui.screens.StatsScreen(
                         vm = vm,
-                        onBack = { showStatsScreen = false },
+                        onBack = ::finishViewingStats,
+                        onCloseForTrackAction = { showStatsScreen = false },
                         onPlayTrack = ::playAnyTrack,
                         onOpenWeeklyReport = { showWeeklyReportScreen = true },
                         onOpenHearingHealth = { showHearingScreen = true },
@@ -2132,7 +2158,7 @@ open class MainActivity : ComponentActivity() {
                         onOpenTasteProfile = { showMusicProfileScreen = true },
                         onOpenWeeklyReport = { showWeeklyReportScreen = true },
                         onOpenNotifications = { showNotificationsScreen = true },
-                        onOpenSubscription = { showSubscriptionManagementScreen = true },
+                        onOpenSubscription = { openSubscriptionManagement() },
                         onOpenSupport = { showSupportScreen = true },
                         onOpenLegal = { tab ->
                             legalInitialTab = tab
@@ -2253,7 +2279,7 @@ open class MainActivity : ComponentActivity() {
                             showSettingsScreen = false
                             showProfileScreen = true
                         },
-                        onOpenSubscription = { showSubscriptionManagementScreen = true },
+                        onOpenSubscription = { openSubscriptionManagement() },
                         onOpenSupport = { showSupportScreen = true },
                         onOpenLegal = { tab ->
                             legalInitialTab = tab
@@ -2558,6 +2584,7 @@ open class MainActivity : ComponentActivity() {
                     com.tunemind.app.ui.screens.SubscriptionManagementScreen(
                         billingState = billingState,
                         signedIn = authSession.isSupabaseAuthenticated,
+                        showUsageFirst = subscriptionUsageFirst,
                         onBack = { showSubscriptionManagementScreen = false },
                         onOpenPlans = { vm.openPaywall(reason = null, focusTopUps = false) },
                         onUpgradeToUltra = {

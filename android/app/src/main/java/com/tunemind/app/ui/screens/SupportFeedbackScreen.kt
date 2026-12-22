@@ -2,6 +2,7 @@ package com.tunemind.app.ui.screens
 
 import android.content.Intent
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -24,6 +25,7 @@ import com.tunemind.app.domain.network.BackendEndpointManager
 import com.tunemind.app.ui.components.StudioAmbientBackground
 import com.tunemind.app.ui.components.StudioDestinationRow
 import com.tunemind.app.ui.components.StudioFeatureHeader
+import com.tunemind.app.ui.review.openPlayStoreListing
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.CancellationException
@@ -131,6 +133,15 @@ fun SupportFeedbackScreen(
                     StudioDestinationRow("Open Settings", onClick = onOpenSettings)
                     StudioDestinationRow("Privacy policy", onClick = onOpenLegal)
                 } else {
+                    StudioDestinationRow(
+                        title = "Rate TuneMind",
+                        subtitle = "Open Google Play",
+                        onClick = {
+                            if (!openPlayStoreListing(context)) {
+                                Toast.makeText(context, "Couldn't open Google Play.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
                     Text("Send feedback", style = MaterialTheme.typography.headlineMedium, color = theme.primaryText)
                     Text("Tell us what you were doing and what you expected to happen.", color = theme.secondaryText)
                     Text("Category", style = MaterialTheme.typography.titleSmall, color = theme.primaryText)

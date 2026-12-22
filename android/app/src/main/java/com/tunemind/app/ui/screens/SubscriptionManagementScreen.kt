@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tunemind.app.billing.BillingUiState
@@ -62,7 +64,8 @@ fun SubscriptionManagementScreen(
     onPurchaseBoost: (String) -> Unit = {},
     onRestore: () -> Unit,
     onManageInPlay: () -> Unit,
-    onRefreshAccess: suspend () -> BillingUiState
+    onRefreshAccess: suspend () -> BillingUiState,
+    showUsageFirst: Boolean = false
 ) {
     val theme = LocalAdaptiveTheme.current
     val scope = rememberCoroutineScope()
@@ -91,6 +94,7 @@ fun SubscriptionManagementScreen(
     }
 
     StudioScreenPage(title = "Subscription & Usage", onBack = onBack) {
+        if (showUsageFirst && isSubscribed) SubscriptionAiUsage(billingState, showDaily = true)
         // ── 1. CURRENT PLAN CARD ──
         Column(
             modifier = Modifier
@@ -199,102 +203,7 @@ fun SubscriptionManagementScreen(
             }
         }
 
-        // ── 2. AI USAGE (DAILY · WEEKLY · MONTHLY) ──
-        if (isSubscribed) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StudioSectionHeader("AI usage")
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(theme.cardSurface.copy(alpha = 0.55f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    val voiceMonthLimit = billingState.monthlyVoiceMinutesLimit.coerceAtLeast(1)
-                    val voiceMonthUsed = billingState.monthlyVoiceMinutesUsed.coerceIn(0, voiceMonthLimit)
-                    val voiceMonthLeft = (voiceMonthLimit - voiceMonthUsed).coerceAtLeast(0)
-                    val voiceDayLeft = (billingState.dailyVoiceMinutesLimit - billingState.dailyVoiceMinutesUsed).coerceAtLeast(0)
-                    val voiceWeekLeft = (billingState.weeklyVoiceMinutesLimit - billingState.weeklyVoiceMinutesUsed).coerceAtLeast(0)
-                    val voicePacing = if (billingState.weeklyVoiceMinutesLimit > 0 && billingState.weeklyVoiceMinutesLimit < voiceMonthLimit) {
-                        "Today: $voiceDayLeft/${billingState.dailyVoiceMinutesLimit} min · Week: $voiceWeekLeft/${billingState.weeklyVoiceMinutesLimit} min · Month: $voiceMonthLeft/$voiceMonthLimit min"
-                    } else {
-                        "$voiceMonthUsed of $voiceMonthLimit minutes used this month"
-                    }
-
-                    UsageMeterRow(
-                        label = "Autonomous Voice AI",
-                        remainingLabel = "$voiceMonthLeft min left",
-                        detailLabel = voicePacing,
-                        progress = voiceMonthUsed.toFloat() / voiceMonthLimit.toFloat()
-                    )
-
-                    StudioHairlineDivider()
-
-                    val chatMonthLimit = billingState.monthlyAgentLimit.coerceAtLeast(1)
-                    val chatMonthUsed = billingState.monthlyAgentUsed.coerceIn(0, chatMonthLimit)
-                    val chatMonthLeft = (chatMonthLimit - chatMonthUsed).coerceAtLeast(0)
-                    val chatDayLeft = (billingState.dailyAgentLimit - billingState.dailyAgentUsed).coerceAtLeast(0)
-                    val chatWeekLeft = (billingState.weeklyAgentLimit - billingState.weeklyAgentUsed).coerceAtLeast(0)
-                    val chatPacing = if (billingState.weeklyAgentLimit > 0 && billingState.weeklyAgentLimit < chatMonthLimit) {
-                        "Today: $chatDayLeft/${billingState.dailyAgentLimit} · Week: $chatWeekLeft/${billingState.weeklyAgentLimit} · Month: $chatMonthLeft/$chatMonthLimit"
-                    } else {
-                        "$chatMonthUsed of $chatMonthLimit requests used this month"
-                    }
-
-                    UsageMeterRow(
-                        label = "Music Research Chat",
-                        remainingLabel = "$chatMonthLeft left",
-                        detailLabel = chatPacing,
-                        progress = chatMonthUsed.toFloat() / chatMonthLimit.toFloat()
-                    )
-
-                    StudioHairlineDivider()
-
-                    val forYouDailyLimit = billingState.dailyForYouRefreshLimit.coerceAtLeast(1)
-                    val forYouDailyUsed = billingState.dailyForYouRefreshesUsed.coerceIn(0, forYouDailyLimit)
-                    val forYouStatus = if (forYouDailyUsed < forYouDailyLimit) "Today's drop ready" else "Used today · resets tomorrow"
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "For You & Wildcards",
-                                color = theme.primaryText,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "1 personalized drop per day (up to 15 songs)",
-                                color = theme.secondaryText,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Text(
-                            text = forYouStatus,
-                            color = theme.primaryAccent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    if (billingState.hasAnyBoostBalance) {
-                        StudioHairlineDivider()
-                        Text(
-                            text = "Bonus balance: ${billingState.boostVoiceMinutesRemaining} min Voice · ${billingState.boostResearchRemaining} Chat requests",
-                            color = theme.primaryAccent,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
-        }
+        if (!showUsageFirst && isSubscribed) SubscriptionAiUsage(billingState, showDaily = false)
 
         // ── 3. UPGRADE TO ULTRA / NEED MORE USAGE (FOR PRO USERS) ──
         if (isPro && !isPayHeroLegacy) {
@@ -494,6 +403,130 @@ fun SubscriptionManagementScreen(
 }
 
 @Composable
+private fun SubscriptionAiUsage(billingState: BillingUiState, showDaily: Boolean) {
+    val theme = LocalAdaptiveTheme.current
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        StudioSectionHeader(if (showDaily) "AI usage today" else "AI usage")
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(theme.cardSurface.copy(alpha = 0.55f))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            val voice = selectAiUsageMeter(
+                showDaily, billingState.dailyVoiceMinutesLimit, billingState.dailyVoiceMinutesUsed,
+                billingState.monthlyVoiceMinutesLimit, billingState.monthlyVoiceMinutesUsed
+            )
+            val voiceMonthLeft = (billingState.monthlyVoiceMinutesLimit - billingState.monthlyVoiceMinutesUsed).coerceAtLeast(0)
+            val voiceDetail = when {
+                voice.limit == 0 -> "Allowance unavailable"
+                voice.daily -> "${voice.used} of ${voice.limit} minutes used today · $voiceMonthLeft min left this month"
+                billingState.weeklyVoiceMinutesLimit in 1 until voice.limit -> {
+                    val todayLeft = (billingState.dailyVoiceMinutesLimit - billingState.dailyVoiceMinutesUsed).coerceAtLeast(0)
+                    val weekLeft = (billingState.weeklyVoiceMinutesLimit - billingState.weeklyVoiceMinutesUsed).coerceAtLeast(0)
+                    "Today: $todayLeft/${billingState.dailyVoiceMinutesLimit} min · Week: $weekLeft/${billingState.weeklyVoiceMinutesLimit} min · Month: $voiceMonthLeft/${voice.limit} min"
+                }
+                else -> "${voice.used} of ${voice.limit} minutes used this month"
+            }
+            UsageMeterRow(
+                label = "Autonomous Voice AI",
+                remainingLabel = "${voice.remaining} min left" + if (voice.daily) " today" else "",
+                detailLabel = voiceDetail,
+                progress = voice.progress
+            )
+
+            StudioHairlineDivider()
+
+            val chat = selectAiUsageMeter(
+                showDaily, billingState.dailyAgentLimit, billingState.dailyAgentUsed,
+                billingState.monthlyAgentLimit, billingState.monthlyAgentUsed
+            )
+            val chatMonthLeft = (billingState.monthlyAgentLimit - billingState.monthlyAgentUsed).coerceAtLeast(0)
+            val chatDetail = when {
+                chat.limit == 0 -> "Allowance unavailable"
+                chat.daily -> "${chat.used} of ${chat.limit} requests used today · $chatMonthLeft requests left this month"
+                billingState.weeklyAgentLimit in 1 until chat.limit -> {
+                    val todayLeft = (billingState.dailyAgentLimit - billingState.dailyAgentUsed).coerceAtLeast(0)
+                    val weekLeft = (billingState.weeklyAgentLimit - billingState.weeklyAgentUsed).coerceAtLeast(0)
+                    "Today: $todayLeft/${billingState.dailyAgentLimit} · Week: $weekLeft/${billingState.weeklyAgentLimit} · Month: $chatMonthLeft/${chat.limit}"
+                }
+                else -> "${chat.used} of ${chat.limit} requests used this month"
+            }
+            UsageMeterRow(
+                label = "Music Research Chat",
+                remainingLabel = "${chat.remaining} left" + if (chat.daily) " today" else "",
+                detailLabel = chatDetail,
+                progress = chat.progress
+            )
+
+            StudioHairlineDivider()
+
+            val forYouDailyLimit = billingState.dailyForYouRefreshLimit.coerceAtLeast(1)
+            val forYouDailyUsed = billingState.dailyForYouRefreshesUsed.coerceIn(0, forYouDailyLimit)
+            val forYouStatus = if (forYouDailyUsed < forYouDailyLimit) "Today's drop ready" else "Used today · resets tomorrow"
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "For You & Wildcards",
+                        color = theme.primaryText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "1 personalized drop per day (up to 15 songs)",
+                        color = theme.secondaryText,
+                        fontSize = 12.sp
+                    )
+                }
+                Text(
+                    text = forYouStatus,
+                    color = theme.primaryAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            if (billingState.hasAnyBoostBalance) {
+                StudioHairlineDivider()
+                Text(
+                    text = "Bonus balance: ${billingState.boostVoiceMinutesRemaining} min Voice · ${billingState.boostResearchRemaining} Chat requests",
+                    color = theme.primaryAccent,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+internal data class AiUsageMeter(val daily: Boolean, val limit: Int, val used: Int) {
+    val remaining: Int get() = limit - used
+    val progress: Float get() = if (limit > 0) used.toFloat() / limit else 0f
+}
+
+internal fun selectAiUsageMeter(
+    showDaily: Boolean,
+    dailyLimit: Int,
+    dailyUsed: Int,
+    monthlyLimit: Int,
+    monthlyUsed: Int
+): AiUsageMeter {
+    val daily = showDaily && dailyLimit > 0
+    val limit = (if (daily) dailyLimit else monthlyLimit).coerceAtLeast(0)
+    val used = (if (daily) dailyUsed else monthlyUsed).coerceIn(0, limit)
+    return AiUsageMeter(daily, limit, used)
+}
+
+@Composable
 private fun UsageMeterRow(
     label: String,
     remainingLabel: String,
@@ -510,12 +543,14 @@ private fun UsageMeterRow(
         ) {
             Text(
                 text = label,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
                 color = theme.primaryText,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = remainingLabel,
+                textAlign = TextAlign.End,
                 color = theme.primaryAccent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
@@ -524,6 +559,7 @@ private fun UsageMeterRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .progressSemantics(clamped)
                 .height(6.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White.copy(alpha = 0.10f))
