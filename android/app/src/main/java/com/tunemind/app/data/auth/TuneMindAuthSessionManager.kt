@@ -20,6 +20,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.tunemind.app.BuildConfig
@@ -678,15 +679,15 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
         val rawNonce = generatePkceCodeVerifier()
         val hashedNonce = sha256Hex(rawNonce)
 
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
-            .setServerClientId(webClientId)
-            .setAutoSelectEnabled(false)
+        // Use GetSignInWithGoogleOption for explicit "Continue with Google" button taps:
+        // unlike GetGoogleIdOption (One Tap), it always opens Android's native Google email
+        // picker sheet and is never throttled by One Tap cooldowns.
+        val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(webClientId)
             .setNonce(hashedNonce)
             .build()
 
         val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
+            .addCredentialOption(signInWithGoogleOption)
             .build()
 
         return try {
