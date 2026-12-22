@@ -344,7 +344,7 @@ fun NotificationsScreen(
                     TuneMindAlertItem(
                         id = "upgrade_plans_offer",
                         title = "Unlock TuneMind Pro & Ultra AI",
-                        body = "Get Live Voice DJ, AI Music Research & Daily For You Drops — Pro from KSh 249 · Ultra from KSh 599.",
+                        body = "Get Voice, Research Chat and daily For You picks with TuneMind Pro or Ultra. Google Play shows your local price.",
                         icon = Icons.Rounded.AutoAwesome,
                         accent = neonCyan,
                         actionLabel = "View Plans",

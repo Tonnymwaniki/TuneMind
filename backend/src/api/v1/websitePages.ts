@@ -52,9 +52,8 @@ const screens = [
 ];
 
 const founder = 'Tonny Mwaniki is the founder and CEO of TuneMind, based in Nairobi, Kenya.';
-const availability = () => process.env.TUNEMIND_PLAY_PRODUCTION_CONFIRMED === 'true'
-  ? '<a class="button" href="https://play.google.com/store/apps/details?id=com.tunemind.app">Get it on Google Play</a>'
-  : 'The Android app has completed closed testing and has been submitted for production review. Public downloads are pending confirmation.';
+const availability = () =>
+  '<a class="button" href="https://play.google.com/store/apps/details?id=com.tunemind.app">Get it on Google Play</a>';
 
 export function renderPublicWebsite() {
   return renderProductPage();

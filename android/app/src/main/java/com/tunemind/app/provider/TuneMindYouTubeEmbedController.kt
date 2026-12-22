@@ -124,7 +124,7 @@ object TuneMindYouTubeEmbedController {
 
     fun hasActiveVideo(): Boolean = _hasActiveVideoFlow.value && !_activeVideoIdFlow.value.isNullOrBlank()
 
-    fun buildJsBridge(): Any = YouTubeJsBridge()
+    internal fun buildJsBridge(): YouTubeJsBridge = YouTubeJsBridge()
 
     fun attachWebView(webView: WebView) {
         val prev = webViewRef?.get()
@@ -329,7 +329,7 @@ object TuneMindYouTubeEmbedController {
         }
     }
 
-    private class YouTubeJsBridge {
+    internal class YouTubeJsBridge {
         @JavascriptInterface
         fun onPlayerReady() {
             mainHandler.post {

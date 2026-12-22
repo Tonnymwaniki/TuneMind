@@ -41,11 +41,11 @@
         <item name="android:foreground">?attr/selectableItemBackground</item>
     </style>
 
-    <style name="Widget.TuneMind.Button" parent="Widget.MaterialComponents.Button">
+    <style name="Widget.TuneMind.Button" parent="Base.TuneMind.Button" />
+    <style name="Base.TuneMind.Button" parent="Widget.MaterialComponents.Button">
         <item name="backgroundTint">@color/tunemind_accent</item>
         <item name="android:textColor">@color/black</item>
         <item name="cornerRadius">28dp</item>
-        <item name="android:textFontWeight">600</item>
     </style>
 
     <style name="Widget.TuneMind.Button.Outline" parent="Widget.MaterialComponents.Button.OutlinedButton">
@@ -86,8 +86,8 @@
         <item name="android:textAllCaps">true</item>
     </style>
 
-    <style name="Text.TuneMind.Body" parent="TextAppearance.MaterialComponents.Body2">
+    <style name="Text.TuneMind.Body" parent="Base.TuneMind.Body" />
+    <style name="Base.TuneMind.Body" parent="TextAppearance.MaterialComponents.Body2">
         <item name="android:textColor">@color/tunemind_text_secondary</item>
-        <item name="android:lineHeight">20sp</item>
     </style>
 </resources>

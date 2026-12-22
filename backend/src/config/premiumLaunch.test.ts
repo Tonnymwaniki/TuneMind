@@ -25,6 +25,9 @@ test('hosted AI testing is separately opt-in and does not enable purchases or US
     delete process.env.TUNEMIND_AI_PUBLIC_TESTING;
     expect(canUseAiWithoutSubscription()).toBe(false);
     process.env.TUNEMIND_AI_PUBLIC_TESTING = 'true';
+    expect(isHostedAiTesting()).toBe(false);
+    expect(canUseAiWithoutSubscription()).toBe(false);
+    process.env.TUNEMIND_PLAY_PURCHASES_APPROVED = 'false';
     expect(isHostedAiTesting()).toBe(true);
     expect(canUseAiWithoutSubscription()).toBe(true);
     expect(isAiOpenAccess()).toBe(false);

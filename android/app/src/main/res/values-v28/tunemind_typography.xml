@@ -1,0 +1,8 @@
+<resources>
+    <style name="Widget.TuneMind.Button" parent="Base.TuneMind.Button">
+        <item name="android:textFontWeight">600</item>
+    </style>
+    <style name="Text.TuneMind.Body" parent="Base.TuneMind.Body">
+        <item name="android:lineHeight">20sp</item>
+    </style>
+</resources>

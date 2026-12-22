@@ -118,7 +118,7 @@ fun LazyListScope.forYouDiscoveryItems(
                         lineHeight = 20.sp
                     )
                     Text(
-                        "Included with TuneMind Pro (KSh 249/mo) and Ultra (KSh 599/mo).",
+                        "Included with TuneMind Pro and Ultra. See your local price in Google Play.",
                         color = theme.primaryAccent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold

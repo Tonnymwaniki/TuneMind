@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../../app';
+import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import { clearAuthCacheForTests } from '../../middleware/authMiddleware';
 import * as supabaseConfig from '../../config/supabase';
@@ -126,6 +127,10 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
     const originalSecret = process.env.SUPABASE_JWT_SECRET;
     const originalPremiumLaunch = process.env.TUNEMIND_PREMIUM_AI_ENABLED;
     const secret = 'test-ai-admission-key';
+    const userId = randomUUID();
+    const free = await SubscriptionEntitlementStore.getEntitlement(userId);
+    expect(free.tier).toBe('FREE');
+    const lookup = jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(free);
     process.env.NODE_ENV = 'production';
     process.env.SUPABASE_JWT_SECRET = secret;
     process.env.TUNEMIND_PREMIUM_AI_ENABLED = 'true';
@@ -133,7 +138,7 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
       const app = createApp();
       const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
       const payload = Buffer.from(JSON.stringify({
-        sub: randomUUID(), exp: Math.floor(Date.now() / 1000) + 60
+        sub: userId, exp: Math.floor(Date.now() / 1000) + 60
       })).toString('base64url');
       const signed = `${header}.${payload}`;
       const token = `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
@@ -142,6 +147,11 @@ describe('Part B Production Backend Hardening & Public Routes', () => {
         const denied = await request(app).post(path).set('Authorization', `Bearer ${token}`)
           .send({ message: 'Hello' }).expect(402);
         expect(denied.body.code).toBe('PRO_TRIAL_REQUIRED');
+        expect(lookup).toHaveBeenCalledWith(userId);
+        lookup.mockRejectedValueOnce(new Error('AI usage storage unavailable'));
+        const unavailable = await request(app).post(path).set('Authorization', `Bearer ${token}`)
+          .send({ message: 'Hello' }).expect(503);
+        expect(unavailable.body.code).toBe('ENTITLEMENT_UNAVAILABLE');
       }
     } finally {
       if (originalSecret === undefined) delete process.env.SUPABASE_JWT_SECRET;

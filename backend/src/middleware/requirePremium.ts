@@ -51,7 +51,11 @@ export async function requirePremium(req: Request, res: Response, next: NextFunc
       return;
     }
     next();
-  } catch (error) {
-    next(error);
+  } catch {
+    res.status(503).json({
+      status: 'error',
+      code: 'ENTITLEMENT_UNAVAILABLE',
+      message: 'Subscription status is temporarily unavailable. Please try again.'
+    });
   }
 }
