@@ -68,6 +68,7 @@ fun ProfileScreen(
     onOpenTasteProfile: () -> Unit,
     onOpenWeeklyReport: () -> Unit,
     onOpenNotifications: () -> Unit = {},
+    onOpenSubscription: () -> Unit = {},
     onOpenSupport: () -> Unit = {},
     onOpenLegal: (Int) -> Unit = {},
     onAccountSwitched: () -> Unit = {},
@@ -81,6 +82,9 @@ fun ProfileScreen(
     val authManager = remember(context) { TuneMindAuthSessionManager.getInstance(context) }
     val session by authManager.sessionFlow.collectAsState()
     val savedAccounts by authManager.savedAccountsFlow.collectAsState()
+    val billingState by remember(context) {
+        com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state
+    }.collectAsState()
 
     val stats by vm.listeningStats.collectAsState()
     val userProfile by vm.userProfile.collectAsState()
@@ -455,8 +459,25 @@ fun ProfileScreen(
 
             // 2. Open-Canvas Settings & Taste Section
             Column(modifier = Modifier.fillMaxWidth()) {
-                StudioSectionHeader(title = "Settings & Taste")
+                StudioSectionHeader(title = "Account & Settings")
                 Spacer(modifier = Modifier.height(6.dp))
+                StudioHairlineDivider()
+
+                val subscriptionSubtitle = when {
+                    billingState.hasActivePremiumAccess && billingState.tier == com.tunemind.app.billing.TuneMindTier.ULTRA ->
+                        "TuneMind Ultra · View monthly usage & billing"
+                    billingState.hasActivePremiumAccess ->
+                        "TuneMind Pro · View usage or upgrade to Ultra"
+                    else ->
+                        "TuneMind Free · Upgrade to unlock TuneMind AI"
+                }
+                ProfileNavRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    iconTint = neonCyan,
+                    title = "Subscription & Usage",
+                    subtitle = subscriptionSubtitle,
+                    onClick = onOpenSubscription
+                )
                 StudioHairlineDivider()
 
                 ProfileNavRow(

@@ -19,8 +19,8 @@ async function postGeminiWithFallback(
 ): Promise<{ response: Response; model: string } | null> {
   for (const model of models) {
     const genCfg = { ...((payload.generationConfig as Record<string, unknown>) ?? {}) };
-    if (model === 'gemini-3.8-flash') {
-      genCfg.thinkingConfig = { thinkingLevel: 'LOW' };
+    if (model === 'gemini-3.5-flash' || model === 'gemini-3.5-flash-lite') {
+      genCfg.thinkingConfig = { thinkingBudget: 0 };
     } else {
       delete genCfg.thinkingConfig;
     }
@@ -142,8 +142,11 @@ export function readVoiceLocalTime(timeZone: string, now = new Date()) {
 }
 
 export function isVoicePlannerEnabled() {
-  const model = process.env.TUNEMIND_VOICE_REASONING_MODEL?.trim();
-  return (!model || model === FLASH_MODEL) && Boolean(getGeminiApiKey());
+  const model = (process.env.TUNEMIND_VOICE_REASONING_MODEL || '').trim().toLowerCase();
+  if (model === 'off' || model === 'false' || model === 'disabled' || model === 'none') {
+    return false;
+  }
+  return Boolean(getGeminiApiKey());
 }
 
 function sanitizeSchemaForGemini(schema: unknown): unknown {
@@ -237,7 +240,7 @@ export async function askTuneMindBrain(
       },
       contents,
       tools: functionDeclarations.length ? [{ functionDeclarations }] : undefined,
-      generationConfig: { maxOutputTokens: 220 }
+      generationConfig: { maxOutputTokens: 512 }
     }, deadline, '[TuneMind Voice Brain] Gemini request', GEMINI_FAST_ACTION_MODELS);
     if (!attempt) return { status: 'brain_unavailable' };
     const data = await attempt.response.json() as {

@@ -60,6 +60,7 @@ fun SettingsScreen(
     onOpenCrossApp: () -> Unit,
     onOpenWeeklyReport: () -> Unit,
     onOpenAccountAuth: () -> Unit = {},
+    onOpenSubscription: () -> Unit = {},
     onOpenSupport: () -> Unit = {},
     onOpenLegal: (Int) -> Unit = {},
     onOpenAppGuide: () -> Unit = {},
@@ -78,6 +79,9 @@ fun SettingsScreen(
     val isBatteryIgnored by vm.isBatteryOptimizationIgnored.collectAsState()
     val audioFocusBehavior by vm.audioFocusBehavior.collectAsState()
     val isDecibelSafetyEnabled by vm.isDecibelSafetyAlertEnabled.collectAsState()
+    val billingState by remember(context) {
+        com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state
+    }.collectAsState()
 
     var hasNotificationAccess by remember { mutableStateOf(com.tunemind.app.util.PermissionUtils.hasNotificationListenerPermission(context)) }
     var hasAudioPermission by remember { mutableStateOf(com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context)) }
@@ -197,6 +201,21 @@ fun SettingsScreen(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            val settingsSubSubtitle = when {
+                billingState.hasActivePremiumAccess && billingState.tier == com.tunemind.app.billing.TuneMindTier.ULTRA ->
+                    "TuneMind Ultra active · Monthly usage & billing"
+                billingState.hasActivePremiumAccess ->
+                    "TuneMind Pro active · View usage or upgrade to Ultra"
+                else ->
+                    "TuneMind Free · View Pro & Ultra AI plans"
+            }
+            StudioDestinationRow(
+                title = "Subscription & usage",
+                onClick = onOpenSubscription,
+                subtitle = settingsSubSubtitle
+            )
+            StudioHairlineDivider()
 
             // Listening Health & Tracking Centre (100% Free)
             if (com.tunemind.app.domain.retention.RetentionFeatureFlags.isEnabled(

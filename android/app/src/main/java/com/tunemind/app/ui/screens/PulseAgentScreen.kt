@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Menu
@@ -1056,6 +1057,8 @@ fun AgentCompanionOverlay(
                         }
 
                         // Only show non-script status prompts when idle, error, or playback handoff — never raw conversation transcripts
+                        val isVoiceError = realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.ERROR ||
+                            agentState == AgentState.ERROR
                         val showStatusPrompt = voiceToolSteps.isEmpty() &&
                             voiceStatus.isNotBlank() &&
                             voiceStatus != stateLabel &&
@@ -1064,17 +1067,53 @@ fun AgentCompanionOverlay(
                                 realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.ERROR ||
                                 realtimePhase == com.tunemind.app.domain.voice.RealtimePhase.MUSIC_FOLLOW_UP)
                         if (showStatusPrompt) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = voiceStatus,
-                                color = colors.secondaryText,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 310.dp)
-                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            if (isVoiceError) {
+                                val cleanVoiceError = remember(voiceStatus) {
+                                    val lower = voiceStatus.lowercase()
+                                    if (lower.contains("exception") || lower.contains("websocket") || lower.contains("http 5")) {
+                                        "Voice session was interrupted. Tap the orb to reconnect."
+                                    } else {
+                                        voiceStatus
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(max = 320.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(colors.error.copy(alpha = 0.12f))
+                                        .border(1.dp, colors.error.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = colors.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = cleanVoiceError,
+                                        color = colors.primaryText.copy(alpha = 0.92f),
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = voiceStatus,
+                                    color = colors.secondaryText,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 310.dp)
+                                )
+                            }
                         }
                     }
 

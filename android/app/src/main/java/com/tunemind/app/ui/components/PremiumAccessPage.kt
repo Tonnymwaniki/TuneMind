@@ -2,6 +2,7 @@ package com.tunemind.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,20 +12,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,19 +46,19 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tunemind.app.billing.BillingUiState
+import com.tunemind.app.billing.PlayPlanUiModel
+import com.tunemind.app.billing.TuneMindBillingManager
 import com.tunemind.app.billing.TuneMindTier
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
 
 /**
- * Full-screen, Play-Store-safe TuneMind Pro & Ultra screen.
- * Uses open-canvas editorial sections strictly governed by LocalAdaptiveTheme —
- * no dialog window bleed-through, no multi-color accents, and no stacked card clutter.
+ * Clean, modern subscription paywall & plan picker modeled after top streaming/AI apps.
+ * Features concise benefits, selectable Pro/Ultra tier cards, and a pinned bottom CTA dock.
  */
 @Composable
 internal fun PremiumAccessPage(
@@ -71,217 +78,52 @@ internal fun PremiumAccessPage(
     var refreshFeedback by remember { mutableStateOf<String?>(null) }
 
     val isSubscribed = billingState.hasActivePremiumAccess
-    val tierLabel = when (billingState.tier) {
-        TuneMindTier.ULTRA -> "TuneMind Ultra"
-        TuneMindTier.PRO -> "TuneMind Pro"
-        else -> "TuneMind Free"
+    val isUltra = isSubscribed && billingState.tier == TuneMindTier.ULTRA
+    val isPro = isSubscribed && billingState.tier == TuneMindTier.PRO
+    val isPayHeroLegacy = billingState.billingSource == "payhero"
+
+    val defaultSelectedProductId = remember(isPro, billingState.plans) {
+        when {
+            isPro -> TuneMindBillingManager.PRODUCT_ULTRA_MONTHLY
+            else -> billingState.plans.firstOrNull()?.productId ?: TuneMindBillingManager.PRODUCT_PRO_MONTHLY
+        }
+    }
+    var selectedProductId by remember(defaultSelectedProductId) {
+        mutableStateOf(defaultSelectedProductId)
     }
 
+    LaunchedEffect(billingState.activePlanId, isPro) {
+        if (isPro && selectedProductId == TuneMindBillingManager.PRODUCT_PRO_MONTHLY) {
+            selectedProductId = TuneMindBillingManager.PRODUCT_ULTRA_MONTHLY
+        }
+    }
+
+    val selectedPlan = billingState.plans.firstOrNull { it.productId == selectedProductId }
+        ?: billingState.plans.firstOrNull()
+
+    val isSelectedCurrentPlan = isSubscribed && selectedPlan?.productId == billingState.activePlanId
+
     val headline = when {
-        !signedIn -> "Sign in to access TuneMind AI"
-        isSubscribed -> "$tierLabel is active"
-        billingState.hasAiFeatureAccess -> "Your account has AI access"
-        !billingState.entitlementConfirmed -> "TuneMind AI plans"
+        !signedIn -> "Sign in to unlock TuneMind AI"
+        isUltra -> "You're on TuneMind Ultra"
+        isPro -> "Upgrade for more AI usage"
         !billingState.premiumAiEnabled -> "TuneMind AI is opening soon"
-        else -> "TuneMind Pro & Ultra"
+        else -> "Upgrade to TuneMind AI"
     }
 
     val subtitle = when {
-        isSubscribed -> "All three TuneMind AI features are active on this account."
-        else -> "Lifetime stats, Song Cards, Fresh & Resting Vault, and Wraps stay free forever. Pro and Ultra unlock TuneMind AI."
+        !signedIn -> "Sign in to link your subscription to your TuneMind account."
+        isPro -> "Switch to Ultra anytime for 2.4× more monthly Voice minutes and Research Chat."
+        isUltra -> "Your account has full access to our highest monthly AI allowance."
+        else -> "Listening stats, Song Cards, Vault & Wraps stay free forever."
     }
 
-    StudioScreenPage(title = "TuneMind Premium", onBack = onBack) {
-        // ── 1. EDITORIAL HEADER ──
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (isSubscribed) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = theme.primaryAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "${tierLabel.uppercase()} ACTIVE",
-                        color = theme.primaryAccent,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
-                    )
-                }
-            }
-
-            Text(
-                text = headline,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                color = theme.primaryText,
-                fontSize = 26.sp,
-                lineHeight = 32.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Text(
-                text = subtitle,
-                color = theme.secondaryText,
-                fontSize = 14.5.sp,
-                lineHeight = 21.sp
-            )
-
-            if (!reason.isNullOrBlank() && !isSubscribed) {
-                Text(
-                    text = reason,
-                    color = theme.primaryAccent,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-
-        // ── 2. LIVE ALLOWANCES (SUBSCRIBED ONLY) ──
-        if (isSubscribed) {
-            val formattedExpiry = remember(billingState.premiumAccessUntilMs) {
-                if (billingState.premiumAccessUntilMs > 0L) {
-                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(billingState.premiumAccessUntilMs))
-                } else null
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(theme.cardSurface.copy(alpha = 0.72f))
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Your monthly allowance",
-                        color = theme.primaryText,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (formattedExpiry != null) {
-                        Text(
-                            text = "Until $formattedExpiry",
-                            color = theme.secondaryText,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-                val voiceMonthLeft = (billingState.monthlyVoiceMinutesLimit - billingState.monthlyVoiceMinutesUsed).coerceAtLeast(0)
-                val chatMonthLeft = (billingState.monthlyAgentLimit - billingState.monthlyAgentUsed).coerceAtLeast(0)
-                StudioHairlineDivider()
-                AllowanceLine(
-                    label = "Autonomous Voice AI",
-                    detail = "$voiceMonthLeft of ${billingState.monthlyVoiceMinutesLimit} minutes left this month"
-                )
-                AllowanceLine(
-                    label = "Music Research Chat",
-                    detail = "$chatMonthLeft of ${billingState.monthlyAgentLimit} requests left this month"
-                )
-                AllowanceLine(
-                    label = "For You & Wildcards",
-                    detail = "One personalized drop per day, with up to 15 songs"
-                )
-            }
-        }
-
-        // ── 3. INCLUDED FEATURES (CLEAN OPEN-CANVAS ROWS) ──
-        StudioSectionHeader("Included in Pro & Ultra")
-        Column(modifier = Modifier.fillMaxWidth()) {
-            StudioHairlineDivider()
-            PremiumFeatureRow(
-                icon = Icons.Rounded.GraphicEq,
-                title = "Autonomous AI Voice",
-                description = "Talk hands-free. Play local phone audio files and multi-song mixes natively inside TuneMind, launch tracks in your preferred music player, check live stats, Song Cards, Resting Vault, Wraps, and build playlists."
-            )
-            StudioHairlineDivider()
-            PremiumFeatureRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = "Music Research Chat",
-                description = "Synced live with Voice — every spoken answer continues in Chat with tappable Song and Playlist Cards. Find half-remembered songs from lyrics or vibes, explore samples, and build curated playlists."
-            )
-            StudioHairlineDivider()
-            PremiumFeatureRow(
-                icon = Icons.Rounded.Explore,
-                title = "For You & World Chart Wildcards",
-                description = "Daily personalized song drops calibrated to Familiar, Balanced, or Explore, plus 48-hour regional World Chart Wildcards across Global, Kenya, Nigeria, South Africa, UK, and US."
-            )
-            StudioHairlineDivider()
-        }
-
-        // ── 4. PLAN COMPARISON (CLEAN HAIRLINE BLOCKS) ──
-        StudioSectionHeader("Monthly plans")
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            PlanRowBlock(
-                name = "TuneMind Free",
-                price = "Free",
-                tag = if (!isSubscribed) "Current plan" else "Included",
-                highlighted = false,
-                summary = "Listening history, statistics, Song Cards, Wraps, Time Machine and the Vault"
-            )
-            billingState.plans.forEach { plan ->
-                val current = isSubscribed && billingState.activePlanId == plan.productId
-                PlanRowBlock(
-                    name = plan.title,
-                    price = if (plan.isPlayProductReady) plan.formattedPrice + " / month" else "Price unavailable",
-                    tag = if (current) "Current plan" else "Monthly",
-                    highlighted = current,
-                    summary = plan.voiceAllowanceSummary + " · " + plan.researchAllowanceSummary +
-                        " · Daily For You and World Wildcards"
-                )
-                if (signedIn && !current && billingState.billingSource != "payhero") {
-                    Button(
-                        enabled = billingState.playPurchasesEnabled && plan.isPlayProductReady && !billingState.isLoading,
-                        onClick = { onPurchase(plan.productId) }
-                    ) {
-                        Text(if (isSubscribed) "Switch to " + plan.title else "Subscribe to " + plan.title)
-                    }
-                }
-            }
-        }
-
-        // ── 5. PLAY-STORE-SAFE ACTIVATION & REFRESH ──
-        if (signedIn) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                StudioSectionHeader(if (isSubscribed) "Account sync" else "How to activate")
-                Text(
-                    text = if (isSubscribed) {
-                        "Your membership syncs automatically to this TuneMind account. Tap below if you recently renewed or upgraded."
-                    } else {
-                        "Choose a plan above. Google Play confirms your local price. Subscriptions renew monthly until cancelled."
-                    },
-                    color = theme.secondaryText,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp
-                )
-                billingState.statusMessage?.let { Text(it, color = theme.secondaryText) }
-                if (billingState.billingSource == "payhero") {
-                    Text("Your current membership stays active until the date shown above.", color = theme.secondaryText)
-                } else {
-                    TextButton(onClick = onRestore, enabled = !billingState.isLoading) { Text("Restore purchases") }
-                    TextButton(onClick = onManage) { Text("Manage in Google Play") }
-                }
-
-                if (!refreshFeedback.isNullOrBlank()) {
-                    Text(
-                        text = refreshFeedback!!,
-                        color = theme.primaryAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                Button(
+    StudioScreenPage(
+        title = if (isSubscribed) "Plans" else "TuneMind AI",
+        onBack = onBack,
+        actions = {
+            if (signedIn) {
+                IconButton(
                     enabled = !checking,
                     onClick = {
                         checking = true
@@ -291,121 +133,364 @@ internal fun PremiumAccessPage(
                                 val updated = onCheckAccess()
                                 refreshFeedback = when {
                                     updated.hasActivePremiumAccess ->
-                                        "${if (updated.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"} verified and active."
-                                    updated.hasAiFeatureAccess ->
-                                        "AI access is active on your account."
-                                    else ->
-                                        "No active Pro or Ultra membership found for this account yet."
+                                        "${if (updated.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"} is active."
+                                    else -> "No active membership found yet."
                                 }
                             } finally {
                                 checking = false
                             }
                         }
-                    },
+                    }
+                ) {
+                    if (checking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = theme.primaryAccent
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh subscription",
+                            tint = theme.secondaryText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        },
+        scroll = false
+    ) {
+        // ── SCROLLABLE CONTENT ──
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            // 1. Hero Header
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val badgeText = when {
+                    isUltra -> "ULTRA ACTIVE"
+                    isPro -> "PRO ACTIVE"
+                    else -> "TUNEMIND AI"
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isSubscribed) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = theme.primaryAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Text(
+                        text = badgeText,
+                        color = theme.primaryAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                }
+
+                Text(
+                    text = headline,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = theme.primaryText,
+                    fontSize = 26.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    text = subtitle,
+                    color = theme.secondaryText,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+
+                if (!reason.isNullOrBlank() && !isSubscribed) {
+                    Text(
+                        text = reason,
+                        color = theme.primaryAccent,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+
+            // 2. Concise Feature Highlights (3 crisp rows, zero wall-of-text)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(theme.cardSurface.copy(alpha = 0.55f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                CompactBenefitRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Autonomous AI Voice",
+                    subtitle = "Play local audio, launch your music player & ask about your library hands-free"
+                )
+                StudioHairlineDivider()
+                CompactBenefitRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Music Research Chat",
+                    subtitle = "Synced with Voice — find songs from lyrics, Song Cards & custom playlists"
+                )
+                StudioHairlineDivider()
+                CompactBenefitRow(
+                    icon = Icons.Rounded.Explore,
+                    title = "For You & World Wildcards",
+                    subtitle = "Daily calibrated picks plus 48-hour regional chart discoveries"
+                )
+            }
+
+            // 3. Selectable Plan Cards (Pro vs Ultra)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "CHOOSE A PLAN",
+                    color = theme.secondaryText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp
+                )
+
+                billingState.plans.forEach { plan ->
+                    val isCurrent = isSubscribed && billingState.activePlanId == plan.productId
+                    val isSelected = selectedPlan?.productId == plan.productId
+                    val isPlanUltra = plan.tier == TuneMindTier.ULTRA
+                    val badge = when {
+                        isCurrent -> "Current plan"
+                        isPlanUltra -> "2.4× more usage"
+                        else -> "Popular"
+                    }
+                    SelectablePlanCard(
+                        plan = plan,
+                        badge = badge,
+                        isSelected = isSelected,
+                        isCurrent = isCurrent,
+                        onClick = { selectedProductId = plan.productId }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        // ── STICKY BOTTOM CTA DOCK ──
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            StudioHairlineDivider()
+
+            val inlineMessage = refreshFeedback ?: billingState.statusMessage
+            if (!inlineMessage.isNullOrBlank()) {
+                Text(
+                    text = inlineMessage,
+                    color = theme.primaryAccent,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (isPayHeroLegacy) {
+                Text(
+                    text = "Your current membership remains active through your current period.",
+                    color = theme.secondaryText,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else if (signedIn && selectedPlan != null) {
+                val canPurchase = billingState.playPurchasesEnabled &&
+                    selectedPlan.isPlayProductReady &&
+                    !billingState.isLoading &&
+                    !isSelectedCurrentPlan
+
+                val ctaLabel = when {
+                    isSelectedCurrentPlan -> "Current plan"
+                    isPro && selectedPlan.tier == TuneMindTier.ULTRA ->
+                        if (selectedPlan.isPlayProductReady) "Upgrade to Ultra · ${selectedPlan.formattedPrice}/mo"
+                        else "Upgrade to TuneMind Ultra"
+                    isUltra && selectedPlan.tier == TuneMindTier.PRO ->
+                        "Switch to Pro next cycle"
+                    selectedPlan.isPlayProductReady ->
+                        "Continue with ${selectedPlan.title.removePrefix("TuneMind ")} · ${selectedPlan.formattedPrice}/mo"
+                    else -> "Subscribe to ${selectedPlan.title}"
+                }
+
+                Button(
+                    enabled = canPurchase,
+                    onClick = { onPurchase(selectedPlan.productId) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(12.dp),
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFFFAFAFA),
-                        contentColor = Color(0xFF0B0B0F)
+                        contentColor = Color(0xFF0B0B0F),
+                        disabledContainerColor = Color.White.copy(alpha = 0.12f),
+                        disabledContentColor = Color.White.copy(alpha = 0.45f)
                     )
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.size(8.dp))
+                    if (billingState.isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF0B0B0F)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
                     Text(
-                        text = if (checking) "Checking membership…" else "Refresh access",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.5.sp
+                        text = ctaLabel,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                val disclosure = when {
+                    !billingState.playPurchasesEnabled ->
+                        "Subscriptions are not yet open on this build."
+                    isPro && selectedPlan.tier == TuneMindTier.ULTRA ->
+                        "Upgrades immediately with prorated billing in Google Play. Cancel anytime."
+                    isUltra && selectedPlan.tier == TuneMindTier.PRO ->
+                        "Takes effect on your next renewal date in Google Play."
+                    else ->
+                        "Renews monthly via Google Play. Cancel anytime in Play Store."
+                }
+                Text(
+                    text = disclosure,
+                    color = theme.secondaryText,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            if (signedIn && !isPayHeroLegacy) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Restore purchases",
+                        color = theme.secondaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !billingState.isLoading) { onRestore() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "·",
+                        color = theme.secondaryText.copy(alpha = 0.5f),
+                        fontSize = 12.5.sp
+                    )
+                    Text(
+                        text = "Manage in Google Play",
+                        color = theme.secondaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onManage() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
             }
         }
-
-        // ── 6. QUIET ROADMAP LINK (SEPARATE FROM TODAY'S PLANS) ──
-        StudioHairlineDivider()
-        StudioDestinationRow(
-            title = "What's coming next",
-            subtitle = "Upcoming roadmap (separate from today's plans)",
-            onClick = onOpenRoadmap
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun AllowanceLine(label: String, detail: String) {
-    val theme = LocalAdaptiveTheme.current
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, color = theme.primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        Text(detail, color = theme.secondaryText, fontSize = 12.5.sp)
-    }
-}
-
-@Composable
-private fun PremiumFeatureRow(
+private fun CompactBenefitRow(
     icon: ImageVector,
     title: String,
-    description: String
+    subtitle: String
 ) {
     val theme = LocalAdaptiveTheme.current
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top
     ) {
         Box(
             modifier = Modifier
-                .padding(top = 2.dp)
-                .size(34.dp)
+                .padding(top = 1.dp)
+                .size(30.dp)
                 .clip(CircleShape)
-                .background(theme.cardSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape),
+                .background(theme.primaryAccent.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = theme.primaryText, modifier = Modifier.size(18.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = theme.primaryAccent,
+                modifier = Modifier.size(16.dp)
+            )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
                 color = theme.primaryText,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = description,
+                text = subtitle,
                 color = theme.secondaryText,
-                fontSize = 13.sp,
-                lineHeight = 19.sp
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp
             )
         }
     }
 }
 
 @Composable
-private fun PlanRowBlock(
-    name: String,
-    price: String,
-    tag: String,
-    highlighted: Boolean,
-    summary: String
+private fun SelectablePlanCard(
+    plan: PlayPlanUiModel,
+    badge: String,
+    isSelected: Boolean,
+    isCurrent: Boolean,
+    onClick: () -> Unit
 ) {
     val theme = LocalAdaptiveTheme.current
+    val borderColor = when {
+        isSelected -> theme.primaryAccent
+        isCurrent -> theme.primaryAccent.copy(alpha = 0.35f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    val containerColor = when {
+        isSelected -> theme.primaryAccent.copy(alpha = 0.10f)
+        else -> theme.cardSurface.copy(alpha = 0.58f)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(theme.cardSurface.copy(alpha = if (highlighted) 0.85f else 0.58f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(containerColor)
             .border(
-                width = 1.dp,
-                color = if (highlighted) theme.primaryAccent.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(12.dp)
+                width = if (isSelected) 1.5.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(16.dp)
             )
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -414,23 +499,89 @@ private fun PlanRowBlock(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Text(name, color = theme.primaryText, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                // Selection indicator
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) theme.primaryAccent else Color.Transparent)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isSelected) theme.primaryAccent else Color.White.copy(alpha = 0.30f),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = Color(0xFF0B0B0F),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = plan.title,
+                            color = theme.primaryText,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isCurrent || plan.tier == TuneMindTier.ULTRA)
+                                        theme.primaryAccent.copy(alpha = 0.16f)
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = badge,
+                                color = if (isCurrent || plan.tier == TuneMindTier.ULTRA)
+                                    theme.primaryAccent else theme.secondaryText,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right-aligned Price
+            Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = tag,
-                    color = if (highlighted) theme.primaryAccent else theme.secondaryText,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium
+                    text = if (plan.isPlayProductReady) plan.formattedPrice else "—",
+                    color = theme.primaryText,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (plan.isPlayProductReady) "per month" else "unavailable",
+                    color = theme.secondaryText,
+                    fontSize = 11.sp
                 )
             }
-            Text(price, color = theme.primaryText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
+
+        // Concise Allowance Summary
         Text(
-            text = summary,
+            text = "${plan.voiceAllowanceSummary.replace(" minutes/month", " min Voice")}  ·  " +
+                "${plan.researchAllowanceSummary.replace(" requests/month", " Chat/mo")}  ·  Daily For You",
             color = theme.secondaryText,
             fontSize = 12.5.sp,
-            lineHeight = 18.sp
+            lineHeight = 17.sp,
+            modifier = Modifier.padding(start = 30.dp)
         )
     }
 }

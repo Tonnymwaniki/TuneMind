@@ -1,6 +1,7 @@
 package com.tunemind.app.ui.screens
 
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import com.tunemind.app.ui.theme.rememberReducedMotion
@@ -622,17 +623,61 @@ fun AgentChatTabContent(
                                 }
                             }
                             if (msg.chatStatus == "stopped" || msg.chatStatus == "error") {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(msg.flowNote ?: if (msg.chatStatus == "error") "Couldn’t finish this reply." else "Stopped",
-                                        color = textSecondary, modifier = Modifier.weight(1f))
-                                    if (chatManager != null && msg.chatStatus == "error") {
-                                        TextButton(enabled = !isThinking, onClick = {
-                                            followLatest = true
-                                            chatManager.regenerateChatMessage(msg.id)
-                                        }) { Text("Retry", color = primaryAccent) }
+                                val isError = msg.chatStatus == "error"
+                                val cleanNote = remember(msg.flowNote, isError) {
+                                    val raw = msg.flowNote?.trim().orEmpty()
+                                    val lower = raw.lowercase()
+                                    when {
+                                        !isError -> raw.ifBlank { "Generation stopped" }
+                                        raw.isBlank() || lower.contains("exception") || lower.contains("http 5") ||
+                                            lower.contains("timeout") || lower.contains("failed to connect") ||
+                                            lower.contains("socket") ->
+                                            "Couldn't finish this reply. Check your connection and retry."
+                                        else -> raw
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isError) colors.error.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.05f))
+                                        .border(
+                                            1.dp,
+                                            if (isError) colors.error.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.10f),
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isError) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = colors.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = cleanNote,
+                                        color = if (isError) textPrimary.copy(alpha = 0.90f) else textSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (chatManager != null && isError) {
+                                        TextButton(
+                                            enabled = !isThinking,
+                                            onClick = {
+                                                followLatest = true
+                                                chatManager.regenerateChatMessage(msg.id)
+                                            }
+                                        ) {
+                                            Text("Retry", color = primaryAccent, fontWeight = FontWeight.SemiBold)
+                                        }
                                     } else if (msg.id == messages.lastOrNull()?.id && msg.chatStatus == "stopped") {
                                         TextButton(enabled = !isThinking, onClick = { sendMessage("Please continue.") }) {
-                                            Text("Continue", color = primaryAccent)
+                                            Text("Continue", color = primaryAccent, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }

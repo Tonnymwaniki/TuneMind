@@ -169,9 +169,25 @@ fun LazyListScope.forYouDiscoveryItems(
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 } else if (syncError != null) {
+                    val friendlyMsg = remember(syncError, mode) {
+                        val trimmed = syncError.trim()
+                        val lower = trimmed.lowercase()
+                        when {
+                            trimmed.isBlank() || lower.contains("exception") || lower.contains("timeout") ||
+                                lower.contains("failed to connect") || lower.contains("http 5") ||
+                                lower.contains("unable to resolve") || lower.contains("json") ->
+                                "TuneMind AI couldn't reach your ${mode.name.lowercase()} drop right now. Try again in a moment."
+                            lower.contains("limit") || lower.contains("quota") || lower.contains("allowance") ->
+                                trimmed
+                            lower.contains("sign in") || lower.contains("unauthorized") || lower.contains("401") ->
+                                "Sign in to your TuneMind account to sync your daily picks."
+                            trimmed.length <= 140 -> trimmed
+                            else -> "Couldn't refresh the ${mode.name.lowercase()} drop right now. Tap retry to try again."
+                        }
+                    }
                     com.tunemind.app.ui.components.TuneMindInlineStateCard(
                         title = "Couldn't load today's picks",
-                        message = "Try syncing again to load the ${mode.name.lowercase()} drop.",
+                        message = friendlyMsg,
                         isOffline = false,
                         actionLabel = "Retry",
                         onAction = onSync,

@@ -106,6 +106,10 @@ object BackendEndpointManager {
         ) {
             return custom
         }
+        val buildConfigUrl = BuildConfig.TUNEMIND_BASE_URL.trim().trimEnd('/')
+        if (buildConfigUrl.startsWith("https://")) {
+            return buildConfigUrl
+        }
         return PRIMARY_PRODUCTION_URL
     }
 
