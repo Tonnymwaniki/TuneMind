@@ -135,7 +135,7 @@ router.get('/privacy', (_req: Request, res: Response) => {
       [
         {
           heading: 'Listening and sign-in',
-          body: 'Tunemind Technologies processes your account email, display name and sign-in provider. Linked music services can provide tokens, saved tracks, playlists and recent plays. With notification access, TuneMind reads media session data in the background, including song, artist, player, playback position and time. Music detection does not require audio recording. Phone Audio access lets you browse and play local music.'
+          body: 'Tunemind Technologies processes your account email, display name and sign-in provider. TuneMind does not require linking external music accounts to track playback. With notification access, TuneMind reads media session data in the background, including song, artist, player, playback position and time from supported Android players. Music detection does not require audio recording. Phone Audio access lets you browse and play local music.'
         },
         {
           heading: 'Storage and sharing',
@@ -151,7 +151,7 @@ router.get('/privacy', (_req: Request, res: Response) => {
         },
         {
           heading: 'Other services',
-          body: 'Music searches and connected features can send track queries and identifiers to music providers. Firebase Crashlytics can receive device and crash diagnostics. Google Play processes new subscription payments. TuneMind uses purchase identifiers and verified subscription status to provide access. Historical payment records may be retained for reconciliation and support.'
+          body: 'Music searches and playback handoff features can send track queries and identifiers to public metadata catalogues or installed music apps. Firebase Crashlytics can receive device and crash diagnostics. Google Play processes new subscription payments. TuneMind uses purchase identifiers and verified subscription status to provide access. Historical payment records may be retained for reconciliation and support.'
         },
         {
           heading: 'Your controls',
@@ -176,7 +176,7 @@ router.get('/terms', (_req: Request, res: Response) => {
       [
         {
           heading: '1. Personal Listening Companion',
-          body: 'TuneMind helps you track repetition fatigue, protect song freshness, monitor safe volume headroom, and control playback across supported Android music apps and local audio for personal, non-commercial use.'
+          body: 'TuneMind helps you observe listening history, track repetition fatigue, protect song freshness, monitor safe volume headroom, play local phone audio, and open tracks in supported Android music apps for personal, non-commercial use.'
         },
         {
           heading: '2. Third-Party Services & Content Rights',

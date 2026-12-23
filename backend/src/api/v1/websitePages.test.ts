@@ -28,6 +28,8 @@ describe('Public product site', () => {
       expect(response.text).toContain('name="description"');
       expect(response.text).not.toContain('noindex');
       expect(response.text).not.toContain('TuneMind Labs');
+      expect(response.text).not.toContain('previously synced Spotify');
+      expect(response.text).not.toContain('Linked music services can provide tokens');
       const body = response.text.split('<body>')[1];
       expect(body).toContain('TuneMind is operated by Tunemind Technologies, registered in Kenya under business registration number BN-DLSZVBDE.');
       expect(body).toContain('mailto:support@tunemind.co');
