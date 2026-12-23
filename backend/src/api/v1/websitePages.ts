@@ -122,7 +122,7 @@ websitePages.get(['/subscribe', '/pricing'], (_req, res) => {
   if (process.env.RENDER === 'true' && process.env.POSTHOG_ENVIRONMENT === 'production' && token && /^phc_[\w-]+$/.test(token)) {
     res.setHeader('Content-Security-Policy', String(res.getHeader('Content-Security-Policy') || "default-src 'self'") +
       "; connect-src 'self' https://us.i.posthog.com");
-    res.type('html').send(html.replace('</footer>', `<div class="wrap"><label><input type="checkbox" id="tm-analytics"> Allow optional PostHog analytics (US) for page visits and campaign links on this browser</label></div></footer><script src="/subscribe/usage.js" data-project="${token}" data-route="/subscribe"></script>`));
+    res.type('html').send(html.replace('</footer>', `<div class="wrap"><label><input type="checkbox" id="tm-analytics"> Allow optional PostHog analytics (US) for page visits and campaign links on this browser</label></div></footer><script src="/subscribe/usage.js?build=9413388" data-project="${token}" data-route="/subscribe"></script>`));
   } else res.type('html').send(html);
 });
 websitePages.get('/subscribe/usage.js', (_req,res) => {
