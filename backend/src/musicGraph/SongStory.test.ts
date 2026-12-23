@@ -183,7 +183,7 @@ function mockPremiumSession(userId: string): string {
   const entitlement = {
     userId, hasProAccess: true, tier: 'PRO' as const,
     currentPeriodEndMs: Date.now() + 60 * 60 * 1000,
-    verificationMode: 'google_play_v3_verified', dailyAgentLimit: 120
+    billingSource: 'google_play', verificationMode: 'google_play_v2_verified', dailyAgentLimit: 120
   } as Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>;
   jest.spyOn(SubscriptionEntitlementStore, 'getEntitlement').mockResolvedValue(entitlement);
   jest.spyOn(SubscriptionEntitlementStore, 'checkAndConsumeAiQuota').mockResolvedValue({ allowed: true, entitlement });

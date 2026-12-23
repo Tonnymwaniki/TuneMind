@@ -24,7 +24,7 @@ const originalEnv = process.env;
 const testDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'tunemind-production-security-'));
 const testObservations = path.join(testDirectory, 'observations.json');
 const paidEntitlement = {
-  tier: 'PRO', hasProAccess: true, isTrial: false,
+  tier: 'PRO', hasProAccess: true, isTrial: false, billingSource: 'google_play',
   currentPeriodEndMs: Date.now() + 600_000, verificationMode: 'google_play_v2_verified'
 } as Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>;
 

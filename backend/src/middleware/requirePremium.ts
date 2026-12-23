@@ -3,9 +3,11 @@ import { SubscriptionEntitlementStore } from '../domain/billing/SubscriptionEnti
 import { canUseAiWithoutSubscription, isHostedAiTesting, isPremiumAiEnabled } from '../config/premiumLaunch';
 
 export function hasActivePremiumAccess(entitlement: Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>): boolean {
-  const expiry = entitlement.isTrial ? entitlement.trialEndsAtMs : entitlement.currentPeriodEndMs;
-  return entitlement.hasProAccess && Boolean(expiry && expiry > Date.now()) &&
-    entitlement.verificationMode !== 'play_token_recorded_pending_service_account';
+  return entitlement.billingSource === 'google_play' &&
+    entitlement.verificationMode === 'google_play_v2_verified' &&
+    !entitlement.isTrial && entitlement.hasProAccess &&
+    (entitlement.tier === 'PRO' || entitlement.tier === 'ULTRA') &&
+    (entitlement.currentPeriodEndMs ?? 0) > Date.now();
 }
 
 function checkPremiumLaunch(res: Response): boolean {

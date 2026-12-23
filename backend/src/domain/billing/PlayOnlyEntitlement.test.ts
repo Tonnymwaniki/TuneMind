@@ -1,5 +1,6 @@
 import { getSupabaseAdminClient } from '../../config/supabase';
 import { SubscriptionEntitlementStore } from './SubscriptionEntitlementStore';
+import { hasActivePremiumAccess } from '../../middleware/requirePremium';
 
 jest.mock('../../config/supabase', () => ({ getSupabaseAdminClient: jest.fn() }));
 
@@ -29,6 +30,9 @@ test.each([
   });
   (getSupabaseAdminClient as jest.Mock).mockReturnValue({ from });
   const result = await SubscriptionEntitlementStore.getEntitlement('owner');
+  expect(hasActivePremiumAccess(result)).toBe(tier !== 'FREE');
+  expect(hasActivePremiumAccess({ ...result, billingSource: 'none' })).toBe(false);
+  expect(hasActivePremiumAccess({ ...result, verificationMode: 'unverified' })).toBe(false);
   expect(result).toMatchObject({
     tier, hasProAccess: tier !== 'FREE', hasUltraAccess: tier === 'ULTRA',
     billingSource: tier === 'FREE' ? 'none' : 'google_play',
