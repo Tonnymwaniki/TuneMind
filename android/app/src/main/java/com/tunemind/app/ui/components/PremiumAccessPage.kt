@@ -80,7 +80,6 @@ internal fun PremiumAccessPage(
     val isSubscribed = billingState.hasActivePremiumAccess
     val isUltra = isSubscribed && billingState.tier == TuneMindTier.ULTRA
     val isPro = isSubscribed && billingState.tier == TuneMindTier.PRO
-    val isPayHeroLegacy = billingState.billingSource == "payhero"
 
     val defaultSelectedProductId = remember(isPro, billingState.plans) {
         when {
@@ -305,15 +304,7 @@ internal fun PremiumAccessPage(
                 )
             }
 
-            if (isPayHeroLegacy) {
-                Text(
-                    text = "Your current membership remains active through your current period.",
-                    color = theme.secondaryText,
-                    fontSize = 12.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else if (signedIn && selectedPlan != null) {
+            if (signedIn && selectedPlan != null) {
                 val canPurchase = billingState.playPurchasesEnabled &&
                     selectedPlan.isPlayProductReady &&
                     !billingState.isLoading &&
@@ -379,7 +370,7 @@ internal fun PremiumAccessPage(
                 )
             }
 
-            if (signedIn && !isPayHeroLegacy) {
+            if (signedIn) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically

@@ -41,7 +41,7 @@ async function build() {
       content = content.replaceAll('href="/subscribe?', 'href="' + origin + '/subscribe?');
       name = (name || 'index') + '.html';
     }
-    assert(!/sb_secret_|service_role|BEGIN PRIVATE KEY|PAYHERO_API_KEY/.test(content));
+    assert(!/sb_secret_|service_role|BEGIN PRIVATE KEY|[A-Z0-9_]+_API_KEY/.test(content));
     files.set(name, content);
   }
   for (const image of images) {

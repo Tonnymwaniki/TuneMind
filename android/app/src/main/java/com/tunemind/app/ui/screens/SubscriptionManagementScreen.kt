@@ -82,7 +82,6 @@ fun SubscriptionManagementScreen(
     val isSubscribed = billingState.hasActivePremiumAccess
     val isPro = isSubscribed && billingState.tier == TuneMindTier.PRO
     val isUltra = isSubscribed && billingState.tier == TuneMindTier.ULTRA
-    val isPayHeroLegacy = billingState.billingSource == "payhero"
 
     val planTitle = when {
         isUltra -> "TuneMind Ultra"
@@ -213,7 +212,7 @@ fun SubscriptionManagementScreen(
         if (!showUsageFirst && isSubscribed) SubscriptionAiUsage(billingState, showDaily = false)
 
         // ── 3. UPGRADE TO ULTRA / NEED MORE USAGE (FOR PRO USERS) ──
-        if (isPro && !isPayHeroLegacy) {
+        if (isPro) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -299,7 +298,7 @@ fun SubscriptionManagementScreen(
         val readyBoostPacks = remember(billingState.boostPacks) {
             billingState.boostPacks.filter { it.isPlayProductReady }
         }
-        if (isSubscribed && !isPayHeroLegacy && billingState.playPurchasesEnabled && readyBoostPacks.isNotEmpty()) {
+        if (isSubscribed && billingState.playPurchasesEnabled && readyBoostPacks.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StudioSectionHeader("Buy more usage")
                 Text(
@@ -362,7 +361,7 @@ fun SubscriptionManagementScreen(
                 onClick = onOpenPlans
             )
 
-            if (signedIn && !isPayHeroLegacy) {
+            if (signedIn) {
                 StudioHairlineDivider()
                 StudioDestinationRow(
                     title = "Manage in Google Play",

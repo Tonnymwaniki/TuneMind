@@ -384,7 +384,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }
 
     fun launchSubscriptionPurchase(activity: Activity, productId: String) {
-        if (!_state.value.playPurchasesEnabled || _state.value.billingSource == "payhero") {
+        if (!_state.value.playPurchasesEnabled) {
             showPurchasesUnavailable()
             return
         }
@@ -710,8 +710,13 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     fun applyEntitlementJson(entJson: JSONObject) {
+        val owner = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value.userId
+        if (owner.isBlank() || entJson.optString("userId") != owner) return
+        val verifiedPlay = entJson.optString("billingSource") == "google_play" &&
+            entJson.optString("verificationMode") == "google_play_v2_verified" &&
+            entJson.optLong("currentPeriodEndMs") > System.currentTimeMillis()
         val tierStr = entJson.optString("tier", "FREE").uppercase(Locale.US)
-        val tier = when (tierStr) {
+        val tier = if (!verifiedPlay) TuneMindTier.FREE else when (tierStr) {
             "ULTRA" -> TuneMindTier.ULTRA
             "PRO" -> TuneMindTier.PRO
             else -> TuneMindTier.FREE
@@ -720,15 +725,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val next = _state.value.copy(
             tier = tier,
             playPurchasesEnabled = entJson.optBoolean("playPurchasesEnabled", false),
-            billingSource = entJson.optString("billingSource", "none"),
+            billingSource = if (verifiedPlay) "google_play" else "none",
             premiumAiEnabled = entJson.optBoolean("premiumAiEnabled", false),
             aiOpenAccess = entJson.optBoolean("aiOpenAccess",
                 com.tunemind.app.BuildConfig.DEBUG && com.tunemind.app.BuildConfig.TUNEMIND_USB_BACKEND),
             paywallEnforced = entJson.optBoolean("paywallEnforced", true),
             entitlementConfirmed = true,
-            hasProAccess = entJson.optBoolean("hasProAccess", false) &&
-                entJson.optString("verificationMode") != "play_token_recorded_pending_service_account",
-            hasUltraAccess = entJson.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
+            hasProAccess = tier != TuneMindTier.FREE,
+            hasUltraAccess = tier == TuneMindTier.ULTRA,
             isTrial = false,
             activePlanId = entJson.optString("planId", "").takeIf { it.isNotBlank() && it != "null" },
             trialDaysRemaining = 0,
@@ -784,6 +788,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         runCatching {
             val obj = JSONObject().apply {
                 put("tier", s.tier.name)
+                put("billingSource", s.billingSource)
                 put("paywallEnforced", s.paywallEnforced)
                 put("hasProAccess", s.hasProAccess)
                 put("hasUltraAccess", s.hasUltraAccess)
@@ -830,11 +835,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             val obj = JSONObject(raw)
             val tierStr = obj.optString("tier", "FREE")
             val tier = runCatching { TuneMindTier.valueOf(tierStr) }.getOrDefault(TuneMindTier.FREE)
+            if (tier != TuneMindTier.FREE && (obj.optString("billingSource") != "google_play" ||
+                    obj.optLong("premiumAccessUntilMs") <= System.currentTimeMillis())) return BillingUiState()
             BillingUiState(
+                billingSource = if (tier == TuneMindTier.FREE) "none" else "google_play",
                 tier = tier,
                 paywallEnforced = obj.optBoolean("paywallEnforced", true),
-                hasProAccess = obj.optBoolean("hasProAccess", tier != TuneMindTier.FREE),
-                hasUltraAccess = obj.optBoolean("hasUltraAccess", tier == TuneMindTier.ULTRA),
+                hasProAccess = tier != TuneMindTier.FREE,
+                hasUltraAccess = tier == TuneMindTier.ULTRA,
                 isTrial = false,
                 activePlanId = obj.optString("planId", "").takeIf { it.isNotBlank() },
                 dailyAgentLimit = obj.optInt("dailyAgentLimit", 0),

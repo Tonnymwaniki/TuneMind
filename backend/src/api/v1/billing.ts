@@ -15,7 +15,7 @@ const purchaseToken = z.string().trim().min(16).max(4096);
 router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 router.get('/plans', (_req, res) => {
   const enabled = arePlayPurchasesEnabled() && playConfigured();
-  res.json({ status: 'ok', premiumAiEnabled: isPremiumAiEnabled(), playPurchasesEnabled: enabled,
+  res.json({ status: 'ok', billingProvider: 'google_play', premiumAiEnabled: isPremiumAiEnabled(), playPurchasesEnabled: enabled,
     trialDays: 0, plans: enabled ? TUNEMIND_BILLING_PLANS : [], boostPacks: enabled ? TUNEMIND_PLAY_BOOST_PACKS : [] });
 });
 router.get('/entitlement', requireAuth, async (req, res) => {
@@ -30,10 +30,6 @@ router.post('/google-play/account', requireAuth, limitVerify, async (req, res) =
     const user = req.authUser!.id;
     const entitlement = await SubscriptionEntitlementStore.getEntitlement(user);
     if (!entitlement.playPurchasesEnabled) { res.sendStatus(503); return; }
-    if (entitlement.billingSource === 'payhero') {
-      res.status(409).json({ message: 'Your existing membership must end before changing payment methods.' });
-      return;
-    }
     res.json({ accountId: await preparePlayAccount(user) });
   } catch {
     res.sendStatus(503);

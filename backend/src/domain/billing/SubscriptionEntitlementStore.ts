@@ -1,19 +1,14 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
+import { getSupabaseAdminClient } from '../../config/supabase';
 import { arePlayPurchasesEnabled, canUseAiWithoutSubscription, isPremiumAiEnabled } from '../../config/premiumLaunch';
-import { readWebsiteAllowance } from './LegacyWebsiteAllowance';
 import {
   activePlaySubscription, PLAY_BOOST_PACKS, PLAY_PLANS, playConfigured, readDurableBoostBalance,
 } from './GooglePlaySubscriptions';
 
 export type SubscriptionTier = 'FREE' | 'PRO' | 'ULTRA';
-export type SubscriptionPlanId = keyof typeof PLAY_PLANS
-  | 'tunemind_pro_monthly'
-  | 'tunemind_pro_annual'
-  | 'tunemind_ultra_monthly'
-  | 'tunemind_ultra_annual';
+export type SubscriptionPlanId = keyof typeof PLAY_PLANS;
 
 export type TopUpPackId =
   | 'tunemind_boost_voice_25'
@@ -79,7 +74,7 @@ export interface UserEntitlementSnapshot {
   hasUltraAccess: boolean;
   isTrial: boolean;
   planId: SubscriptionPlanId | null;
-  billingSource: 'google_play' | 'payhero' | 'none';
+  billingSource: 'google_play' | 'none';
   playPurchasesEnabled: boolean;
   trialEndsAtMs: number | null;
   currentPeriodEndMs: number | null;
@@ -129,18 +124,6 @@ export interface VerifyGooglePlayInput {
   purchaseToken: string;
   packageName?: string;
   orderId?: string;
-}
-
-interface StoredSubscriptionRecord {
-  userId: string;
-  tier: SubscriptionTier;
-  planId: SubscriptionPlanId | null;
-  billingSource: 'google_play' | 'none';
-  currentPeriodEndMs: number | null;
-  autoRenewing: boolean;
-  purchaseTokenHash: string | null;
-  verificationMode: string;
-  updatedAtMs: number;
 }
 
 interface BoostGrantRecord {
@@ -238,15 +221,13 @@ export const TUNEMIND_TOPUP_PACKS: TopUpPackOffer[] = [
 ];
 
 export class SubscriptionEntitlementStore {
-  private static subsByUser = new Map<string, StoredSubscriptionRecord>();
   private static usageByUser = new Map<string, UsageBucket>();
   private static boostsByUser = new Map<string, BoostGrantRecord[]>();
   private static claimedBoostTokens = new Set<string>();
-  private static tokenHashToUser = new Map<string, string>();
   private static diskLoaded = false;
 
   private static getStoreFilePath(): string {
-    return path.resolve(process.cwd(), 'data', 'billing_entitlements.json');
+    return path.resolve(process.cwd(), 'data', 'local_play_boosts.json');
   }
 
   private static ensureDiskLoaded(): void {
@@ -256,16 +237,6 @@ export class SubscriptionEntitlementStore {
       const file = this.getStoreFilePath();
       if (!fs.existsSync(file)) return;
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (Array.isArray(parsed?.subscriptions)) {
-        for (const row of parsed.subscriptions) {
-          if (row && typeof row.userId === 'string') {
-            this.subsByUser.set(row.userId, row);
-            if (row.purchaseTokenHash) {
-              this.tokenHashToUser.set(String(row.purchaseTokenHash), row.userId);
-            }
-          }
-        }
-      }
       if (parsed?.boosts && typeof parsed.boosts === 'object') {
         for (const [uid, grants] of Object.entries(parsed.boosts)) {
           if (Array.isArray(grants)) {
@@ -291,7 +262,6 @@ export class SubscriptionEntitlementStore {
         boostsObj[uid] = list;
       }
       const payload = {
-        subscriptions: Array.from(this.subsByUser.values()).slice(-2000),
         boosts: boostsObj,
       };
       fs.writeFileSync(file, JSON.stringify(payload, null, 2), 'utf8');
@@ -473,125 +443,11 @@ export class SubscriptionEntitlementStore {
     return true;
   }
 
-  private static async loadSubscriptionRecord(userId: string): Promise<StoredSubscriptionRecord> {
-    this.ensureDiskLoaded();
-    const cleanId = this.normalizeUserId(userId);
-
-    const sb = getLiveSupabaseClient();
-    if (sb) {
-      try {
-        const { data, error } = await sb
-          .from('user_subscriptions')
-          .select('*')
-          .eq('user_id', cleanId)
-          .maybeSingle();
-
-        if (!error && data) {
-          const rawTier = String(data.tier || 'FREE').toUpperCase();
-          const normalizedTier: SubscriptionTier =
-            rawTier === 'ULTRA' ? 'ULTRA' : rawTier === 'PRO' || rawTier === 'TRIAL' ? 'PRO' : 'FREE';
-          const rec: StoredSubscriptionRecord = {
-            userId: cleanId,
-            tier: normalizedTier,
-            planId: (data.plan_id as SubscriptionPlanId | null) || null,
-            billingSource: (data.billing_source as 'google_play' | 'none') || 'none',
-            currentPeriodEndMs: data.current_period_end ? new Date(data.current_period_end).getTime() : null,
-            autoRenewing: Boolean(data.auto_renewing),
-            purchaseTokenHash: data.purchase_token_hash ? String(data.purchase_token_hash) : null,
-            verificationMode: String(data.verification_mode || 'supabase'),
-            updatedAtMs: data.updated_at ? new Date(data.updated_at).getTime() : Date.now(),
-          };
-          this.subsByUser.set(cleanId, rec);
-          if (rec.purchaseTokenHash) {
-            this.tokenHashToUser.set(rec.purchaseTokenHash, cleanId);
-          }
-          return rec;
-        }
-      } catch {
-        // Fallback to local memory/disk store
-      }
-    }
-
-    const mem = this.subsByUser.get(cleanId);
-    if (mem) return mem;
-
-    return {
-      userId: cleanId,
-      tier: 'FREE',
-      planId: null,
-      billingSource: 'none',
-      currentPeriodEndMs: null,
-      autoRenewing: false,
-      purchaseTokenHash: null,
-      verificationMode: 'default_free',
-      updatedAtMs: Date.now(),
-    };
-  }
-
-  private static async saveSubscriptionRecord(rec: StoredSubscriptionRecord): Promise<void> {
-    this.ensureDiskLoaded();
-    this.subsByUser.set(rec.userId, rec);
-    if (rec.purchaseTokenHash) {
-      this.tokenHashToUser.set(rec.purchaseTokenHash, rec.userId);
-    }
-    this.persistToDisk();
-
-    const sb = getLiveSupabaseClient();
-    if (sb) {
-      try {
-        await sb.from('user_subscriptions').upsert(
-          {
-            user_id: rec.userId,
-            tier: rec.tier,
-            plan_id: rec.planId,
-            billing_source: rec.billingSource,
-            trial_started_at: null,
-            trial_ends_at: null,
-            current_period_end: rec.currentPeriodEndMs ? new Date(rec.currentPeriodEndMs).toISOString() : null,
-            auto_renewing: rec.autoRenewing,
-            purchase_token_hash: rec.purchaseTokenHash,
-            verification_mode: rec.verificationMode,
-            updated_at: new Date(rec.updatedAtMs).toISOString(),
-          },
-          { onConflict: 'user_id' }
-        );
-      } catch {
-        // Safe fallback if SQL migration hasn't run yet
-      }
-    }
-  }
-
-  private static evaluateEffectiveTier(rec: StoredSubscriptionRecord, nowMs = Date.now()): SubscriptionTier {
-    if (rec.tier === 'FREE') return 'FREE';
-    const activeEnd = rec.currentPeriodEndMs ?? 0;
-    if (!Number.isFinite(activeEnd) || activeEnd <= nowMs ||
-        rec.verificationMode === 'play_token_recorded_pending_service_account') {
-      return 'FREE';
-    }
-    if (rec.tier === 'ULTRA' || rec.planId?.startsWith('tunemind_ultra_')) return 'ULTRA';
-    return 'PRO';
-  }
-
   public static async getEntitlement(userId: string): Promise<UserEntitlementSnapshot> {
     const cleanId = this.normalizeUserId(userId);
-    const legacy = await this.loadSubscriptionRecord(cleanId);
     const play = this.isDurableBilling() ? await activePlaySubscription(cleanId) : null;
-    const rec: StoredSubscriptionRecord = play ? {
-      ...legacy, tier: play.tier, planId: play.product, billingSource: 'google_play',
-      currentPeriodEndMs: play.expiry, autoRenewing: play.renew,
-      verificationMode: 'google_play_v2_verified', updatedAtMs: play.checked,
-    } : legacy;
-    const playTier = this.evaluateEffectiveTier(rec);
-    const website = await this.activeWebsiteSubscription(cleanId);
-    const useWebsite = website && (playTier === 'FREE' || (playTier === 'PRO' && website.tier === 'ULTRA'));
-    const effectiveTier = useWebsite ? website.tier : playTier;
-    const limits = useWebsite
-      ? {
-          ...website.allowance,
-          weeklyAgentLimit: website.allowance.monthlyAgentLimit,
-          weeklyVoiceMinutesLimit: website.allowance.monthlyVoiceMinutesLimit,
-        }
-      : this.resolveLimitsForTier(effectiveTier);
+    const effectiveTier = play?.tier ?? 'FREE';
+    const limits = this.resolveLimitsForTier(effectiveTier);
     const usage = this.isDurableBilling() ? await this.readDurableUsage(cleanId) : this.getUsageBucket(cleanId);
     const boostWallet = this.isDurableBilling()
       ? await readDurableBoostBalance(cleanId)
@@ -606,14 +462,14 @@ export class SubscriptionEntitlementStore {
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'ULTRA',
       hasUltraAccess: effectiveTier === 'ULTRA',
       isTrial: false,
-      planId: useWebsite ? (website.tier === 'PRO' ? 'tunemind_pro_monthly' : 'tunemind_ultra_monthly') : effectiveTier === 'FREE' ? null : rec.planId,
-      billingSource: useWebsite ? 'payhero' : effectiveTier === 'FREE' ? 'none' : rec.billingSource,
+      planId: play?.product ?? null,
+      billingSource: play ? 'google_play' : 'none',
       playPurchasesEnabled: arePlayPurchasesEnabled() && playConfigured(),
       trialEndsAtMs: null,
-      currentPeriodEndMs: useWebsite ? website.expiry : effectiveTier === 'FREE' ? null : rec.currentPeriodEndMs,
+      currentPeriodEndMs: play?.expiry ?? null,
       trialDaysRemaining: 0,
-      autoRenewing: !useWebsite && effectiveTier !== 'FREE' && rec.autoRenewing,
-      verificationMode: useWebsite ? 'payhero_verified' : rec.verificationMode,
+      autoRenewing: play?.renew ?? false,
+      verificationMode: play ? 'google_play_v2_verified' : 'none',
       dailyAgentLimit: limits.dailyAgentLimit,
       dailyAgentUsed: usage.agentDailyUsed,
       dailyAgentRemaining: Math.max(0, limits.dailyAgentLimit - usage.agentDailyUsed),
@@ -640,25 +496,8 @@ export class SubscriptionEntitlementStore {
       boostWallet,
       freeForYouDailyPicks: 0,
       usdToKesRate: USD_TO_KES_RATE,
-      updatedAtMs: rec.updatedAtMs,
+      updatedAtMs: play?.checked ?? Date.now(),
     };
-  }
-
-  private static async activeWebsiteSubscription(userId: string) {
-    const db = getSupabaseAdminClient();
-    if (!db) return null;
-    const now = new Date().toISOString();
-    try {
-      const { data, error } = await db.from('website_subscription_periods').select('tier,expires_at,allowance')
-        .eq('user_id', userId).is('revoked_at', null).lte('starts_at', now).gt('expires_at', now)
-        .order('expires_at', { ascending: false }).limit(1).maybeSingle();
-      if (error || !data || (data.tier !== 'PRO' && data.tier !== 'ULTRA')) return null;
-      const allowance = readWebsiteAllowance(data.allowance);
-      const expiry = Date.parse(data.expires_at);
-      return allowance && expiry > Date.now() ? { tier: data.tier as 'PRO' | 'ULTRA', allowance, expiry } : null;
-    } catch {
-      return null;
-    }
   }
 
   public static async checkAndConsumeAiQuota(

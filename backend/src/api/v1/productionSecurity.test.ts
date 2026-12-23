@@ -25,7 +25,7 @@ const testDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'tunemind-production
 const testObservations = path.join(testDirectory, 'observations.json');
 const paidEntitlement = {
   tier: 'PRO', hasProAccess: true, isTrial: false,
-  currentPeriodEndMs: Date.now() + 600_000, verificationMode: 'payhero_verified'
+  currentPeriodEndMs: Date.now() + 600_000, verificationMode: 'google_play_v2_verified'
 } as Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>;
 
 function mockBillingReads() {
