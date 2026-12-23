@@ -146,6 +146,10 @@ router.get('/privacy', (_req: Request, res: Response) => {
           body: 'Chat and recommendations can send prompts, track details and relevant listening history to processing services such as Google Gemini. Starting Voice uses your microphone and streams audio through our server to PyAI Omni. Voice requests can use transcriptions and results from music tools. Avoid sharing confidential information in prompts.'
         },
         {
+          heading: 'Optional product analytics',
+          body: 'If you opt in, TuneMind sends PostHog (US) a pseudonymous identifier, feature use, app and device details, region setting and verified subscription activity including gross order amounts. The website uses a separate random browser identifier. Network requests expose your IP address to the service. We exclude listening history, track names, artists, recordings and conversation text. Turn off analytics in App Settings or the website footer. Server preferences take effect when synced online.'
+        },
+        {
           heading: 'Other services',
           body: 'Music searches and connected features can send track queries and identifiers to music providers. Firebase Crashlytics can receive device and crash diagnostics. Google Play processes new subscription payments. TuneMind uses purchase identifiers and verified subscription status to provide access. Historical payment records may be retained for reconciliation and support.'
         },
@@ -233,7 +237,7 @@ router.get('/cookies', (_req: Request, res: Response) => {
       [
         {
           heading: 'Public pages',
-          body: 'You can read the product, company and policy pages without signing in. These pages do not load third-party analytics scripts.'
+          body: 'Public pages work without analytics. Where available, the footer lets you opt in to page, campaign and Play link measurements through PostHog (US). We store your choice and a random identifier in local storage. Switch analytics off to remove the identifier or clear site data to reset your choice.'
         },
         {
           heading: 'Google Play',

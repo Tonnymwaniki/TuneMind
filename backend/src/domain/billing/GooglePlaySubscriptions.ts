@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { analyticsConfigured, verifiedChange } from '../analytics/product';
 import { GoogleAuth, OAuth2Client } from 'google-auth-library';
 import { getSupabaseAdminClient } from '../../config/supabase';
 
@@ -40,12 +41,15 @@ const maxStateAge = 60 * 60_000;
 
 type PlanId = keyof typeof PLAY_PLANS;
 interface PlayLine {
+  latestSuccessfulOrderId?: string;
   productId?: string;
   expiryTime?: string;
   offerDetails?: { basePlanId?: string };
   autoRenewingPlan?: { autoRenewEnabled?: boolean };
 }
 interface PlayPurchase {
+  testPurchase?: object;
+  startTime?: string;
   subscriptionState?: string;
   acknowledgementState?: string;
   externalAccountIdentifiers?: { obfuscatedExternalAccountId?: string };
@@ -126,7 +130,7 @@ export async function syncPlayPurchase(token: string, authenticatedUser?: string
   if (!db || !playConfigured()) throw new Error('Play unavailable');
   const checked = new Date().toISOString();
   const hash = playHash(token);
-  const existing = await db.from('play_subscription_purchases').select('user_id')
+  const existing = await db.from('play_subscription_purchases').select('user_id,state,expires_at,acknowledged,product_id')
     .eq('token_hash', hash).maybeSingle();
   if (existing.error) throw new Error('Play storage unavailable');
   if (authenticatedUser && existing.data && existing.data.user_id !== authenticatedUser) return false;
@@ -173,6 +177,16 @@ export async function syncPlayPurchase(token: string, authenticatedUser?: string
       throw new Error('Play acknowledgement temporarily unavailable');
     }
     if (!await save(true)) return false;
+  }
+  if (!purchase.testPurchase && analyticsConfigured()) {
+    const line = purchase.lineItems?.find(l=>l.productId===product && Date.parse(l.expiryTime || '')===expiry);
+    void verifiedChange({user,token,hash,linked,plan:plan.tier,state,previous:existing.data ?? undefined,expiry,checked,
+      started:purchase.startTime,orderId:line?.latestSuccessfulOrderId,
+      lookup:async id=>{
+        const order = await publisher('/orders/'+encodeURIComponent(id),'GET');
+        if (order.status!==200) throw new Error('Order unavailable');
+        return order.data;
+      }}).catch(()=>{});
   }
   return entitled;
 }

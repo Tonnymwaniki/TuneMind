@@ -6,6 +6,7 @@ import { createRateLimiter } from './middleware/rateLimiter';
 import { optionalAuth, requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from './middleware/authMiddleware';
 import eventsRouter, { requireObservationAccess } from './api/v1/events';
 import analyticsRouter from './api/v1/analytics';
+import { apiFailure } from './domain/analytics/product';
 import reasoningRouter, { chatPerIpRateLimiter, enforceAiQuota } from './api/v1/reasoning';
 import realtimeRouter from './api/v1/realtime';
 import discoveryRouter from './api/v1/discovery';
@@ -113,6 +114,12 @@ export function createApp(): express.Express {
   app.post('/api/v1/events', eventReplayLimiter);
   app.use('/api/v1/events', eventsRouter);
   app.use('/api/v1/analytics', analyticsRouter);
+  app.use('/api/v1', (req,res,next) => {
+    res.once('finish', () => {
+      if (res.statusCode >= 500 && req.authUser?.id) apiFailure(req.authUser.id);
+    });
+    next();
+  });
   app.use('/api/v1/reasoning', aiComputeLimiter, reasoningRouter);
 
   // Brief-compatible `/api/chat` endpoint backed by Music Graph Detective + 20 req/min per-IP limiter

@@ -107,7 +107,7 @@ export function renderProductPage() {
 
 export const websitePages = Router();
 websitePages.get(['/subscribe', '/pricing'], (_req, res) => {
-  res.type('html').send(page('/subscribe', 'TuneMind plans and subscriptions',
+  const html = page('/subscribe', 'TuneMind plans and subscriptions',
     'Compare Free, Pro and Ultra and learn how to subscribe in TuneMind for Android.',
     `<section class="block wrap"><h1>TuneMind subscriptions</h1>
       <p>Listening history, rankings, Song Cards, Wraps, Time Machine and the Vault stay free.</p>
@@ -117,7 +117,16 @@ websitePages.get(['/subscribe', '/pricing'], (_req, res) => {
       <h2>How do I manage my subscription?</h2><p>Plans renew monthly unless you cancel. View your renewal or cancel in Google Play. You can restore access inside TuneMind.</p>
       <p><a href="https://play.google.com/store/account/subscriptions?package=com.tunemind.app">Manage subscriptions in Google Play</a> · <a href="/refund-policy">Refunds and billing support</a></p>
       <p>For help with an earlier website payment, contact ${email} with your order reference.</p>
-    </section>`));
+    </section>`);
+  const token = process.env.POSTHOG_PROJECT_TOKEN;
+  if (process.env.RENDER === 'true' && process.env.POSTHOG_ENVIRONMENT === 'production' && token && /^phc_[\w-]+$/.test(token)) {
+    res.setHeader('Content-Security-Policy', String(res.getHeader('Content-Security-Policy') || "default-src 'self'") +
+      "; connect-src 'self' https://us.i.posthog.com");
+    res.type('html').send(html.replace('</footer>', `<div class="wrap"><label><input type="checkbox" id="tm-analytics"> Allow optional PostHog analytics (US) for page visits and campaign links on this browser</label></div></footer><script src="/subscribe/usage.js" data-project="${token}" data-route="/subscribe"></script>`));
+  } else res.type('html').send(html);
+});
+websitePages.get('/subscribe/usage.js', (_req,res) => {
+  res.sendFile(path.resolve(__dirname, '../../../public/usage.js'));
 });
 websitePages.use('/product', serveStatic(path.resolve(__dirname, '../../../public/product'), { index: false, redirect: false, maxAge: '1h' }));
 websitePages.get('/robots.txt', (_, res) => res.type('text/plain').send(`User-agent: *

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { snapshot } from '../../domain/analytics/product';
 import { z } from 'zod';
 import { requireAuth } from '../../middleware/authMiddleware';
 import { SubscriptionEntitlementStore, TUNEMIND_BILLING_PLANS, TUNEMIND_PLAY_BOOST_PACKS } from '../../domain/billing/SubscriptionEntitlementStore';
@@ -20,7 +21,9 @@ router.get('/plans', (_req, res) => {
 });
 router.get('/entitlement', requireAuth, async (req, res) => {
   try {
-    res.json({ status: 'ok', entitlement: await SubscriptionEntitlementStore.getEntitlement(req.authUser!.id) });
+    const entitlement = await SubscriptionEntitlementStore.getEntitlement(req.authUser!.id);
+    res.json({ status: 'ok', entitlement });
+    snapshot(req.authUser!.id, entitlement.billingSource === 'google_play' ? entitlement.tier : 'FREE');
   } catch {
     res.status(503).json({ status: 'error', message: 'Subscription status is temporarily unavailable' });
   }

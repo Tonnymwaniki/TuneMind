@@ -3,7 +3,18 @@ import { AnalyticsService } from '../../domain/analytics/AnalyticsService';
 import { EpisodeReconstructor } from '../../domain/reconstruction/EpisodeReconstructor';
 import { ListeningTimeline } from '../../domain/reconstruction/ListeningTimeline';
 
+import { requireAuth } from '../../middleware/authMiddleware';
+import { setConsent, subject } from '../../domain/analytics/product';
 const router = Router();
+
+router.post('/consent', requireAuth, async (req,res) => {
+  const user = req.authUser!.id;
+  if (typeof req.body?.enabled !== 'boolean' || req.body.subject !== subject(user)) {
+    res.sendStatus(400); return;
+  }
+  try { res.sendStatus(await setConsent(user,req.body.enabled) ? 204 : 503); }
+  catch { res.sendStatus(503); }
+});
 
 /**
  * GET /api/v1/analytics/summary
