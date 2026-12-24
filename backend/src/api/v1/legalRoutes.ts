@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 
-import { pageHead, operatorNotice, zendeskWidgetSnippet } from './websitePages';
+import { pageHead, operatorNotice, renderSiteFooter, renderSiteHeader, zendeskWidgetSnippet } from './websitePages';
 
 const router = Router();
 
@@ -8,116 +8,39 @@ function renderLegalHtml(url: string, title: string, subtitle: string, sections:
   const sectionHtml = sections
     .map(
       (s) => `
-      <section class="card">
-        <h2>${s.heading}</h2>
+      <article class="bento-card">
+        <h3>${s.heading}</h3>
         <p>${s.body}</p>
-      </section>`
+      </article>`
     )
     .join('\n');
 
-  return `<!DOCTYPE html>
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   ${pageHead(url, title, subtitle)}
-  <style>
-    :root {
-      --bg: #120c0b;
-      --card: #211512;
-      --border: rgba(255, 255, 255, 0.1);
-      --text: #faf0e7;
-      --muted: #cbb2a2;
-      --accent: #ffb17b;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 32px 18px 96px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: radial-gradient(circle at top, #3b1f14 0%, var(--bg) 60%);
-      color: var(--text);
-      line-height: 1.65; overflow-wrap: anywhere;
-    }
-    main {
-      max-width: 780px;
-      margin: 0 auto;
-    }
-    header {
-      margin-bottom: 24px;
-      padding-bottom: 18px;
-      border-bottom: 1px solid var(--border);
-    }
-    .brand {
-      display: inline-block;
-      font-size: 12px;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      color: var(--accent);
-      font-weight: 700;
-      margin-bottom: 8px;
-    }
-    h1 {
-      margin: 0 0 6px;
-      font-size: 28px;
-      letter-spacing: -0.02em;
-    }
-    .subtitle {
-      margin: 0;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 18px 20px;
-      margin-bottom: 14px;
-    }
-    h2 {
-      margin: 0 0 8px;
-      font-size: 16px;
-      color: #faf0e7;
-    }
-    p {
-      margin: 0;
-      color: #d9c4b7;
-      font-size: 14px;
-    }
-    footer {
-      margin-top: 28px;
-      color: var(--muted);
-      font-size: 13px;
-      display: flex;
-      gap: 18px;
-      flex-wrap: wrap;
-    }
-    a {
-      color: var(--accent);
-      text-decoration: none;
-    }
-    a:hover { text-decoration: underline; }
-  </style>
+  <link rel="stylesheet" href="/launch.css" />
 </head>
 <body>
-  <main>
-    <header>
-      <a href="/" class="brand">TuneMind</a>
-      <h1>${title}</h1>
-      <p class="subtitle">${subtitle}</p>
-    </header>
-    <p>${operatorNotice} <a href="/about">Business information</a></p>
-    ${sectionHtml}
-    <footer>
-      <a href="/">Home</a>
-      <a href="/contact">Contact</a>
-      <a href="/privacy">Privacy Policy</a>
-      <a href="/terms">Terms of Service</a>
-      <a href="/refund-policy">Refund Policy</a>
-      <a href="/cookies">Cookie Policy</a>
-      <a href="/delete-account">Account Deletion</a>
-      <a href="mailto:support@tunemind.co">support@tunemind.co</a>
-    </footer>
+  <a class="skip" href="#main">Skip to content</a>
+  ${renderSiteHeader(url)}
+  <main id="main">
+    <section class="page-hero">
+      <div class="wrap">
+        <span class="card-kicker mono">Legal &amp; Trust</span>
+        <h1>${title}</h1>
+        <p class="lead">${subtitle}</p>
+      </div>
+    </section>
+    <section class="section">
+      <div class="wrap reading-grid">
+        <p style="font-size:.92rem;color:var(--muted)">${operatorNotice} <a href="/about">Business information</a></p>
+        ${sectionHtml}
+      </div>
+    </section>
   </main>
+  ${renderSiteFooter()}
   ${zendeskWidgetSnippet}
 </body>
 </html>`;

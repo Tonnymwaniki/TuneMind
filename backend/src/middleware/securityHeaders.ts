@@ -6,6 +6,7 @@ const STRICT_CSP =
 
 const PUBLIC_WEBSITE_PATHS = new Set([
   '/',
+  '/ai',
   '/about',
   '/technology',
   '/contact',

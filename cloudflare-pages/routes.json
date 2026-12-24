@@ -1,6 +1,7 @@
 {
   "routes": [
     "/",
+    "/ai",
     "/about",
     "/technology",
     "/contact",
@@ -16,6 +17,9 @@
     "activity.jpg",
     "history.jpg",
     "dna.jpg",
-    "preview.jpg"
+    "preview.jpg",
+    "voice.jpg",
+    "chat.jpg",
+    "plans.jpg"
   ]
 }
