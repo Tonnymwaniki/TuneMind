@@ -67,10 +67,16 @@ async function build() {
   }
   files.set('404.html', '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Page unavailable | TuneMind</title><link rel="stylesheet" href="/launch.css"><main class="wrap story"><h1>Page not found</h1><a href="/">Return to TuneMind</a></main></html>');
   files.set('_redirects', '/waitlist / 302\n');
+  const headersCsp = token
+    ? (csp.includes('script-src ') ? csp.replace('script-src ', `script-src 'sha256-${digest}' `) : `${csp}; script-src 'self' 'sha256-${digest}'`)
+    : csp;
+  const finalCsp = token
+    ? (headersCsp.includes('connect-src ') ? headersCsp.replace('connect-src ', 'connect-src https://us.i.posthog.com ') : `${headersCsp}; connect-src 'self' https://us.i.posthog.com`)
+    : headersCsp;
   files.set('_headers', [
     '/*', '  X-Robots-Tag: noindex', '  X-Content-Type-Options: nosniff',
     '  X-Frame-Options: DENY', '  Referrer-Policy: no-referrer',
-    '  Content-Security-Policy: ' + csp + (token ? `; script-src 'self' 'sha256-${digest}'; connect-src 'self' https://us.i.posthog.com` : ''), '  Cross-Origin-Resource-Policy: cross-origin',
+    '  Content-Security-Policy: ' + finalCsp, '  Cross-Origin-Resource-Policy: cross-origin',
     '  Permissions-Policy: camera=(), microphone=(self), geolocation=()',
     '  Strict-Transport-Security: max-age=31536000', '/product/*', '  Cache-Control: public, max-age=3600', ''
   ].join('\n'));

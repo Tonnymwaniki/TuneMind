@@ -33,6 +33,9 @@ describe('Public product site', () => {
       const body = response.text.split('<body>')[1];
       expect(body).toContain('TuneMind is operated by Tunemind Technologies, registered in Kenya under business registration number BN-DLSZVBDE.');
       expect(body).toContain('mailto:support@tunemind.co');
+      const zendeskMatches = response.text.match(/id="ze-snippet" src="https:\/\/static\.zdassets\.com\/ekr\/snippet\.js\?key=7a86e0dc-1aea-4bb7-bc02-2ef0b75bc321"/g) || [];
+      expect(zendeskMatches).toHaveLength(1);
+      expect(response.headers['content-security-policy']).toContain('https://static.zdassets.com');
       const json = response.text.match(/<script type="application\/ld\+json">([^<]+)<\/script>/);
       expect(JSON.parse(json![1])).toMatchObject({
         '@type': 'Organization', legalName: 'Tunemind Technologies', url: 'https://tunemind.co/',

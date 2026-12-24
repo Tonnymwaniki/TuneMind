@@ -1,4 +1,37 @@
 import { Request, Response, NextFunction } from 'express';
+import { supportLauncherScriptHash } from '../api/v1/websitePages';
+
+const STRICT_CSP =
+  "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+const PUBLIC_WEBSITE_PATHS = new Set([
+  '/',
+  '/about',
+  '/technology',
+  '/contact',
+  '/subscribe',
+  '/pricing',
+  '/privacy',
+  '/terms',
+  '/cookies',
+  '/refund-policy',
+  '/delete-account',
+]);
+
+// Minimal documented CSP allowances for the official Zendesk Web Widget on public website pages.
+const PUBLIC_WEBSITE_CSP = [
+  "default-src 'self'",
+  `script-src 'self' 'sha256-${supportLauncherScriptHash}' https://static.zdassets.com https://*.zdassets.com https://*.zendesk.com`,
+  "connect-src 'self' https://*.zdassets.com https://*.zendesk.com wss://*.zendesk.com https://*.zopim.com wss://*.zopim.com",
+  "style-src 'self' 'unsafe-inline' https://*.zdassets.com https://*.zendesk.com",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data: https://*.zdassets.com https://*.zendesk.com",
+  "frame-src 'self' https://*.zdassets.com https://*.zendesk.com",
+  "media-src 'self' https://*.zdassets.com https://*.zendesk.com",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
 
 /**
  * Production security headers and CORS policy middleware.
@@ -21,7 +54,7 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    PUBLIC_WEBSITE_PATHS.has(req.path) ? PUBLIC_WEBSITE_CSP : STRICT_CSP
   );
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-XSS-Protection', '0');

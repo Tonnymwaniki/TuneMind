@@ -1,6 +1,16 @@
+import { createHash } from 'node:crypto';
 import { Router, static as serveStatic } from 'express';
 import path from 'node:path';
 import { PLAY_PLANS } from '../../domain/billing/GooglePlaySubscriptions';
+
+export const zendeskWidgetSnippet = `<!-- Start of tunemindhelp Zendesk Widget script -->
+<script id="ze-snippet" src="https://static.zdassets.com/ekr/snippet.js?key=7a86e0dc-1aea-4bb7-bc02-2ef0b75bc321"></script>
+<!-- End of tunemindhelp Zendesk Widget script -->`;
+
+export const supportLauncherScript =
+  `document.addEventListener('click',function(e){var t=e.target&&e.target.closest&&e.target.closest('[data-open-support]');if(!t||typeof window.zE!=='function')return;e.preventDefault();window.zE('messenger','open');});`;
+
+export const supportLauncherScriptHash = createHash('sha256').update(supportLauncherScript).digest('base64');
 
 const origin = 'https://tunemind.co';
 const operator = 'Tunemind Technologies';
@@ -42,6 +52,7 @@ ${pageHead(url, title, description)}<link rel="stylesheet" href="/launch.css"></
 <main id="main">${content}</main>
 <footer><div class="wrap"><a class="brand" href="/">TuneMind</a><nav aria-label="Legal and support"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/cookies">Cookies</a><a href="/refund-policy">Refunds</a><a href="/delete-account">Delete account</a><a href="/contact">Support</a></nav></div>
 <div class="wrap"><small>${operatorNotice} <a href="/about">Business information</a> · ${email}</small></div></footer>
+${zendeskWidgetSnippet}
 </body></html>`;
 }
 
@@ -120,8 +131,11 @@ websitePages.get(['/subscribe', '/pricing'], (_req, res) => {
     </section>`);
   const token = process.env.POSTHOG_PROJECT_TOKEN;
   if (process.env.RENDER === 'true' && process.env.POSTHOG_ENVIRONMENT === 'production' && token && /^phc_[\w-]+$/.test(token)) {
-    res.setHeader('Content-Security-Policy', String(res.getHeader('Content-Security-Policy') || "default-src 'self'") +
-      "; connect-src 'self' https://us.i.posthog.com");
+    const currentCsp = String(res.getHeader('Content-Security-Policy') || "default-src 'self'");
+    const nextCsp = currentCsp.includes('connect-src ')
+      ? currentCsp.replace('connect-src ', 'connect-src https://us.i.posthog.com ')
+      : `${currentCsp}; connect-src 'self' https://us.i.posthog.com`;
+    res.setHeader('Content-Security-Policy', nextCsp);
     res.type('html').send(html.replace('</footer>', `<div class="wrap"><label><input type="checkbox" id="tm-analytics"> Allow optional PostHog analytics (US) for page visits and campaign links on this browser</label></div></footer><script src="/subscribe/usage.js?build=9413388" data-project="${token}" data-route="/subscribe"></script>`));
   } else res.type('html').send(html);
 });
@@ -155,6 +169,6 @@ article('/technology', 'TuneMind technology', 'Follow a song from an Android med
 <h2>Optional intelligence</h2><p>For You ranks tracks using listening signals and available catalogue information. Research Chat uses a model service such as Gemini. Voice streams audio through a server-side WebSocket relay to PyAI Omni. Local file search and playback run on the phone.</p>
 <p><a href="/privacy">What information is shared?</a> · <a href="/#features">See Android screenshots</a></p>`);
 article('/contact', 'Contact Tunemind Technologies', operatorNotice, 'Contact TuneMind', () => `
-<p>For business enquiries, app support and privacy requests, email us at</p><p class="mail">${email}</p><h2>Missing a song?</h2><p>Include your phone model, Android version, player and approximate time. You can check the last recorded play in Listening Health. Leave out passwords, payment PINs and private listening history.</p>
+<p>Need quick help with TuneMind? Start a conversation with TuneMind Support using the button below or the support launcher in the corner, or email us at</p><p class="mail">${email}</p><div class="actions support-actions"><button type="button" class="button" data-open-support>Chat with TuneMind Support</button></div><script>${supportLauncherScript}</script><h2>Missing a song?</h2><p>Include your phone model, Android version, player and approximate time. You can check the last recorded play in Listening Health. Leave out passwords, payment PINs and private listening history.</p>
 <h2>Account and billing help</h2><p>For account requests, write from your registered email. For billing, include only the order reference. See <a href="/delete-account">account deletion</a>, <a href="/privacy">privacy</a> or <a href="/refund-policy">refunds</a>.</p>
 <h2>Business information</h2><p>${founder} <a href="/about">About TuneMind</a>.</p>`);

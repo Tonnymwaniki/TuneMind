@@ -60,7 +60,8 @@ nav a:hover,footer a:hover{color:var(--text-primary)}
 .hero .wrap{min-height:560px;display:grid;grid-template-columns:1.15fr 1fr;align-items:center;gap:2.5rem;padding:4.5rem 0}
 .hero .wrap>*{min-width:0}
 .hero p{font-size:1.12rem;line-height:1.62;margin:1.35rem 0 1.9rem;max-width:min(42ch,100%)}
-.button{display:inline-flex;align-items:center;justify-content:center;border-radius:var(--radius-action);min-height:44px;padding:.72rem 1.4rem;background:var(--accent);color:var(--accent-ink);font-weight:700;text-decoration:none;transition:transform var(--motion-fast) var(--ease-out),background var(--motion-fast) var(--ease-out),border-color var(--motion-fast) var(--ease-out)}
+.button{display:inline-flex;align-items:center;justify-content:center;border:0;cursor:pointer;font:inherit;border-radius:var(--radius-action);min-height:44px;padding:.72rem 1.4rem;background:var(--accent);color:var(--accent-ink);font-weight:700;text-decoration:none;transition:transform var(--motion-fast) var(--ease-out),background var(--motion-fast) var(--ease-out),border-color var(--motion-fast) var(--ease-out)}
+.support-actions{margin-top:1.25rem}
 .button:hover{background:#ffc397;color:var(--accent-ink);transform:translateY(-1px)}
 .button:active:not(:disabled){transform:translateY(0) scale(.985)}
 .secondary{background:transparent;color:var(--text-primary);border:1px solid var(--border-interactive)}
@@ -84,7 +85,7 @@ details{border-top:1px solid var(--border-subtle);padding:1.05rem 0}
 details:last-of-type{border-bottom:1px solid var(--border-subtle)}
 summary{cursor:pointer;color:var(--text-primary);font-weight:650;list-style-position:outside}
 details p{padding:.65rem 0 .2rem;font-size:.96rem}
-footer{padding:2.25rem 0;border-top:1px solid var(--border-subtle)}
+footer{padding:2.25rem 0 5.5rem;border-top:1px solid var(--border-subtle)}
 footer .wrap{justify-content:space-between}
 footer small{margin-top:1.25rem;color:var(--text-secondary);line-height:1.7;overflow-wrap:anywhere}
 footer small a{text-decoration:underline;font-size:inherit}

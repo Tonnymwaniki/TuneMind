@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 
-import { pageHead, operatorNotice } from './websitePages';
+import { pageHead, operatorNotice, zendeskWidgetSnippet } from './websitePages';
 
 const router = Router();
 
@@ -32,7 +32,7 @@ function renderLegalHtml(url: string, title: string, subtitle: string, sections:
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 32px 18px 64px;
+      padding: 32px 18px 96px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       background: radial-gradient(circle at top, #3b1f14 0%, var(--bg) 60%);
       color: var(--text);
@@ -118,6 +118,7 @@ function renderLegalHtml(url: string, title: string, subtitle: string, sections:
       <a href="mailto:support@tunemind.co">support@tunemind.co</a>
     </footer>
   </main>
+  ${zendeskWidgetSnippet}
 </body>
 </html>`;
 }
