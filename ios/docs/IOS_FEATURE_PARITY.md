@@ -1,6 +1,6 @@
 # iOS scope
 
-All code below is pending native compilation and execution. “Local” describes the intended execution path. No fixture content ships in production views.
+Native compilation and both Simulator suites passed. See TEST_REPORT.md for the specific paths exercised. “Local” describes the intended execution path. No fixture content ships in production views.
 
 |Feature|iOS implementation|Remaining gap|
 |---|---|---|

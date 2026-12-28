@@ -1,5 +1,18 @@
 # Test evidence
 
+## GitHub Actions verification
+
+[Run 52284440262](https://github.com/Tonnymwaniki/TuneMind/actions/runs/52284440262) passed on a1a5a1f. The initial macos-15 queue was superseded by a matrix using two standard public runner pools.
+
+|Runner|Simulator|Result|
+|---|---|---|
+|macOS 15 Intel, Xcode 16.4|iPhone SE (3rd generation), iOS 18.5|12 unit tests and 1 UI test passed|
+|macOS 26 Apple silicon, Xcode 26.6|iPhone 17 Pro Max, iOS 26.5, enlarged text|Unsigned generic iOS Release build, 12 unit tests and 1 UI test passed|
+
+Both jobs uploaded xcresult bundles and logs with seven-day retention. The UI test covered journal creation, navigation, Vault rest, persistence through relaunch, Wrap share button presence and a focused accessibility audit. Account and network tests used mocks. No live provider, physical device, distribution signing or iOS 17 coverage. Simulator voice asset queries reported errors on the SE, so real speech output remains unverified. GitHub warned that checkout and upload-artifact v4 were running under its Node 24 compatibility override.
+
+## Historical Windows baseline before publication
+
 Windows host, PowerShell, Node 24, Java 21, Python 3.12. Branch feature/tunemind-ios based on 2c7cdb8 with pre-existing unstaged and untracked Android/backend files. Existing CI used Ubuntu. No local swift, xcodebuild, Simulator, gh, Apple signing configuration for this target or usable connected Mac runner was identified. No external run dispatched.
 
 |Check|Baseline|After implementation|

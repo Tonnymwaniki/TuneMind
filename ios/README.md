@@ -1,6 +1,6 @@
 # TuneMind for iOS
 
-Native SwiftUI, iPhone, iOS 17+. Development build, pending Xcode validation. No package downloads or backend changes required. Start with [parity](docs/IOS_FEATURE_PARITY.md) and [test evidence](docs/TEST_REPORT.md).
+Native SwiftUI, iPhone, iOS 17+. Development build. The [unsigned Release build and two Simulator suites passed](https://github.com/Tonnymwaniki/TuneMind/actions/runs/52284440262). Physical devices and live services remain unverified. No package downloads or backend changes required. Start with [parity](docs/IOS_FEATURE_PARITY.md) and [test evidence](docs/TEST_REPORT.md).
 
 ## Run on macOS
 
