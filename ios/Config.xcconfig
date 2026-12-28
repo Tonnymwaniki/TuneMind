@@ -1,0 +1,6 @@
+TM_BUNDLE_ID = com.tunemind.ios
+TM_API_HOST =
+TM_AUTH_HOST =
+TM_PUBLIC_KEY =
+TM_MUSIC = NO
+#include? "Local.xcconfig"

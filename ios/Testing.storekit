@@ -1,0 +1,44 @@
+{
+  "identifier": "F346C967-BA21-4575-B1CD-6FEF21DBB010",
+  "nonRenewingSubscriptions": [],
+  "products": [],
+  "settings": {
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_failTransactionsEnabled": false
+  },
+  "subscriptionGroups": [
+    {
+      "id": "170001",
+      "localizations": [],
+      "name": "Local Test",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "1.00",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "170002",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Local testing only",
+              "displayName": "Test Monthly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.tunemind.ios.test.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Local monthly",
+          "subscriptionGroupID": "170001",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

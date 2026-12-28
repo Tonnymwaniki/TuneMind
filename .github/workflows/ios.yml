@@ -1,0 +1,67 @@
+name: TuneMind iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/tunemind-ios]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    if: github.event_name != 'push' || github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 ios/scripts/check.py
+  simulator:
+    needs: checks
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || vars.TUNEMIND_MAC_CI == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [compact, large]
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect Xcode and validate project
+        run: |
+          xcodebuild -version
+          xcodebuild -list -project TuneMind.xcodeproj
+          plutil -lint App/Info.plist App/PrivacyInfo.xcprivacy App/TuneMind.entitlements
+          xcrun simctl list runtimes
+          xcrun swiftc -parse App/*.swift
+      - name: Compile unsigned release
+        if: matrix.size == 'large'
+        run: xcodebuild -project TuneMind.xcodeproj -scheme TuneMind -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - name: Boot simulator and run XCTest
+        run: |
+          set -eo pipefail
+          udid=$(python3 scripts/simulator.py '${{ matrix.size }}')
+          xcrun simctl bootstatus "$udid" -b
+          if [[ '${{ matrix.size }}' == 'large' ]]; then
+            xcrun simctl ui "$udid" content_size extra-extra-large
+          fi
+          xcodebuild -project TuneMind.xcodeproj -scheme TuneMind -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
+            -resultBundlePath "$PWD/Tests.xcresult" test | tee xcode.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-${{ matrix.size }}
+          path: |
+            ios/Tests.xcresult
+            ios/xcode.log
+          retention-days: 7
