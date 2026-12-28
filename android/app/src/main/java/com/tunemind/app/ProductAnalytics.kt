@@ -23,7 +23,9 @@ object ProductAnalytics {
         fresh_viewed, resting_viewed, vault_viewed, time_machine_viewed,
         for_you_viewed, recommendation_feedback, wildcard_revealed,
         voice_started, voice_failed, research_requested, subscription_viewed,
-        pro_attempt, ultra_attempt, checkout_failed, api_error
+        pro_attempt, ultra_attempt, checkout_failed, api_error,
+        feedback_invitation_shown, feedback_invitation_dismissed, feedback_opened,
+        feedback_submitted, feedback_submission_failed
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val consentMutex = kotlinx.coroutines.sync.Mutex()

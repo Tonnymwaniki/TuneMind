@@ -2,7 +2,43 @@ import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { getLiveSupabaseClient, getSupabaseAdminClient } from '../../config/supabase';
 
+import { requireAuth } from '../../middleware/authMiddleware';
+import { z } from 'zod';
+
 const router = Router();
+
+const experience = z.strictObject({
+  id: z.uuid(),
+  experience: z.enum(['loving', 'okay', 'problems']),
+  category: z.enum(['bug', 'tracking', 'confusing', 'idea', 'love', 'other']),
+  message: z.string().max(2000).regex(/^[^\u0000]*$/u).trim(),
+  app_version: z.string().regex(/^[A-Za-z0-9.+_-]{1,40}$/),
+  follow_up: z.boolean()
+});
+
+// Separate contract so older Help clients cannot accidentally create survey responses.
+router.post('/experience', requireAuth, async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const input = experience.safeParse(req.body);
+  if (!input.success) { res.status(400).json({ error: 'invalid' }); return; }
+  const v = input.data;
+  try {
+    const client = getSupabaseAdminClient();
+    if (!client) throw new Error('Unavailable');
+    const { data, error } = await client.rpc('submit_listener_feedback', {
+      p_owner: req.authUser!.id, p_id: v.id, p_experience: v.experience,
+      p_category: v.category, p_message: v.message, p_version: v.app_version,
+      p_follow_up: v.follow_up
+    });
+    if (error) throw error;
+    if (data === 'stored') { res.json({ persisted: true, id: v.id }); return; }
+    const code = data === 'limited' ? 429 : data === 'conflict' ? 409 :
+      data === 'unverified' ? 422 : data === 'unauthorized' ? 401 : data === 'invalid' ? 400 : 503;
+    res.status(code).json({ error: code === 503 ? 'unavailable' : data });
+  } catch {
+    res.status(503).json({ error: 'unavailable' });
+  }
+});
 
 export interface SupportFeedbackRecord {
   id: string;

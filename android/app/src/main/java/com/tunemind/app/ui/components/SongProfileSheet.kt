@@ -8,13 +8,9 @@ import com.tunemind.app.ui.theme.rememberReducedMotion
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -38,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tunemind.app.domain.memory.SongMemoryProfileRepository
@@ -100,28 +95,8 @@ fun UniversalSongMemoryProfileSheet(
         else entryAccent.animateTo(1f, tween(TuneMindMotion.durationMediumMs))
     }
 
-    var showListeningDetails by remember(target.recordingId, target.title) { mutableStateOf(false) }
-    var showUniversalShare by remember(target.recordingId, target.title) { mutableStateOf(false) }
-    if (showUniversalShare) {
-        com.tunemind.app.ui.links.UniversalShareSongDialog(
-            title = target.title,
-            artist = target.artist,
-            album = target.album.orEmpty(),
-            knownSpotifyUri = target.spotifyUri,
-            onDismiss = { showUniversalShare = false },
-        )
-    }
-    if (showListeningDetails) {
-        val key = target.recordingId.orEmpty().ifBlank { TrackIdentityResolver.buildNormalizedMatchKey(target.title, target.artist) }
-        com.tunemind.app.ui.screens.ListeningStudio(
-            initialTab = com.tunemind.app.ui.screens.ListeningStudioTab.ACTIVITY,
-            onClose = { showListeningDetails = false },
-            vm = vm,
-            recording = key,
-            recordingLabel = target.title
-        )
-    }
-
+    var showListeningDetails by remember(target.recordingId, target.title, target.artist) { mutableStateOf(false) }
+    var showUniversalShare by remember(target.recordingId, target.title, target.artist) { mutableStateOf(false) }
     var profile by remember(target.recordingId, target.title, target.artist, target.spotifyUri) {
         mutableStateOf<UniversalSongMemoryProfile?>(null)
     }
@@ -129,7 +104,9 @@ fun UniversalSongMemoryProfileSheet(
         mutableStateOf(true)
     }
 
+    var retry by remember { mutableIntStateOf(0) }
     LaunchedEffect(
+        retry,
         target.recordingId,
         target.title,
         target.artist,
@@ -139,25 +116,31 @@ fun UniversalSongMemoryProfileSheet(
         target.vaultStatusHint?.freshnessPercent
     ) {
         isLoading = true
-        profile = SongMemoryProfileRepository.loadProfile(
-            context = context,
-            title = target.title,
-            artist = target.artist,
-            album = target.album,
-            recordingIdHint = target.recordingId,
-            trackIdHint = target.trackId,
-            spotifyUriHint = target.spotifyUri,
-            sourcePackageHint = target.sourcePackage,
-            albumArtUrlHint = target.albumArtUrl,
-            fallbackPlayCount = target.playCountHint,
-            vaultStatusHint = target.vaultStatusHint ?: vm?.resolveTrackVaultStatus(
-                target.title,
-                target.artist,
-                target.spotifyUri,
-                target.trackId
-            ),
-            recommendationHint = target.recommendationHint
-        )
+        try {
+            profile = SongMemoryProfileRepository.loadProfile(
+                context = context,
+                title = target.title,
+                artist = target.artist,
+                album = target.album,
+                recordingIdHint = target.recordingId,
+                trackIdHint = target.trackId,
+                spotifyUriHint = target.spotifyUri,
+                sourcePackageHint = target.sourcePackage,
+                albumArtUrlHint = target.albumArtUrl,
+                fallbackPlayCount = target.playCountHint,
+                vaultStatusHint = target.vaultStatusHint ?: vm?.resolveTrackVaultStatus(
+                    target.title,
+                    target.artist,
+                    target.spotifyUri,
+                    target.trackId
+                ),
+                recommendationHint = target.recommendationHint
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            profile = null
+        }
         isLoading = false
     }
 
@@ -168,7 +151,62 @@ fun UniversalSongMemoryProfileSheet(
         fallbackAlbumArtUrl = target.albumArtUrl
     )
 
-    com.tunemind.app.ui.components.StudioFeaturePage(title = "Song profile", onBack = onDismiss, scroll = false) {
+    StudioFeaturePage(
+        title = "Song profile",
+        onBack = onDismiss,
+        actions = {
+            if (vm != null) {
+                val librarySnapshot by vm.crossAppLibraryTracks.collectAsState()
+                val targetKey = remember(target.title, target.artist) {
+                    com.tunemind.app.domain.model.TrackIdentityResolver.buildNormalizedMatchKey(
+                        target.title,
+                        target.artist
+                    )
+                }
+                val isSavedInLib = remember(librarySnapshot, targetKey) {
+                    librarySnapshot.any { it.isLiked && it.canonicalTrackKey == targetKey }
+                }
+                IconButton(
+                    onClick = {
+                        vm.saveTrackToCrossAppLiked(
+                            title = target.title,
+                            artist = target.artist,
+                            sourcePkg = target.sourcePackage,
+                            trackId = target.trackId,
+                            album = target.album,
+                            albumArtUrl = target.albumArtUrl
+                        )
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isSavedInLib) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = if (isSavedInLib) "Saved in Library" else "Save to TuneMind Library",
+                        tint = if (isSavedInLib) theme.primaryAccent else theme.secondaryText,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            if (com.tunemind.app.domain.retention.RetentionFeatureFlags.isEnabled(
+                    context,
+                    com.tunemind.app.domain.retention.RetentionFeatureFlags.KEY_UNIVERSAL_LINKS
+                )
+            ) {
+                IconButton(
+                    onClick = { showUniversalShare = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share Universal Song Link",
+                        tint = theme.primaryAccent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+    ) {
         val loaded = profile
         val versionLabel = remember(target.title, loaded?.recordingVersion) {
             (loaded?.recordingVersion ?: TrackIdentityResolver.extractRecordingVersionInfo(target.title, target.album).version).badgeLabel
@@ -182,175 +220,76 @@ fun UniversalSongMemoryProfileSheet(
             else -> theme.primaryAccent
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            // ── 1. Canonical Song Header + Preserved Play Trigger ─────────────────────
-            Row(
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            SoftGlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                accentTint = statusColor,
+                cornerRadius = 26.dp,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                Box(Modifier.graphicsLayer {
-                    val reveal = entryAccent.value
-                    alpha = 0.78f + 0.22f * reveal
-                    scaleX = 0.96f + 0.04f * reveal
-                    scaleY = scaleX
-                }) {
-                    LayeredSongArtistBadge(
-                        albumArtUrl = target.albumArtUrl ?: loaded?.albumArtUrl ?: resolvedMedia.albumArtUrl,
-                        artistImageUrl = resolvedMedia.artistImageUrl,
-                        title = target.title,
-                        artist = target.artist,
-                        accentColor = statusColor,
-                        size = 60.dp
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = target.title,
-                            color = Color(0xFFF8FAFC),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (!versionLabel.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(statusColor.copy(alpha = 0.16f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = versionLabel,
-                                    color = statusColor,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val stacked = maxWidth < 264.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f
+                        val artSize = if (stacked) 112.dp else (maxWidth * 0.33f).coerceIn(88.dp, 148.dp)
+                        val artwork: @Composable () -> Unit = {
+                            LayeredSongArtistBadge(
+                                albumArtUrl = target.albumArtUrl ?: loaded?.albumArtUrl ?: resolvedMedia.albumArtUrl,
+                                artistImageUrl = resolvedMedia.artistImageUrl,
+                                title = target.title,
+                                artist = target.artist,
+                                accentColor = statusColor,
+                                size = artSize,
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = 0.78f + 0.22f * entryAccent.value
+                                    scaleX = 0.96f + 0.04f * entryAccent.value
+                                    scaleY = scaleX
+                                }
+                            )
+                        }
+                        val details: @Composable () -> Unit = {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (!versionLabel.isNullOrBlank()) {
+                                    Text(versionLabel, color = statusColor, style = MaterialTheme.typography.labelMedium)
+                                }
+                                Text(target.title, color = theme.primaryText, fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.headlineSmall)
+                                Text(target.artist.ifBlank { "Unknown artist" }, color = theme.secondaryText,
+                                    style = MaterialTheme.typography.bodyLarge)
+                                (loaded?.album ?: target.album)?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, color = theme.secondaryText, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                        if (stacked) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                artwork()
+                                details()
+                            }
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                artwork()
+                                Box(Modifier.weight(1f)) { details() }
                             }
                         }
                     }
-
-                    Text(
-                        text = listOfNotNull(
-                            target.artist.ifBlank { "Unknown Artist" },
-                            (loaded?.album ?: target.album)?.takeIf { it.isNotBlank() }
-                        ).joinToString(" · "),
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    if (loaded != null) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Fingerprint,
-                                contentDescription = null,
-                                tint = theme.secondaryAccent,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "${loaded.recordingId.take(22)}… · ${
-                                    when (loaded.identityStatus) {
-                                        IdentityStatus.VERIFIED -> "Verified"
-                                        IdentityStatus.PROVISIONAL -> "Provisional"
-                                        IdentityStatus.AMBIGUOUS -> "Needs metadata"
-                                    }
-                                }",
-                                color = Color.White.copy(alpha = 0.56f),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                if (vm != null) {
-                    val librarySnapshot by vm.crossAppLibraryTracks.collectAsState()
-                    val targetKey = remember(target.title, target.artist) {
-                        com.tunemind.app.domain.model.TrackIdentityResolver.buildNormalizedMatchKey(
-                            target.title,
-                            target.artist
-                        )
-                    }
-                    val isSavedInLib = remember(librarySnapshot, targetKey) {
-                        librarySnapshot.any { it.isLiked && it.canonicalTrackKey == targetKey }
-                    }
-                    IconButton(
-                        onClick = {
-                            vm.saveTrackToCrossAppLiked(
-                                title = target.title,
-                                artist = target.artist,
-                                sourcePkg = target.sourcePackage,
-                                trackId = target.trackId,
-                                album = target.album,
-                                albumArtUrl = target.albumArtUrl
-                            )
-                        },
-                        modifier = Modifier.size(40.dp)
+                    Button(
+                        onClick = onPlayNow,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.primaryAccent,
+                            contentColor = theme.primaryBackground)
                     ) {
-                        Icon(
-                            imageVector = if (isSavedInLib) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = if (isSavedInLib) "Saved in Library" else "Save to TuneMind Library",
-                            tint = if (isSavedInLib) Color(0xFFFB7185) else Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play", fontWeight = FontWeight.Bold)
                     }
-                }
-
-                if (com.tunemind.app.domain.retention.RetentionFeatureFlags.isEnabled(
-                        context,
-                        com.tunemind.app.domain.retention.RetentionFeatureFlags.KEY_UNIVERSAL_LINKS
-                    )
-                ) {
-                    IconButton(
-                        onClick = { showUniversalShare = true },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Share Universal Song Link",
-                            tint = theme.primaryAccent,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
-
-                // Play button strictly triggers existing Play handler
-                FilledIconButton(
-                    onClick = onPlayNow,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = theme.primaryAccent,
-                        contentColor = Color(0xFF041016)
-                    ),
-                    modifier = Modifier.size(46.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play ${target.title}",
-                        modifier = Modifier.size(26.dp)
-                    )
                 }
             }
 
+            if (!isLoading && loaded == null) {
+                Text("Couldn’t load this song’s listening history.", color = theme.secondaryText)
+                OutlinedButton(onClick = { retry++ }) { Text("Try again") }
+            }
             if (isLoading && loaded == null) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -358,12 +297,12 @@ fun UniversalSongMemoryProfileSheet(
                         .height(3.dp)
                         .clip(RoundedCornerShape(999.dp)),
                     color = theme.primaryAccent,
-                    trackColor = Color.White.copy(alpha = 0.1f)
+                    trackColor = theme.primaryText.copy(alpha = 0.1f)
                 )
             }
 
             if (loaded != null) {
-                // ── 2. Personal Listening Memory ───────────────────────────────────────
+                // ── 2. Your listening ───────────────────────────────────────
                 SectionContainer(
                     title = "Personal Listening Memory",
                     icon = Icons.Rounded.History,
@@ -374,17 +313,17 @@ fun UniversalSongMemoryProfileSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         MetricTile(
-                            label = "Observed Plays",
+                            label = "Plays",
                             value = loaded.observedPlayCount.toString(),
                             modifier = Modifier.weight(1f)
                         )
                         MetricTile(
-                            label = "Listened Time",
+                            label = "Time played",
                             value = formatProfileDuration(loaded.totalListenedMs),
                             modifier = Modifier.weight(1f)
                         )
                         MetricTile(
-                            label = "Active Days",
+                            label = "Active days",
                             value = if (loaded.observedDaysCount > 0) loaded.observedDaysCount.toString() else "—",
                             modifier = Modifier.weight(1f)
                         )
@@ -399,12 +338,12 @@ fun UniversalSongMemoryProfileSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             MetricTile(
-                                label = "Last Played App",
+                                label = "Last played on",
                                 value = loaded.lastPlayedPlatform ?: "Not recorded",
                                 modifier = Modifier.weight(1f)
                             )
                             MetricTile(
-                                label = "Most Often Played",
+                                label = "Most used app",
                                 value = loaded.mostOftenPlayedPlatform ?: "Not recorded",
                                 modifier = Modifier.weight(1f)
                             )
@@ -420,8 +359,8 @@ fun UniversalSongMemoryProfileSheet(
                                 if (loaded.firstObservedAtMs != null && loaded.lastPlayedAtMs != null) append("\n")
                                 loaded.lastPlayedAtMs?.let { append("Last played: ${fmt.format(Date(it))}") }
                             },
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 11.5.sp,
+                            color = theme.secondaryText,
+                            fontSize = 13.sp,
                             lineHeight = 16.sp
                         )
                     }
@@ -429,9 +368,9 @@ fun UniversalSongMemoryProfileSheet(
                     if (loaded.perPlatformCounts.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Observed Breakdown by Platform",
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 11.5.sp,
+                            text = "By music app",
+                            color = theme.secondaryText,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -445,31 +384,32 @@ fun UniversalSongMemoryProfileSheet(
                             ) {
                                 Text(
                                     text = plat.displayName,
-                                    color = Color(0xFFF8FAFC),
+                                    modifier = Modifier.weight(1f),
+                                    color = theme.primaryText,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
                                     text = "${plat.playCount} ${if (plat.playCount == 1) "play" else "plays"} · ${formatProfileDuration(plat.listenedMs)}",
-                                    color = Color.White.copy(alpha = 0.65f),
-                                    fontSize = 12.sp
+                                    color = theme.secondaryText,
+                                    fontSize = 13.sp
                                 )
                             }
                         }
                     }
 
                     androidx.compose.material3.TextButton(onClick = { showListeningDetails = true }) {
-                        Text("Explore song stats and history")
+                        Text("See full listening history")
                     }
 
                     if (loaded.timeline.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        HorizontalDivider(color = theme.primaryText.copy(alpha = 0.08f))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Recent Observed Events",
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 11.5.sp,
+                            text = "Recent activity",
+                            color = theme.secondaryText,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -498,21 +438,22 @@ fun UniversalSongMemoryProfileSheet(
                                     ) {
                                         Text(
                                             text = ev.title,
-                                            color = Color(0xFFF8FAFC),
-                                            fontSize = 12.sp,
+                                            modifier = Modifier.weight(1f),
+                                            color = theme.primaryText,
+                                            fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
                                             text = shortFmt.format(Date(ev.occurredAtMs)),
-                                            color = Color.White.copy(alpha = 0.50f),
-                                            fontSize = 10.5.sp
+                                            color = theme.secondaryText,
+                                            fontSize = 13.sp
                                         )
                                     }
                                     if (ev.detail.isNotBlank()) {
                                         Text(
                                             text = ev.detail,
-                                            color = Color.White.copy(alpha = 0.64f),
-                                            fontSize = 11.sp
+                                            color = theme.secondaryText,
+                                            fontSize = 13.sp
                                         )
                                     }
                                 }
@@ -521,7 +462,7 @@ fun UniversalSongMemoryProfileSheet(
                     }
                 }
 
-                // ── 3. Platform Relationships ──────────────────────────────────────────
+                // ── 3. Linked music apps ──────────────────────────────────────────
                 SectionContainer(
                     title = "Platform Relationships",
                     icon = Icons.Rounded.Link,
@@ -530,8 +471,8 @@ fun UniversalSongMemoryProfileSheet(
                     if (loaded.platformLinks.isEmpty()) {
                         Text(
                             text = "No verified platform links recorded for this song yet.",
-                            color = Color.White.copy(alpha = 0.60f),
-                            fontSize = 12.sp
+                            color = theme.secondaryText,
+                            fontSize = 13.sp
                         )
                     } else {
                         FlowRow(
@@ -542,22 +483,22 @@ fun UniversalSongMemoryProfileSheet(
                                 val confPct = (link.matchingConfidence * 100).toInt().coerceIn(0, 100)
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = Color.White.copy(alpha = 0.06f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                                    color = theme.primaryText.copy(alpha = 0.06f),
+                                    border = BorderStroke(1.dp, theme.primaryText.copy(alpha = 0.12f))
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                                     ) {
                                         Text(
                                             text = link.displayName,
-                                            color = Color(0xFFF8FAFC),
+                                            color = theme.primaryText,
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
                                             text = "${link.matchingMethod.replace('_', ' ')} · $confPct%",
-                                            color = Color.White.copy(alpha = 0.58f),
-                                            fontSize = 10.5.sp
+                                            color = theme.secondaryText,
+                                            fontSize = 13.sp
                                         )
                                     }
                                 }
@@ -566,7 +507,7 @@ fun UniversalSongMemoryProfileSheet(
                     }
                 }
 
-                // ── 4. Dopamine Vault Status & Controls ────────────────────────────────
+                // ── 4. Dopamine Vault & Controls ────────────────────────────────
                 SectionContainer(
                     title = "Dopamine Vault Status",
                     icon = Icons.Rounded.AcUnit,
@@ -592,7 +533,7 @@ fun UniversalSongMemoryProfileSheet(
                         v.freshnessScore?.let { fresh ->
                             Text(
                                 text = "$fresh% fresh",
-                                color = Color(0xFFF8FAFC),
+                                color = theme.primaryText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -608,13 +549,13 @@ fun UniversalSongMemoryProfileSheet(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(999.dp)),
                             color = statusColor,
-                            trackColor = Color.White.copy(alpha = 0.1f)
+                            trackColor = theme.primaryText.copy(alpha = 0.1f)
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Recovery progress: ${v.recoveryProgressPercent}%${v.cooldownRemainingLabel?.let { " · $it" } ?: ""}",
-                            color = Color.White.copy(alpha = 0.68f),
-                            fontSize = 11.5.sp
+                            color = theme.secondaryText,
+                            fontSize = 13.sp
                         )
                     }
 
@@ -622,15 +563,15 @@ fun UniversalSongMemoryProfileSheet(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = r,
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 12.sp,
+                            color = theme.secondaryText,
+                            fontSize = 13.sp,
                             lineHeight = 17.sp
                         )
                     }
 
                     if (onMoveToResting != null || onMoveToFresh != null || onResetVault != null) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -646,7 +587,7 @@ fun UniversalSongMemoryProfileSheet(
                                 ) {
                                     Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Move to Fresh", fontSize = 12.sp, maxLines = 1)
+                                    Text("Move to Fresh", fontSize = 13.sp)
                                 }
                             } else if (!isResting && onMoveToResting != null) {
                                 OutlinedButton(
@@ -660,7 +601,7 @@ fun UniversalSongMemoryProfileSheet(
                                 ) {
                                     Icon(Icons.Rounded.AcUnit, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Move to Resting", fontSize = 12.sp, maxLines = 1)
+                                    Text("Move to Resting", fontSize = 13.sp)
                                 }
                             }
                             if (onResetVault != null && v.isInVault) {
@@ -669,12 +610,12 @@ fun UniversalSongMemoryProfileSheet(
                                         onResetVault()
                                         onDismiss()
                                     },
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.85f))
+                                    border = BorderStroke(1.dp, theme.primaryText.copy(alpha = 0.2f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.secondaryText)
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Reset", fontSize = 12.sp)
+                                    Text("Reset", fontSize = 13.sp)
                                 }
                             }
                         }
@@ -683,16 +624,16 @@ fun UniversalSongMemoryProfileSheet(
 
                 // ── 5. Musical Perception (MPE / TTMR) ─────────────────────────────────
                 SectionContainer(
-                    title = "Musical Perception (MPE)",
+                    title = "Sound profile",
                     icon = Icons.Rounded.GraphicEq,
-                    accent = Color(0xFFA78BFA)
+                    accent = theme.secondaryAccent
                 ) {
                     val mpe = loaded.mpeSummary
                     if (mpe == null) {
                         Text(
-                            text = "Not analyzed yet. Acoustic tempo, key, and timbre traits appear automatically once an audio sample or preview is processed by MPE.",
-                            color = Color.White.copy(alpha = 0.62f),
-                            fontSize = 12.sp,
+                            text = "Audio analysis isn’t available for this song yet.",
+                            color = theme.secondaryText,
+                            fontSize = 13.sp,
                             lineHeight = 17.sp
                         )
                     } else {
@@ -723,13 +664,13 @@ fun UniversalSongMemoryProfileSheet(
                 val recCtx = loaded.recommendationContext ?: target.recommendationHint
                 if (recCtx != null) {
                     SectionContainer(
-                        title = "Why TuneMind Surfaced This",
+                        title = "Why this song",
                         icon = Icons.Rounded.AutoAwesome,
                         accent = theme.secondaryAccent
                     ) {
                         Text(
                             text = recCtx.reason.ifBlank { "Matched your listening momentum in ${recCtx.genre}." },
-                            color = Color(0xFFF8FAFC),
+                            color = theme.primaryText,
                             fontSize = 12.5.sp,
                             lineHeight = 18.sp
                         )
@@ -737,12 +678,12 @@ fun UniversalSongMemoryProfileSheet(
                         Text(
                             text = recCtx.matchScorePercent?.let { recCtx.genre + " · " + it + "% match" } ?: recCtx.genre,
                             color = theme.secondaryAccent,
-                            fontSize = 11.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         if (onToggleSaveRecommendation != null || onDismissRecommendation != null) {
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -759,7 +700,7 @@ fun UniversalSongMemoryProfileSheet(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (target.isRecommendationSaved) "Saved" else "Save", fontSize = 12.sp)
+                                        Text(if (target.isRecommendationSaved) "Saved" else "Save", fontSize = 13.sp)
                                     }
                                 }
                                 if (onDismissRecommendation != null) {
@@ -768,12 +709,12 @@ fun UniversalSongMemoryProfileSheet(
                                             onDismissRecommendation()
                                             onDismiss()
                                         },
-                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.78f))
+                                        border = BorderStroke(1.dp, theme.primaryText.copy(alpha = 0.22f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.secondaryText)
                                     ) {
                                         Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Dismiss", fontSize = 12.sp)
+                                        Text("Dismiss", fontSize = 13.sp)
                                     }
                                 }
                             }
@@ -783,7 +724,7 @@ fun UniversalSongMemoryProfileSheet(
 
                 // ── Agent / Atmosphere Secondary Triggers ──────────────────────────────
                 if (onAskAgent != null || onSyncAtmosphere != null) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -799,7 +740,7 @@ fun UniversalSongMemoryProfileSheet(
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Ask Agent", fontSize = 12.sp)
+                                Text("Ask Agent", fontSize = 13.sp)
                             }
                         }
                         if (onSyncAtmosphere != null) {
@@ -809,17 +750,47 @@ fun UniversalSongMemoryProfileSheet(
                                     onDismiss()
                                 },
                                 modifier = Modifier.weight(1f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White.copy(alpha = 0.85f))
+                                border = BorderStroke(1.dp, theme.primaryText.copy(alpha = 0.22f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.secondaryText)
                             ) {
                                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync Atmosphere", fontSize = 12.sp)
+                                Text("Sync Atmosphere", fontSize = 13.sp)
                             }
                         }
                     }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Fingerprint, null, tint = theme.secondaryText)
+                    val status = when (loaded.identityStatus) {
+                        IdentityStatus.VERIFIED -> "Verified"
+                        IdentityStatus.PROVISIONAL -> "Provisional"
+                        IdentityStatus.AMBIGUOUS -> "Needs metadata"
+                    }
+                    Text("$status · ${loaded.recordingId.take(22)}", color = theme.secondaryText,
+                        style = MaterialTheme.typography.labelMedium)
+                }
             }
+        }
+
+        if (showUniversalShare) {
+            com.tunemind.app.ui.links.UniversalShareSongDialog(
+                title = target.title,
+                artist = target.artist,
+                album = target.album.orEmpty(),
+                knownSpotifyUri = target.spotifyUri,
+                onDismiss = { showUniversalShare = false },
+            )
+        }
+        if (showListeningDetails) {
+            val key = target.recordingId.orEmpty().ifBlank { TrackIdentityResolver.buildNormalizedMatchKey(target.title, target.artist) }
+            com.tunemind.app.ui.screens.ListeningStudio(
+                initialTab = com.tunemind.app.ui.screens.ListeningStudioTab.ACTIVITY,
+                onClose = { showListeningDetails = false },
+                vm = vm,
+                recording = key,
+                recordingLabel = target.title
+            )
         }
     }
 }
@@ -831,64 +802,27 @@ private fun SectionContainer(
     accent: Color,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.04f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-            .padding(14.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(17.dp)
-            )
-            Text(
-                text = title,
-                color = Color(0xFFF8FAFC),
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Bold
-            )
+    val theme = LocalAdaptiveTheme.current
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = theme.border)
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(21.dp))
+            Text(title, color = theme.primaryText, style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold)
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(Modifier.height(14.dp))
         content()
     }
 }
 
 @Composable
-private fun MetricTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.05f))
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = label,
-            color = Color.White.copy(alpha = 0.56f),
-            fontSize = 10.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = value,
-            color = Color(0xFFF8FAFC),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+private fun MetricTile(label: String, value: String, modifier: Modifier = Modifier) {
+    val theme = LocalAdaptiveTheme.current
+    Column(modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(value, color = theme.primaryText, style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold)
+        Text(label, color = theme.secondaryText, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

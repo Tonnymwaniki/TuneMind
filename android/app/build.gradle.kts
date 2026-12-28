@@ -95,6 +95,12 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
 
 android {
     namespace = "com.tunemind.app"
+
+    // The tap-to-talk client never initializes the legacy wake-word model.
+    // Keep its sources for future offline work, but don't ship the unused weights.
+    androidResources {
+        ignoreAssetsPatterns.add("model-en")
+    }
     compileSdk = 36
     buildToolsVersion = "36.1.0"
 

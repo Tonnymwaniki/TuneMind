@@ -150,6 +150,7 @@ private fun rememberAdaptiveAgentAccent(
  */
 @Composable
 fun PulseAgentScreen(
+    listenerFeedback: @Composable () -> Unit,
     agentState: AgentState,
     satietyPercentage: Int,
     currentTrackName: String?,
@@ -562,6 +563,8 @@ fun PulseAgentScreen(
                         }
                     }
                 }
+
+                listenerFeedback()
 
                 // Bottom Editorial Context Strip (Suggested Mix + Now Playing above FloatingGlassDock)
                 Column(

@@ -6,10 +6,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlayUpdatesTest {
-    @Test fun normalUpdatesAreFlexibleOnly() {
+    @Test fun preferFlexibleAndUseImmediateWhenOnlyOption() {
         assertEquals(AppUpdateType.FLEXIBLE, updateMode(false, 2, true, true, false))
-        assertNull(updateMode(false, 2, true, false, false))
+        assertEquals(AppUpdateType.IMMEDIATE, updateMode(false, 2, true, false, false))
+        assertNull(updateMode(false, 2, false, false, false))
         assertNull(updateMode(false, 2, true, true, true))
+    }
+
+    @Test fun nextOpeningCanPromptButReturningFromPlayOrRotatingCannot() {
+        assertEquals(true, resetOfferOnStop(launchingPlay = false, changingConfiguration = false))
+        assertEquals(false, resetOfferOnStop(launchingPlay = true, changingConfiguration = false))
+        assertEquals(false, resetOfferOnStop(launchingPlay = false, changingConfiguration = true))
+        assertNull(updateMode(false, 5, true, true, true))
     }
 
     @Test fun criticalAndInProgressUpdates() {

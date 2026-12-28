@@ -17,7 +17,11 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +36,24 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
+// Some Android window managers inset a dialog above the gesture area or keyboard.
+// Paint the parent too, including when one feature opens another full-screen window.
+private val LocalCovers = staticCompositionLocalOf<MutableList<State<Color>>?> { null }
+
+@Composable
+internal fun StudioWindowHost(modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    val covers = remember { mutableStateListOf<State<Color>>() }
+    CompositionLocalProvider(LocalCovers provides covers) {
+        Box(modifier) {
+            content()
+            covers.lastOrNull()?.let { Box(Modifier.matchParentSize().background(it.value)) }
+        }
+    }
+}
+
+@Composable
+internal fun hasStudioWindow() = LocalCovers.current?.isNotEmpty() == true
+
 /**
  * True edge-to-edge full-screen feature window for Sunday Wrap, Listening Studio, and Listening Health.
  * Configures the Android dialog window to cover the entire physical screen with an opaque background
@@ -40,7 +62,14 @@ import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 @Composable
 fun StudioFeatureWindow(onBack: () -> Unit, content: @Composable BoxScope.() -> Unit) {
     val theme = LocalAdaptiveTheme.current
-    val opaqueBgArgb = theme.primaryBackground.toArgb()
+    val background = theme.primaryBackground.copy(alpha = 1f)
+    val opaqueBgArgb = background.toArgb()
+    val parent = LocalCovers.current
+    val cover = rememberUpdatedState(background)
+    DisposableEffect(parent) {
+        parent?.add(cover)
+        onDispose { parent?.remove(cover) }
+    }
     Dialog(
         onDismissRequest = onBack,
         properties = DialogProperties(
@@ -50,13 +79,8 @@ fun StudioFeatureWindow(onBack: () -> Unit, content: @Composable BoxScope.() -> 
         )
     ) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
+        DisposableEffect(dialogWindow, opaqueBgArgb) {
             dialogWindow?.let { win ->
-                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                win.attributes = win.attributes.apply {
-                    width = WindowManager.LayoutParams.MATCH_PARENT
-                    height = WindowManager.LayoutParams.MATCH_PARENT
-                }
                 win.decorView.setPadding(0, 0, 0, 0)
                 win.setBackgroundDrawable(ColorDrawable(opaqueBgArgb))
                 win.setDimAmount(0f)
@@ -74,16 +98,18 @@ fun StudioFeatureWindow(onBack: () -> Unit, content: @Composable BoxScope.() -> 
                 @Suppress("DEPRECATION")
                 win.statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")
-                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                win.navigationBarColor = opaqueBgArgb
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    win.isNavigationBarContrastEnforced = false
+                }
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             }
+            onDispose { }
         }
-        StudioAmbientBackground(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(theme.primaryBackground),
-            content = content
-        )
+        StudioAmbientBackground(Modifier.fillMaxSize().background(background)) {
+            StudioWindowHost(Modifier.fillMaxSize(), content)
+        }
     }
 }
 
@@ -144,6 +170,7 @@ private fun StudioPageContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioActionPage(
     onDismissRequest: () -> Unit,
@@ -171,7 +198,7 @@ fun StudioActionPage(
                 CompositionLocalProvider(LocalContentColor provides theme.primaryText) { text() }
             }
             HorizontalDivider(color = theme.border)
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.End
             ) {

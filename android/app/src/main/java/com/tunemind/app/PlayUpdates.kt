@@ -1,7 +1,7 @@
 package com.tunemind.app
 
 import android.app.Activity
-import android.content.Context
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -18,37 +18,52 @@ import com.google.android.play.core.install.InstallStateUpdatedListener
 import com.google.android.play.core.install.model.*
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.delay
-import java.util.concurrent.TimeUnit
+import com.google.android.play.core.appupdate.AppUpdateInfo
+import com.google.android.play.core.appupdate.AppUpdateManager
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 internal fun updateMode(
     continuing: Boolean,
     priority: Int,
     immediate: Boolean,
     flexible: Boolean,
-    recentlyDismissed: Boolean
+    alreadyOffered: Boolean
 ): Int? = when {
     continuing -> AppUpdateType.IMMEDIATE
-    recentlyDismissed -> null
+    alreadyOffered -> null
     priority == 5 && immediate -> AppUpdateType.IMMEDIATE
     flexible -> AppUpdateType.FLEXIBLE
+    immediate -> AppUpdateType.IMMEDIATE
     else -> null
 }
 
+internal fun resetOfferOnStop(launchingPlay: Boolean, changingConfiguration: Boolean): Boolean =
+    !launchingPlay && !changingConfiguration
+
+private suspend fun AppUpdateManager.checkPlay(): AppUpdateInfo? =
+    suspendCancellableCoroutine { result ->
+        appUpdateInfo.addOnCompleteListener { task ->
+            if (!task.isSuccessful) Log.w("PlayUpdates", "Play check failed: " + task.exception?.javaClass?.simpleName)
+            result.resume(if (task.isSuccessful) task.result else null)
+        }
+    }
+
 @Composable
 internal fun PlayUpdates(activity: MainActivity, canPrompt: Boolean) {
-    val manager = remember { AppUpdateManagerFactory.create(activity) }
-    val prefs = remember { activity.getSharedPreferences("play_updates", Context.MODE_PRIVATE) }
-    val allowed by rememberUpdatedState(canPrompt)
+    val manager = remember(activity) {
+        runCatching { AppUpdateManagerFactory.create(activity) }.getOrNull()
+    } ?: return
     var downloaded by remember { mutableStateOf(false) }
     var deferred by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
-    var launching by rememberSaveable { mutableStateOf(false) }
+    var launching by remember { mutableStateOf(false) }
     var offeredVersion by rememberSaveable { mutableIntStateOf(0) }
     var resume by remember { mutableIntStateOf(0) }
+    var checkedResume by remember { mutableIntStateOf(-1) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         launching = false
-        if (it.resultCode != Activity.RESULT_OK) {
-            prefs.edit().putInt("version", offeredVersion).putLong("later", System.currentTimeMillis()).apply()
+        if (it.resultCode != Activity.RESULT_OK && it.resultCode != Activity.RESULT_CANCELED) {
+            Log.w("PlayUpdates", "Play update returned " + it.resultCode)
         }
     }
     DisposableEffect(manager) {
@@ -57,6 +72,11 @@ internal fun PlayUpdates(activity: MainActivity, canPrompt: Boolean) {
         }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) resume++
+            // Returning from Play's own prompt must not trigger a second offer.
+            if (event == Lifecycle.Event.ON_STOP && resetOfferOnStop(launching, activity.isChangingConfigurations)) {
+                offeredVersion = 0
+                deferred = false
+            }
         }
         manager.registerListener(listener)
         activity.lifecycle.addObserver(observer)
@@ -66,33 +86,40 @@ internal fun PlayUpdates(activity: MainActivity, canPrompt: Boolean) {
         }
     }
     LaunchedEffect(canPrompt, resume) {
-        if (!canPrompt || launching || checking) return@LaunchedEffect
-        delay(1500)
+        if (!canPrompt || launching || checkedResume == resume) return@LaunchedEffect
+        delay(800)
         if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
-        checking = true
-        manager.appUpdateInfo.addOnCompleteListener { task ->
-            checking = false
-            if (!task.isSuccessful || !allowed || launching ||
-                !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@addOnCompleteListener
-            val info = task.result
-            downloaded = info.installStatus() == InstallStatus.DOWNLOADED
-            if (downloaded) return@addOnCompleteListener
-            val continuing = info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS
-            if (!continuing && info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE) return@addOnCompleteListener
-            if (!continuing && info.installStatus() in listOf(InstallStatus.DOWNLOADING, InstallStatus.PENDING, InstallStatus.INSTALLING)) return@addOnCompleteListener
-            val version = info.availableVersionCode()
-            val elapsed = System.currentTimeMillis() - prefs.getLong("later", 0)
-            val mode = updateMode(
-                continuing, info.updatePriority(),
-                info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE),
-                info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE),
-                version == prefs.getInt("version", -1) && elapsed in 0L until TimeUnit.DAYS.toMillis(3)
-            ) ?: return@addOnCompleteListener
-            offeredVersion = version
-            launching = runCatching {
-                manager.startUpdateFlowForResult(info, launcher, AppUpdateOptions.newBuilder(mode).build())
-            }.getOrDefault(false)
+        val info = try {
+            manager.checkPlay()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Log.w("PlayUpdates", "Play service unavailable")
+            null
         }
+        // Navigating back from a feature is not a new app opening.
+        checkedResume = resume
+        if (info == null) return@LaunchedEffect
+        if (launching || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        downloaded = info.installStatus() == InstallStatus.DOWNLOADED
+        if (downloaded) return@LaunchedEffect
+        val continuing = info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS
+        if (!continuing && info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE) return@LaunchedEffect
+        if (!continuing && info.installStatus() in listOf(
+                InstallStatus.DOWNLOADING, InstallStatus.PENDING, InstallStatus.INSTALLING
+            )) return@LaunchedEffect
+        val version = info.availableVersionCode()
+        val mode = updateMode(
+            continuing, info.updatePriority(),
+            info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE),
+            info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE),
+            version == offeredVersion
+        ) ?: return@LaunchedEffect
+        launching = runCatching {
+            manager.startUpdateFlowForResult(info, launcher, AppUpdateOptions.newBuilder(mode).build())
+        }.getOrDefault(false)
+        if (launching) offeredVersion = version
+        else Log.w("PlayUpdates", "Play did not start the update flow")
     }
     if (downloaded && !deferred && canPrompt) {
         val theme = LocalAdaptiveTheme.current

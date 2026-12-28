@@ -217,8 +217,9 @@ open class MainActivity : ComponentActivity() {
 
                     var showLegalOnOnboarding by rememberSaveable { mutableStateOf(false) }
                     var legalTabOnOnboarding by rememberSaveable { mutableStateOf(0) }
+                    var shellReady by remember(activePartitionKey, isMainAppActive) { mutableStateOf(false) }
 
-                    Box(
+                    com.tunemind.app.ui.components.StudioWindowHost(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color(0xFF07020F))
@@ -262,7 +263,7 @@ open class MainActivity : ComponentActivity() {
                             key(activePartitionKey) {
                                 TuneMindMainShell(
                                     activity = this@MainActivity,
-                                    splashFinished = !showBrandSplash,
+                                    onPromptReady = { shellReady = it },
                                     activePartitionKey = activePartitionKey,
                                     authSession = authSession,
                                     pendingRecoveryBundleFlow = pendingRecoveryBundleFlow,
@@ -280,6 +281,11 @@ open class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        Box(Modifier.align(Alignment.BottomCenter)) {
+                            val ready = if (isMainAppActive) shellReady else !showLegalOnOnboarding
+                            PlayUpdates(this@MainActivity, !showBrandSplash && ready &&
+                                !com.tunemind.app.ui.components.hasStudioWindow())
+                        }
                         if (showBrandSplash) {
                             com.tunemind.app.ui.components.TuneMindSplashOverlay(
                                 onFinished = { showBrandSplash = false }
@@ -307,7 +313,7 @@ open class MainActivity : ComponentActivity() {
     @Composable
     private fun TuneMindMainShell(
         activity: ComponentActivity,
-        splashFinished: Boolean,
+        onPromptReady: (Boolean) -> Unit,
         activePartitionKey: String,
         authSession: com.tunemind.app.data.auth.TuneMindUserSession,
         pendingRecoveryBundleFlow: kotlinx.coroutines.flow.MutableStateFlow<Bundle?>,
@@ -1615,6 +1621,11 @@ open class MainActivity : ComponentActivity() {
                 showAgentGuideSheet ||
                 showWelcomeTour
 
+            val baseVisible = !hasOverlayOpen && !showPaywallSheet &&
+                !(showPremiumWelcomeDialog && billingState.hasActivePremiumAccess) &&
+                activeListeningStudioTab == null && activeWrapStoryPeriod == null
+            SideEffect { onPromptReady(baseVisible && !realtimeState.isSessionActive) }
+
             fun finishViewingStats() {
                 showStatsScreen = false
                 coroutineScope.launch {
@@ -1673,8 +1684,8 @@ open class MainActivity : ComponentActivity() {
                     state = pagerState,
                     beyondViewportPageCount = 1,
                     key = { it },
-                    userScrollEnabled = flowDestination == null,
-                    modifier = Modifier.fillMaxSize().placeWhenVisible(flowDestination == null)
+                    userScrollEnabled = baseVisible,
+                    modifier = Modifier.fillMaxSize().placeWhenVisible(baseVisible)
                 ) { page ->
                     when (page) {
                         0 -> {
@@ -1792,6 +1803,17 @@ open class MainActivity : ComponentActivity() {
                             val useRealtimeUi = realtimeState.isSessionActive ||
                                 realtimeState.phase == com.tunemind.app.domain.voice.RealtimePhase.ERROR
                             PulseAgentScreen(
+                                listenerFeedback = {
+                                    if (authSession.isSupabaseAuthenticated) {
+                                        com.tunemind.app.ui.feedback.ListenerInvitation(
+                                            authSession.userId, listeningStats.totalVerifiedPlays,
+                                            baseVisible && pagerState.settledPage == 1 && !pagerState.isScrollInProgress &&
+                                                !realtimeState.isSessionActive && !useRealtimeUi &&
+                                                realtimeState.phase != com.tunemind.app.domain.voice.RealtimePhase.CONNECTING &&
+                                                agentState == com.tunemind.app.domain.voice.AgentState.IDLE
+                                        )
+                                    }
+                                },
                                 agentState = if (useRealtimeUi) realtimeState.toLegacyAgentState() else agentState,
                                 satietyPercentage = agentSatiety,
                                 currentTrackName = effectiveGlobalTitle,
@@ -1968,7 +1990,7 @@ open class MainActivity : ComponentActivity() {
 
                 // Centered Floating Glass Pill Dock (Consistently visible across all 3 pager tabs)
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = !showAgentCompanionScreen && flowDestination == null,
+                    visible = baseVisible,
                     enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it },
                     exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it },
                     modifier = Modifier.align(Alignment.BottomCenter)
@@ -2073,13 +2095,7 @@ open class MainActivity : ComponentActivity() {
                 // Network Connectivity & Feedback are docked cleanly together at BottomCenter below
                 var upgradeBannerDismissedForSession by remember { mutableStateOf(false) }
                 val canShowInlineUpgradeBanner = !billingState.aiOpenAccess && !upgradeBannerDismissedForSession &&
-                    !showAgentCompanionScreen &&
-                    !showSettingsScreen &&
-                    !showSubscriptionManagementScreen &&
-                    !showNotificationsScreen &&
-                    !showPaywallSheet &&
-                    !showNowPlayingScreen &&
-                    flowDestination == null
+                    baseVisible
                 com.tunemind.app.ui.components.TuneMindUpgradePromptBanner(
                     billingState = billingState,
                     visible = canShowInlineUpgradeBanner,
@@ -2400,9 +2416,9 @@ open class MainActivity : ComponentActivity() {
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .placeWhenVisible(flowDestination == null)
+                            .placeWhenVisible(baseVisible)
                             .navigationBarsPadding()
-                            .padding(bottom = if (hasOverlayOpen) 16.dp else 86.dp)
+                            .padding(bottom = 86.dp)
                     )
                 }
 
@@ -2716,7 +2732,7 @@ open class MainActivity : ComponentActivity() {
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 92.dp),
+                        .padding(start = 14.dp, end = 14.dp, bottom = if (baseVisible) 92.dp else 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -2747,17 +2763,13 @@ open class MainActivity : ComponentActivity() {
                         }
                     )
 
-                    com.tunemind.app.ui.components.NetworkConnectivityBanner(
+                    if (baseVisible) com.tunemind.app.ui.components.NetworkConnectivityBanner(
                         onRetrySync = {
                             vm.refreshCrossAppIntelligence()
                         }
                     )
                 }
-                Box(Modifier.align(Alignment.BottomCenter)) {
-                    PlayUpdates(this@MainActivity, splashFinished && !hasOverlayOpen &&
-                        !showPaywallSheet && activeListeningStudioTab == null && activeWrapStoryPeriod == null &&
-                        !realtimeState.isSessionActive && !showPremiumWelcomeDialog)
-                }
+
             }
         }
     }
