@@ -28,8 +28,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        size: [compact, large]
-    runs-on: macos-15
+        include:
+          - size: compact
+            runner: macos-15-intel
+          - size: large
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     defaults:
       run:
