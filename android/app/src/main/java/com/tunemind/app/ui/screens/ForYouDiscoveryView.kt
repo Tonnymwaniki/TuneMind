@@ -308,6 +308,7 @@ private fun WildcardCard(
         revealFailed = false
         try {
             val result = ForYouWildcardClient.load(context, reveal, region)
+            if (reveal && result?.status == "revealed" && card?.status != "revealed") com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.wildcard_revealed)
             if (result != null || !reveal) card = result else revealFailed = true
         } catch (cancelled: CancellationException) {
             throw cancelled

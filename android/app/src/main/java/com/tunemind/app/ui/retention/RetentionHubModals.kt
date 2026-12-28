@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
@@ -142,18 +141,7 @@ private fun currentUserId(context: android.content.Context): String =
 private fun buildPermissionHealthInsights(context: Context): List<DailyInsight> {
     val alerts = mutableListOf<DailyInsight>()
     val hasNotif = com.tunemind.app.util.PermissionUtils.hasNotificationListenerPermission(context)
-    if (!hasNotif) {
-        alerts += DailyInsight(
-            templateId = "health_permission_notif",
-            eyebrow = "ACTION NEEDED · PERMISSION",
-            headline = "Music tracking is paused",
-            body = "Grant Notification Access so TuneMind can automatically record songs from Spotify, YouTube Music & Boomplay.",
-            metricValue = "Enable",
-            accentHex = "#EF4444",
-            relevanceScore = 120.0,
-            actionTarget = "perm_notification"
-        )
-    } else {
+    if (hasNotif) {
         val observerRunning = com.tunemind.app.service.TuneMindListenerService.isConnected ||
             com.tunemind.app.service.TuneMindListenerService.ensureObserverRunning(context)?.isStarted == true
         if (!observerRunning) {
@@ -170,22 +158,6 @@ private fun buildPermissionHealthInsights(context: Context): List<DailyInsight> 
         }
     }
 
-    val batteryIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
-    } else true
-    if (!batteryIgnored) {
-        alerts += DailyInsight(
-            templateId = "health_permission_battery",
-            eyebrow = "BACKGROUND TRACKING",
-            headline = "Allow unrestricted battery",
-            body = "Keep TuneMind unrestricted in battery settings so plays are never missed when your screen is off.",
-            metricValue = "Fix",
-            accentHex = "#F59E0B",
-            relevanceScore = 105.0,
-            actionTarget = "perm_battery"
-        )
-    }
     return alerts
 }
 

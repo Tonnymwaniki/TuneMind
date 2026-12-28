@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 enum class OnboardingStep {
     WELCOME,
     AUTH_LOGIN,
-    PERMISSIONS,
     COMPLETE
 }
 
@@ -43,7 +42,6 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun evaluateInitialStep(): OnboardingStep {
         val session = authSessionManager.sessionFlow.value
-        val app = getApplication<Application>()
         val hasExplicitAccount = session.primaryProvider == "GOOGLE" || session.primaryProvider == "EMAIL"
         if (alwaysShowAuthFirstOnLaunch && !authCompletedForThisLaunch) {
             return OnboardingStep.AUTH_LOGIN
@@ -51,15 +49,7 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
         if (!session.isLoggedIn || !hasExplicitAccount || !session.hasCompletedAccountOnboarding) {
             return OnboardingStep.AUTH_LOGIN
         }
-        return permissionStep(app)
-    }
-
-    private fun permissionStep(app: Application) = if (ListeningSetup.completed(app))
-        OnboardingStep.COMPLETE else OnboardingStep.PERMISSIONS
-
-    fun finishPermissions() {
-        ListeningSetup.finish(getApplication())
-        _currentStep.value = OnboardingStep.COMPLETE
+        return OnboardingStep.COMPLETE
     }
 
     /**
@@ -74,7 +64,7 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
         onSplashFinishedAutoRoute()
     }
 
-    fun proceedFromAuthToPermissions() {
+    fun finishAuthentication() {
         authCompletedForThisLaunch = true
         authSessionManager.markAccountOnboardingCompleted()
         val app = getApplication<Application>()
@@ -83,7 +73,7 @@ class OnboardingViewModel(application: Application) : AndroidViewModel(applicati
                 SupabaseIntelligenceSyncManager.restoreUserAccountSnapshotFromCloud(app, force = true)
             }
         }
-        _currentStep.value = permissionStep(app)
+        _currentStep.value = OnboardingStep.COMPLETE
     }
 
     fun resetToWelcome() {

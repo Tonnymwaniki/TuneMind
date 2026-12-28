@@ -79,7 +79,13 @@ open class MainActivity : ComponentActivity() {
     private val pendingPricingReasonFlow =
         kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
+    private val pendingPulse = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
     private fun captureRecoveryIntent(intent: Intent?) {
+        intent?.getStringExtra(com.tunemind.app.widget.MorningPulse.EXTRA)?.let {
+            pendingPulse.value = it
+            intent.removeExtra(com.tunemind.app.widget.MorningPulse.EXTRA)
+        }
         if (intent?.getBooleanExtra(com.tunemind.app.provider.MusicPlayerAutoLauncher.EXTRA_OPEN_VOICE_ORB, false) == true) {
             pendingOpenVoiceOrbFlow.value = true
             intent.removeExtra(com.tunemind.app.provider.MusicPlayerAutoLauncher.EXTRA_OPEN_VOICE_ORB)
@@ -111,6 +117,7 @@ open class MainActivity : ComponentActivity() {
 
         super.onCreate(savedInstanceState)
         AppHolder.context = applicationContext
+        ProductAnalytics.foregroundCreated(applicationContext)
         captureRecoveryIntent(intent)
 
         var isInitializationComplete by mutableStateOf(false)
@@ -172,6 +179,7 @@ open class MainActivity : ComponentActivity() {
                     }
                     val authSession by authSessionManager.sessionFlow.collectAsState()
                     val activePartitionKey by authSessionManager.activePartitionKeyFlow.collectAsState()
+                    LaunchedEffect(authSession.userId, authSession.isSupabaseAuthenticated) { ProductAnalytics.resume(context) }
 
                     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                     DisposableEffect(lifecycleOwner) {
@@ -189,8 +197,7 @@ open class MainActivity : ComponentActivity() {
                     }
 
                     var hasCompletedLaunchStartFlow by rememberSaveable {
-                        mutableStateOf(authSession.hasCompletedStartFlow &&
-                            com.tunemind.app.ui.onboarding.ListeningSetup.completed(context))
+                        mutableStateOf(authSession.hasCompletedStartFlow)
                     }
                     var hasPassedLaunchOnboardingGate by rememberSaveable {
                         mutableStateOf(!ALWAYS_SHOW_ONBOARDING_AFTER_SPLASH_FOR_TESTING)
@@ -230,6 +237,7 @@ open class MainActivity : ComponentActivity() {
                                         isSplashFinished = !showBrandSplash,
                                         onComplete = {
                                             authSessionManager.markStartFlowCompleted()
+                                            com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.onboarding_completed)
                                             authSessionManager.refreshSessionState()
                                             hasPassedLaunchOnboardingGate = true
                                             hasCompletedLaunchStartFlow = true
@@ -254,6 +262,7 @@ open class MainActivity : ComponentActivity() {
                             key(activePartitionKey) {
                                 TuneMindMainShell(
                                     activity = this@MainActivity,
+                                    splashFinished = !showBrandSplash,
                                     activePartitionKey = activePartitionKey,
                                     authSession = authSession,
                                     pendingRecoveryBundleFlow = pendingRecoveryBundleFlow,
@@ -298,6 +307,7 @@ open class MainActivity : ComponentActivity() {
     @Composable
     private fun TuneMindMainShell(
         activity: ComponentActivity,
+        splashFinished: Boolean,
         activePartitionKey: String,
         authSession: com.tunemind.app.data.auth.TuneMindUserSession,
         pendingRecoveryBundleFlow: kotlinx.coroutines.flow.MutableStateFlow<Bundle?>,
@@ -378,7 +388,7 @@ open class MainActivity : ComponentActivity() {
         var showAgentGuideSheet by remember { mutableStateOf(false) }
         var activeGuideSection by remember { mutableStateOf<com.tunemind.app.ui.components.TuneMindGuideSection?>(null) }
         var showWelcomeTour by remember(activePartitionKey) {
-            mutableStateOf(!playerPrefs.getBoolean("completed_welcome_tour", false))
+            mutableStateOf(false) // The optional guide stays available from Settings.
         }
         var currentPagerPage by remember { mutableStateOf(1) }
 
@@ -1239,6 +1249,49 @@ open class MainActivity : ComponentActivity() {
         val pendingOpenNotifications by pendingOpenNotificationsFlow.collectAsState()
         val pendingOpenVoiceOrb by pendingOpenVoiceOrbFlow.collectAsState()
         val pendingOpenPricing by pendingOpenPricingFlow.collectAsState()
+        val pulseRoute by pendingPulse.collectAsState()
+        var pulseRange by remember { mutableStateOf(false) }
+        var pulseArtists by remember { mutableStateOf(false) }
+        LaunchedEffect(activePartitionKey, themePreferences) {
+            com.tunemind.app.widget.MorningPulse.refresh(context)
+        }
+        LaunchedEffect(pulseRoute) {
+            val target = pulseRoute ?: return@LaunchedEffect
+            val route = target.substringBefore('@')
+            pendingPulse.value = null
+            if (route == "home") return@LaunchedEffect
+            showSettingsScreen = false
+            showProfileScreen = false
+            showNotificationsScreen = false
+            showStatsScreen = false
+            showNowPlayingScreen = false
+            showSearchScreen = false
+            showPlaylistsScreen = false
+            showMusicProfileScreen = false
+            showWeeklyReportScreen = false
+            showHearingScreen = false
+            showSupportScreen = false
+            showLegalScreen = false
+            showRoadmapScreen = false
+            flowDestination = null
+            activeListeningStudioTab = null
+            activeWrapStoryPeriod = null
+            pulseRange = false
+            pulseArtists = false
+            when (route) {
+                "vault" -> requestedScreenPage = 0
+                "memory" -> flowDestination = FlowOverviewDestination.TIME_MACHINE
+                else -> {
+                    val date = if (route.startsWith("date:")) route.substringAfter(':') else target.substringAfter('@')
+                    activeListeningStudioDate = runCatching { java.time.LocalDate.parse(date) }.getOrNull()
+                    pulseRange = route == "week"
+                    pulseArtists = route == "artists"
+                    activeListeningStudioTab = if (route == "songs" || pulseArtists)
+                        com.tunemind.app.ui.screens.ListeningStudioTab.RANKINGS
+                    else com.tunemind.app.ui.screens.ListeningStudioTab.ACTIVITY
+                }
+            }
+        }
 
         LaunchedEffect(pendingOpenPricing) {
             if (pendingOpenPricing) {
@@ -1626,6 +1679,7 @@ open class MainActivity : ComponentActivity() {
                     when (page) {
                         0 -> {
                             DopamineVaultScreen(
+                                visibleForAnalytics = pagerState.settledPage == 0,
                                 recentTracks = combinedRecentTracks,
                                 vaultTracks = vaultState,
                                 nowPlayingTitle = effectiveGlobalTitle,
@@ -1833,6 +1887,7 @@ open class MainActivity : ComponentActivity() {
                                 onOpenOverviewDestination = { destination ->
                                     flowDestination = destination
                                     if (destination == FlowOverviewDestination.TIME_MACHINE) coroutineScope.launch {
+                                        com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.time_machine_viewed)
                                         com.tunemind.app.domain.retention.RetentionAnalyticsClient.track(
                                             context, "time_machine_opened", "flow_overview"
                                         )
@@ -2133,6 +2188,7 @@ open class MainActivity : ComponentActivity() {
 
                 // Fullscreen Cross-App Listening Stats Overlay
                 if (showStatsScreen) {
+                    androidx.compose.runtime.LaunchedEffect(Unit) { com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.stats_viewed) }
                     com.tunemind.app.ui.screens.StatsScreen(
                         vm = vm,
                         onBack = ::finishViewingStats,
@@ -2228,17 +2284,23 @@ open class MainActivity : ComponentActivity() {
 
                 // Independent Full-Screen Listening Studio (no Dialog — zero underlying screen peek)
                 activeListeningStudioTab?.let { studioTab ->
+                    key(studioTab, activeListeningStudioDate, pulseRange, pulseArtists) {
                     com.tunemind.app.ui.screens.ListeningStudio(
                         initialTab = studioTab,
                         onClose = {
                             activeListeningStudioTab = null
+                            pulseRange = false
+                            pulseArtists = false
                             activeListeningStudioDate = null
                         },
                         vm = vm,
                         onPlay = ::playAnyTrack,
                         useDialog = false,
-                        initialDate = activeListeningStudioDate
+                        initialDate = activeListeningStudioDate,
+                        rollingWeek = pulseRange,
+                        startWithArtists = pulseArtists
                     )
+                    }
                 }
 
                 // Independent Full-Screen Sunday / Monthly / Yearly Wrap Story (no Dialog — zero underlying screen peek)
@@ -2581,6 +2643,7 @@ open class MainActivity : ComponentActivity() {
                 }
 
                 if (showSubscriptionManagementScreen) {
+                    androidx.compose.runtime.LaunchedEffect(Unit) { com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.subscription_viewed) }
                     com.tunemind.app.ui.screens.SubscriptionManagementScreen(
                         billingState = billingState,
                         signedIn = authSession.isSupabaseAuthenticated,
@@ -2612,6 +2675,7 @@ open class MainActivity : ComponentActivity() {
                 }
 
                 if (showPaywallSheet) {
+                    androidx.compose.runtime.LaunchedEffect(Unit) { com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.subscription_viewed) }
                     com.tunemind.app.ui.components.PremiumAccessPage(
                         billingState = billingState,
                         signedIn = authSession.isSupabaseAuthenticated,
@@ -2689,6 +2753,11 @@ open class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+                Box(Modifier.align(Alignment.BottomCenter)) {
+                    PlayUpdates(this@MainActivity, splashFinished && !hasOverlayOpen &&
+                        !showPaywallSheet && activeListeningStudioTab == null && activeWrapStoryPeriod == null &&
+                        !realtimeState.isSessionActive && !showPremiumWelcomeDialog)
+                }
             }
         }
     }
@@ -2701,6 +2770,7 @@ open class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        ProductAnalytics.resume(applicationContext)
         com.tunemind.app.provider.MusicPlayerAutoLauncher.cancelReturnNotification(this)
         lifecycleScope.launch(Dispatchers.IO) {
             forceRebindListener(this@MainActivity)

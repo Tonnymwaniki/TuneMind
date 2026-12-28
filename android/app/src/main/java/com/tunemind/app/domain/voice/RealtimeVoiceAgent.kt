@@ -456,6 +456,7 @@ class RealtimeVoiceAgent(context: Context) {
                                 "configured" -> {
                                     if (providerConfigured) return
                                     providerConfigured = true
+                                    com.tunemind.app.ProductAnalytics.track(appContext, com.tunemind.app.ProductAnalytics.Event.voice_started)
                                     providerReadyJob?.cancel()
                                     providerReadyJob = null
                                     phoneAudioViaRelay = event.optBoolean("phone_audio")
@@ -800,6 +801,7 @@ class RealtimeVoiceAgent(context: Context) {
     }
 
     private fun stopOmniWithError(message: String) {
+        com.tunemind.app.ProductAnalytics.track(appContext, com.tunemind.app.ProductAnalytics.Event.voice_failed)
         stopSessionInternal(RealtimePhase.ERROR, message, message)
     }
 

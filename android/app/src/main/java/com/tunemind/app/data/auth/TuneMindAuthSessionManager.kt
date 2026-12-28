@@ -18,6 +18,9 @@ import androidx.credentials.exceptions.GetCredentialProviderConfigurationExcepti
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.security.crypto.EncryptedSharedPreferences
+import com.tunemind.app.ConfirmationPending
+import com.tunemind.app.EmailOutcome
+import com.tunemind.app.emailOutcome
 import androidx.security.crypto.MasterKey
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -853,14 +856,16 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
                     val accessToken = json.optString("access_token", "")
                     val refreshToken = json.optString("refresh_token", "")
                     val userObj = json.optJSONObject("user") ?: json
-                    val uid = userObj.optString("id").ifBlank { "supa_${cleanEmail.lowercase().hashCode()}" }
+                    val uid = userObj.optString("id").trim()
                     val meta = userObj.optJSONObject("user_metadata")
                     val resolvedName = meta?.optString("full_name")?.takeIf { it.isNotBlank() } ?: cleanName
 
-                    if (isSignUp && accessToken.isBlank()) {
-                        return@withContext Result.failure(
-                            IllegalStateException("Verification email sent to $cleanEmail. Confirm your inbox, then log in.")
+                    when (emailOutcome(isSignUp, uid, accessToken, refreshToken)) {
+                        EmailOutcome.Pending -> return@withContext Result.failure(ConfirmationPending())
+                        EmailOutcome.Invalid -> return@withContext Result.failure(
+                            IllegalStateException("Sign-in did not finish. Check your connection and try again.")
                         )
+                        EmailOutcome.Session -> Unit
                     }
 
                     TuneMindAccountStorage.activateAccount(appContext, uid, cleanEmail)
@@ -901,8 +906,10 @@ class TuneMindAuthSessionManager private constructor(context: Context) {
                     return@withContext Result.success(_sessionFlow.value)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Supabase Email Auth network error: ${e.message}")
-                return@withContext Result.failure(e)
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                return@withContext Result.failure(IllegalStateException(
+                    "Could not finish sign-in. Check your connection and try again."
+                ))
             }
         }
 

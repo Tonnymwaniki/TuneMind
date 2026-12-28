@@ -106,6 +106,9 @@ interface ListeningHistoryDao {
     @Query("SELECT COUNT(*) FROM listening_history WHERE was_skipped = 0")
     suspend fun countedPlays(): Long
 
+    @Query("SELECT * FROM listening_history WHERE was_skipped = 0 AND played_at_ms < :endMs ORDER BY played_at_ms DESC LIMIT 1")
+    suspend fun lastCountedBefore(endMs: Long): CrossAppPlayLogEntity?
+
     @Query("SELECT DISTINCT source_package FROM listening_history WHERE source_package <> '' ORDER BY source_package")
     suspend fun sources(): List<String>
 

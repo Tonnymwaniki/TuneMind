@@ -88,6 +88,7 @@ fun StatsScreen(
     var inspectedTrack by remember { mutableStateOf<UnifiedTrackStats?>(null) }
     var listeningStudio by remember { mutableStateOf<ListeningStudioTab?>(null) }
     var openWrapStory by remember { mutableStateOf(false) }
+    if (stats.totalVerifiedPlays >= 10) com.tunemind.app.widget.PulseInvitation()
 
     LaunchedEffect(Unit) {
         vm.refreshLiveListeningStatsNow()

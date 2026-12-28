@@ -138,6 +138,11 @@ object WrapPublicShareClient {
         shareSlug: String? = null,
         campaignId: String? = null,
     ) = withContext(Dispatchers.IO) {
+        when (eventType) {
+            "wrap_opened" -> com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.wrap_viewed)
+            "sharesheet_opened" -> com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.wrap_share_sheet)
+            "public_wrap_published" -> com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.wrap_shared)
+        }
         runCatching {
             val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
             val body = JSONObject().apply {

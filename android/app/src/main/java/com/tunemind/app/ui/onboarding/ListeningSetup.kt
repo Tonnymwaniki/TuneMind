@@ -33,8 +33,16 @@ import kotlinx.coroutines.withContext
 /** Android grants belong to this installation. Never restore completion from an account. */
 internal object ListeningSetup {
     private fun prefs(context: Context) = context.getSharedPreferences("device_setup", Context.MODE_PRIVATE)
+    fun confirmed(context: Context) = prefs(context).getBoolean("autostart_self_reported", false)
+    fun confirm(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("autostart_self_reported", value).apply()
     fun completed(context: Context) = prefs(context).getBoolean("listening_reviewed_v1", false)
-    fun finish(context: Context) = prefs(context).edit().putBoolean("listening_reviewed_v1", true).apply()
+    var revision by mutableIntStateOf(0)
+        private set
+    fun finish(context: Context) {
+        prefs(context).edit().putBoolean("listening_reviewed_v1", true).apply()
+        revision++
+    }
 }
 
 internal data class SetupStatus(
@@ -70,8 +78,7 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
     var requested by rememberSaveable { mutableStateOf("") }
     var blocked by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var openedAutostart by rememberSaveable { mutableStateOf(false) }
-    var confirmed by rememberSaveable { mutableStateOf(false) }
-    var showWarning by rememberSaveable { mutableStateOf(false) }
+    var confirmed by remember { mutableStateOf(ListeningSetup.confirmed(context)) }
     var refresh by remember { mutableIntStateOf(0) }
     val xiaomi = PermissionUtils.hasXiaomiAutostart
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -112,15 +119,17 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
         }
     }
 
-    val warning = status.trackingWarning(xiaomi, confirmed)
+    val health = status.health(xiaomi, confirmed)
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
-            Text("Set up TuneMind", color = theme.primaryText, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("Listening setup", color = theme.primaryText, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            Text("Choose what TuneMind can access. You can change these choices in Settings.",
+            Text("Choose what to allow. You can change your mind in Settings.",
                 color = theme.secondaryText, fontSize = 15.sp, lineHeight = 21.sp)
             Spacer(Modifier.height(24.dp))
-            Text("Listening history", color = theme.primaryAccent, fontWeight = FontWeight.SemiBold)
+            Text("Listening health  ·  ${health.done} of ${health.total}", color = theme.primaryAccent, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            HealthMeter(health)
             AccessRow("Music detection", "Allow notification access to identify songs from music players, even when TuneMind is closed. Titles, artists and play times are saved on this phone and synced to your account.",
                 status.detection) { PermissionUtils.openNotificationListenerSettings(context) }
             AccessRow("Background battery use", "Find TuneMind in battery settings and allow unrestricted use to reduce gaps when the screen is off.",
@@ -130,9 +139,12 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
                     false, if (confirmed) "Review" else "Open") {
                     openedAutostart = PermissionUtils.openBackgroundLaunch(context)
                 }
-                if (openedAutostart) {
+                if (openedAutostart || confirmed) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
+                        Checkbox(checked = confirmed, onCheckedChange = {
+                            confirmed = it
+                            ListeningSetup.confirm(context, it)
+                        })
                         Text("I enabled autostart for TuneMind", color = theme.primaryText, fontSize = 14.sp)
                     }
                 }
@@ -144,7 +156,8 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(22.dp))
-            Text("Optional features", color = theme.primaryAccent, fontWeight = FontWeight.SemiBold)
+            Text("Optional features  ·  ${4 - status.optionalMissing} of 4", color = theme.primaryAccent, fontWeight = FontWeight.SemiBold)
+            Text("These do not affect music detection.", color = theme.secondaryText, fontSize = 13.sp)
             val audio = PermissionUtils.audioStoragePermissionName()
             AccessRow("Phone Audio", "Find and play music files stored on this phone.", status.audio,
                 if (audio in blocked) "Settings" else "Allow") { request(audio) }
@@ -160,15 +173,28 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
             }
             AccessRow("Return from Spotify", "Display over other apps lets TuneMind return to the foreground after starting playback in Spotify.",
                 status.overlay, "Review") { PermissionUtils.openOverlayPermissionSettings(context) }
+            var analytics by remember { mutableStateOf(com.tunemind.app.ProductAnalytics.enabled(context)) }
+            LaunchedEffect(analytics) {
+                if (analytics) com.tunemind.app.ProductAnalytics.track(context,
+                    com.tunemind.app.ProductAnalytics.Event.permissions_explained)
+            }
+            LaunchedEffect(analytics, status.detection) {
+                if (analytics && status.detection) com.tunemind.app.ProductAnalytics.track(context,
+                    com.tunemind.app.ProductAnalytics.Event.permissions_granted)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Optional analytics", color = theme.primaryAccent, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = analytics, onCheckedChange = {
+                    com.tunemind.app.ProductAnalytics.choose(context, it)
+                    analytics = com.tunemind.app.ProductAnalytics.enabled(context)
+                })
+                Text("Share optional usage, setup, music detection status, device and subscription analytics with PostHog (US). No music history, audio or chat text. Change anytime in Settings.", color = theme.primaryText, fontSize = 14.sp)
+            }
         }
-        if (showWarning && warning != null) {
-            Text(warning, color = theme.primaryText, fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp))
-        }
-        Button(onClick = {
-            if (warning != null && !showWarning) showWarning = true else onFinish()
-        }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(min = 52.dp),
+        Button(onClick = onFinish, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(min = 52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.primaryText, contentColor = theme.cardSurface)) {
-            Text(if (warning != null && showWarning) "Continue with current settings" else "Continue")
+            Text(if (health.complete) "Done" else "Keep current settings")
         }
     }
 }

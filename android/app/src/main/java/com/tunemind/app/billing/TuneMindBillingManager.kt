@@ -434,8 +434,13 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 )
             }
             val checkout = flow.setProductDetailsParamsList(listOf(params.build())).build()
+            when (productId) {
+                "tunemind_pro" -> com.tunemind.app.ProductAnalytics.track(activity, com.tunemind.app.ProductAnalytics.Event.pro_attempt)
+                "tunemind_ultra" -> com.tunemind.app.ProductAnalytics.track(activity, com.tunemind.app.ProductAnalytics.Event.ultra_attempt)
+            }
             val result = withContext(Dispatchers.Main) { billingClient.launchBillingFlow(activity, checkout) }
             if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+                com.tunemind.app.ProductAnalytics.track(activity, com.tunemind.app.ProductAnalytics.Event.checkout_failed)
                 val message = if (result.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED)
                     "Google Play already has this purchase. Tap Restore purchases."
                 else "Google Play checkout could not open. Try again."

@@ -71,7 +71,9 @@ fun ListeningStudio(
     recordingLabel: String? = null,
     onPlay: ((String, String, String?, String) -> Unit)? = null,
     useDialog: Boolean = true,
-    initialDate: LocalDate? = null
+    initialDate: LocalDate? = null,
+    rollingWeek: Boolean = false,
+    startWithArtists: Boolean = false
 ) {
     val context = LocalContext.current
     val account by TuneMindAuthSessionManager.getInstance(context).activePartitionKeyFlow.collectAsState()
@@ -85,7 +87,7 @@ fun ListeningStudio(
 
     if (useDialog) {
         StudioFeatureWindow(onClose) {
-            ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay, initialDate)
+            ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay, initialDate, rollingWeek, startWithArtists)
         }
     } else {
         val theme = LocalAdaptiveTheme.current
@@ -95,7 +97,7 @@ fun ListeningStudio(
                 .fillMaxSize()
                 .background(theme.primaryBackground)
         ) {
-            ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay, initialDate)
+            ListeningStudioContent(dao, initialTab, onClose, vm, recording, recordingLabel, onPlay, initialDate, rollingWeek, startWithArtists)
         }
     }
 }
@@ -109,7 +111,9 @@ private fun ListeningStudioContent(
     recording: String,
     recordingLabel: String?,
     onPlay: ((String, String, String?, String) -> Unit)?,
-    initialDate: LocalDate?
+    initialDate: LocalDate?,
+    rollingWeek: Boolean,
+    startWithArtists: Boolean
 ) {
     val context = LocalContext.current
     val theme = LocalAdaptiveTheme.current
@@ -121,19 +125,21 @@ private fun ListeningStudioContent(
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     var period by rememberSaveable(initialDate?.toString()) {
         mutableStateOf(when {
+            rollingWeek -> ListeningPeriod.CUSTOM
             initialDate != null -> ListeningPeriod.DAY
             recording.isEmpty() && initialTab != ListeningStudioTab.HISTORY -> ListeningPeriod.WEEK
             else -> ListeningPeriod.HISTORY
         })
     }
     var date by rememberSaveable(initialDate?.toString()) { mutableStateOf((initialDate ?: today).toString()) }
-    var from by rememberSaveable { mutableStateOf(today.minusDays(6).toString()) }
-    var to by rememberSaveable { mutableStateOf(today.toString()) }
+    val rangeEnd = if (rollingWeek) initialDate ?: today else today
+    var from by rememberSaveable { mutableStateOf(rangeEnd.minusDays(6).toString()) }
+    var to by rememberSaveable { mutableStateOf(rangeEnd.toString()) }
     var pickRange by remember { mutableStateOf(false) }
     var source by rememberSaveable { mutableStateOf("") }
     var sources by remember { mutableStateOf(emptyList<String>()) }
     var sourceMenu by remember { mutableStateOf(false) }
-    var dimension by rememberSaveable { mutableStateOf("songs") }
+    var dimension by rememberSaveable { mutableStateOf(if (startWithArtists) "artists" else "songs") }
     var byTime by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var groupKind by rememberSaveable { mutableStateOf("") }
@@ -155,6 +161,7 @@ private fun ListeningStudioContent(
     var editing by remember { mutableStateOf<CrossAppPlayLogEntity?>(null) }
     var dataOpen by remember { mutableStateOf(false) }
     var widgetOpen by remember { mutableStateOf(false) }
+    var previewPulse by remember { mutableStateOf(false) }
     var milestonesEnabled by remember { mutableStateOf(WeeklyShareDropWorker.milestonesEnabled(context)) }
     var tasteOpen by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<ListeningImportPreview?>(null) }
@@ -629,9 +636,11 @@ private fun ListeningStudioContent(
         period = ListeningPeriod.CUSTOM
         pickRange = false
     }
-    if (widgetOpen) {
+    if (previewPulse) com.tunemind.app.widget.PulsePreview { previewPulse = false }
+    if (widgetOpen && !previewPulse) {
         StudioFeaturePage("Home-screen widget", onBack = { widgetOpen = false }) {
             Text("Choose the listening detail visible on your home screen.", color = theme.secondaryText)
+            TextButton(onClick = { previewPulse = true }) { Text("TuneMind Pulse · Every morning") }
             ListeningWidgetType.entries.forEach { type ->
                 ListItem(
                     headlineContent = { Text(type.label) },

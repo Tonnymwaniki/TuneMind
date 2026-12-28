@@ -1,0 +1,20 @@
+package com.tunemind.app
+
+import com.google.android.play.core.install.model.AppUpdateType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class PlayUpdatesTest {
+    @Test fun normalUpdatesAreFlexibleOnly() {
+        assertEquals(AppUpdateType.FLEXIBLE, updateMode(false, 2, true, true, false))
+        assertNull(updateMode(false, 2, true, false, false))
+        assertNull(updateMode(false, 2, true, true, true))
+    }
+
+    @Test fun criticalAndInProgressUpdates() {
+        assertEquals(AppUpdateType.IMMEDIATE, updateMode(false, 5, true, true, false))
+        assertEquals(AppUpdateType.FLEXIBLE, updateMode(false, 5, false, true, false))
+        assertEquals(AppUpdateType.IMMEDIATE, updateMode(true, 5, true, false, true))
+    }
+}

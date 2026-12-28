@@ -94,6 +94,7 @@ fun UniversalSongMemoryProfileSheet(
     val theme = LocalAdaptiveTheme.current
     val reducedMotion = rememberReducedMotion()
     val entryAccent = remember(target.recordingId, target.title, target.artist) { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(target) { com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.song_card_opened) }
     LaunchedEffect(entryAccent, reducedMotion) {
         if (reducedMotion) entryAccent.snapTo(1f)
         else entryAccent.animateTo(1f, tween(TuneMindMotion.durationMediumMs))

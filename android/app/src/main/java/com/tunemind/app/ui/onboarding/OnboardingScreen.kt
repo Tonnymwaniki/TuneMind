@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -149,10 +150,9 @@ fun OnboardingScreen(
                         session = session,
                         authManager = authManager,
                         onOpenLegal = onOpenLegal,
-                        onContinue = { viewModel.proceedFromAuthToPermissions() }
+                        onContinue = { viewModel.finishAuthentication() }
                     )
                 }
-                OnboardingStep.PERMISSIONS -> ListeningSetupScreen(onFinish = viewModel::finishPermissions)
                 OnboardingStep.COMPLETE -> Unit
             }
         }
@@ -174,6 +174,12 @@ private fun AuthFlowContainer(
     val savedAccounts by authManager.savedAccountsFlow.collectAsState()
     val remoteAuthError by authManager.lastAuthErrorFlow.collectAsState()
 
+    val diagnostics = remember { com.tunemind.app.ProductAnalytics.diagnostics(context) }
+    val enterApp = {
+        if (!com.tunemind.app.ProductAnalytics.enabled(context)) diagnostics.enteredApp()
+        onContinue()
+    }
+    var shareSetup by remember { mutableStateOf(false) }
     var subScreen by remember { mutableStateOf(AuthSubScreen.WELCOME) }
     var ageConfirmed by remember { mutableStateOf(false) }
     var termsConsentChecked by remember { mutableStateOf(false) }
@@ -201,13 +207,15 @@ private fun AuthFlowContainer(
     LaunchedEffect(session.lastAuthCompletedAtMs, awaitingGoogleOAuthCallback) {
         if (awaitingGoogleOAuthCallback && session.lastAuthCompletedAtMs > googleLaunchStartedAtMs) {
             awaitingGoogleOAuthCallback = false
-            onContinue()
+            diagnostics.finish(true)
+            enterApp()
         }
     }
 
     LaunchedEffect(remoteAuthError) {
         if (!remoteAuthError.isNullOrBlank()) {
             awaitingGoogleOAuthCallback = false
+            diagnostics.finish(false)
             authError = remoteAuthError
         }
     }
@@ -224,6 +232,7 @@ private fun AuthFlowContainer(
                         authManager.lastAuthErrorFlow.value.isNullOrBlank()
                     ) {
                         awaitingGoogleOAuthCallback = false
+                        diagnostics.finish(false, cancelled = true)
                         authInfoNotice = "Google sign-in didn't finish. You can try again or use email."
                     }
                 }
@@ -240,29 +249,36 @@ private fun AuthFlowContainer(
         authError = null
         authInfoNotice = null
         authManager.clearLastAuthError()
+        diagnostics.start(true)
         if (authManager.isSupabaseConfigured()) {
             scope.launch {
                 isNativeGoogleSigningIn = true
                 val outcome = authManager.signInWithNativeGoogleCredentialManager(context)
                 isNativeGoogleSigningIn = false
                 when (outcome) {
-                    is NativeGoogleSignInOutcome.Success -> onContinue()
-                    is NativeGoogleSignInOutcome.Cancelled -> Unit
+                    is NativeGoogleSignInOutcome.Success -> {
+                        diagnostics.finish(true)
+                        enterApp()
+                    }
+                    is NativeGoogleSignInOutcome.Cancelled -> diagnostics.finish(false, cancelled = true)
                     is NativeGoogleSignInOutcome.FallbackToBrowser -> {
                         googleLaunchStartedAtMs = System.currentTimeMillis()
                         val launched = authManager.launchGoogleLogin(context)
                         if (launched) {
                             awaitingGoogleOAuthCallback = true
                         } else {
+                            diagnostics.finish(false)
                             authError = "Unable to open Google sign-in. Try again or use email."
                         }
                     }
                     is NativeGoogleSignInOutcome.Failed -> {
+                        diagnostics.finish(false)
                         authError = outcome.message
                     }
                 }
             }
         } else {
+            diagnostics.finish(false)
             authError = "Google sign-in is unavailable. Use email to continue."
         }
     }
@@ -294,6 +310,7 @@ private fun AuthFlowContainer(
         isSubmitting = true
         focusManager.clearFocus()
         scope.launch {
+            if (isSignUp) diagnostics.start(false)
             val res = authManager.signInOrSignUpWithEmail(
                 email = cleanEmail,
                 password = passwordInput,
@@ -301,11 +318,12 @@ private fun AuthFlowContainer(
                 isSignUp = isSignUp
             )
             isSubmitting = false
+            if (isSignUp) diagnostics.finish(res.isSuccess, cancelled = res.exceptionOrNull() is com.tunemind.app.ConfirmationPending)
             res.onSuccess {
-                onContinue()
+                enterApp()
             }.onFailure { err ->
                 val msg = err.message ?: "Could not complete request."
-                if (msg.contains("Verification email sent", ignoreCase = true)) {
+                if (err is com.tunemind.app.ConfirmationPending) {
                     authInfoNotice = msg
                     subScreen = AuthSubScreen.LOG_IN
                 } else {
@@ -336,6 +354,32 @@ private fun AuthFlowContainer(
         }
     }
 
+    var storyDone by rememberSaveable { mutableStateOf(false) }
+    val firstVisit = savedAccounts.isEmpty() && remoteAuthError.isNullOrBlank()
+    val changeSharing: (Boolean) -> Unit = { value ->
+        shareSetup = value
+        com.tunemind.app.ProductAnalytics.chooseDiagnostics(diagnostics, value)
+    }
+    if (firstVisit && !storyDone && subScreen == AuthSubScreen.WELCOME) {
+        ListeningStory(
+            onFinish = { storyDone = true },
+            onSolved = { diagnostics.previewSolved() },
+            privacy = {
+                var expanded by remember { mutableStateOf(false) }
+                if (com.tunemind.app.BuildConfig.POSTHOG_PROJECT_TOKEN.isNotBlank()) {
+                    if (expanded) StudioCheckboxRow(shareSetup, changeSharing,
+                        "Optional: share preview and sign-up steps with PostHog (US) this session. No email or music.")
+                    else TextButton(onClick = { expanded = true }) {
+                        Text(if (shareSetup) "Analytics on · Manage" else "Privacy options", color = theme.secondaryText)
+                    }
+                }
+            }
+        )
+        return
+    }
+    BackHandler(enabled = firstVisit && subScreen == AuthSubScreen.WELCOME && !googleBusy) {
+        storyDone = false
+    }
     AnimatedContent(
         targetState = subScreen,
         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
@@ -343,68 +387,46 @@ private fun AuthFlowContainer(
     ) { screen ->
         when (screen) {
             AuthSubScreen.WELCOME -> {
+                BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.Center) {
+                val screenHeight = maxHeight
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = screenHeight)
                         .padding(horizontal = 24.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Calm dark studio brand center
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(theme.cardSurface.copy(alpha = 0.85f))
-                                .border(1.dp, StudioAuthTokens.SubtleFieldBorder, RoundedCornerShape(18.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_tunemind_logo),
-                                contentDescription = "TuneMind",
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(13.dp)),
-                                contentScale = ContentScale.Fit
-                            )
+                    Row(Modifier.fillMaxWidth().padding(top = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Image(painterResource(R.drawable.ic_tunemind_logo), null,
+                            Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)))
+                        Text("TuneMind", Modifier.weight(1f).padding(start = 10.dp),
+                            color = theme.primaryText, fontWeight = FontWeight.Bold, fontSize = 21.sp)
+                        if (savedAccounts.isEmpty()) {
+                            TextButton(enabled = !googleBusy && !isSubmitting, onClick = { subScreen = AuthSubScreen.LOG_IN }) {
+                                Text("Sign in", color = theme.primaryAccent)
+                            }
                         }
-
-                        Spacer(modifier = Modifier.height(22.dp))
-
-                        Text(
-                            text = "TuneMind",
-                            color = theme.primaryText,
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.4).sp
-                        )
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Text(
-                            text = "Your personal listening memory across every music player.",
-                            color = theme.secondaryText,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
                     }
-
-                    // Bottom thumb-zone auth actions
+                    if (savedAccounts.isEmpty()) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(vertical = 16.dp)) {
+                            EmberStage(false, Modifier.fillMaxWidth().height((screenHeight * .31f).coerceIn(140.dp, 310.dp)))
+                            Text("Your turn.", color = theme.primaryText, fontSize = 34.sp,
+                                fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
+                            Text("Sign in, then enable music detection to start your own listening history.",
+                                Modifier.padding(horizontal = 16.dp, vertical = 10.dp), textAlign = TextAlign.Center,
+                                color = theme.secondaryText, fontSize = 16.sp, lineHeight = 23.sp)
+                        }
+                    } else {
+                        Text("Welcome back", Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                            color = theme.primaryText, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    }
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 20.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -445,7 +467,7 @@ private fun AuthFlowContainer(
                                             val result = authManager.switchToAccount(primarySaved)
                                             isSwitchingSavedAccount = false
                                             if (result.isSuccess) {
-                                                onContinue()
+                                                enterApp()
                                             } else {
                                                 val errMsg = result.exceptionOrNull()?.message.orEmpty()
                                                 if (errMsg.contains("connection", ignoreCase = true)) {
@@ -523,8 +545,13 @@ private fun AuthFlowContainer(
                             StudioStatusBanner(message = authInfoNotice!!, isError = false)
                         }
 
-                        // Primary CTA: Create account
+                        StudioGoogleButton(
+                            busy = googleBusy,
+                            onClick = { startGoogleSignIn() }
+                        )
+                        // Email is available on phones without Google Play services.
                         Button(
+                            enabled = !googleBusy && !isSubmitting,
                             onClick = {
                                 authError = null
                                 authInfoNotice = null
@@ -532,7 +559,7 @@ private fun AuthFlowContainer(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
+                                .heightIn(min = 52.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = StudioAuthTokens.PrimaryButtonBg,
@@ -540,22 +567,25 @@ private fun AuthFlowContainer(
                             )
                         ) {
                             Text(
-                                text = "Create account",
+                                text = "Create account with email",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
 
-                        // Secondary CTA: Continue with Google
-                        StudioGoogleButton(
-                            busy = googleBusy,
-                            onClick = { startGoogleSignIn() }
-                        )
+                        if (com.tunemind.app.BuildConfig.POSTHOG_PROJECT_TOKEN.isNotBlank() && savedAccounts.isEmpty()) {
+                            StudioCheckboxRow(
+                                checked = shareSetup,
+                                onCheckedChange = changeSharing,
+                                text = "Optional: share opening, preview and sign-up steps for this session with PostHog (US). No email or music."
+                            )
+                        }
 
                         if (awaitingGoogleOAuthCallback) {
                             TextButton(
                                 onClick = {
                                     awaitingGoogleOAuthCallback = false
+                                    diagnostics.finish(false, cancelled = true)
                                     authInfoNotice = "Google sign-in canceled. You can try again anytime."
                                 }
                             ) {
@@ -568,8 +598,8 @@ private fun AuthFlowContainer(
                             }
                         }
 
-                        // Clean Log In switch
-                        Row(
+                        // Returning accounts can also choose another login.
+                        if (savedAccounts.isNotEmpty()) Row(
                             modifier = Modifier
                                 .padding(top = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
@@ -625,6 +655,7 @@ private fun AuthFlowContainer(
                             )
                         }
                     }
+                }
                 }
             }
 
@@ -934,7 +965,7 @@ private fun StudioEmailAuthScreen(
                 enabled = !isSubmitting && !googleBusy,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .heightIn(min = 52.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = StudioAuthTokens.PrimaryButtonBg,
@@ -1040,7 +1071,7 @@ private fun StudioGoogleButton(
         enabled = enabled && !busy,
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp),
+            .heightIn(min = 52.dp),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, StudioAuthTokens.SubtleFieldBorder),
         colors = ButtonDefaults.outlinedButtonColors(

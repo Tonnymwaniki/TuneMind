@@ -167,6 +167,16 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <receiver android:name=".widget.MorningPulse" android:exported="false" android:label="TuneMind Pulse">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/morning_pulse_info" />
+        </receiver>
+
         <receiver android:name=".widget.ListeningWidget" android:exported="false" android:label="@string/listening_widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

@@ -357,7 +357,7 @@ fun PulseAgentScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    com.tunemind.app.ui.onboarding.ListeningHealthPrompt()
 
                 // Centered Hero + Premium SoftGlass "Ask Chat" Portal
                 Column(

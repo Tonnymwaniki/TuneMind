@@ -75,6 +75,7 @@ fun SettingsScreen(
 
     var showResetSheet by remember { mutableStateOf(false) }
     var showListeningHealth by remember { mutableStateOf(false) }
+    var showPulse by remember { mutableStateOf(false) }
 
     val isBatteryIgnored by vm.isBatteryOptimizationIgnored.collectAsState()
     val audioFocusBehavior by vm.audioFocusBehavior.collectAsState()
@@ -83,6 +84,16 @@ fun SettingsScreen(
         com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state
     }.collectAsState()
 
+    var showPermissions by remember { mutableStateOf(false) }
+    if (showPermissions) {
+        val close = {
+            com.tunemind.app.ui.onboarding.ListeningSetup.finish(context)
+            showPermissions = false
+        }
+        com.tunemind.app.ui.components.StudioFeatureWindow(onBack = close) {
+            com.tunemind.app.ui.onboarding.ListeningSetupScreen(onFinish = close)
+        }
+    }
     var hasNotificationAccess by remember { mutableStateOf(com.tunemind.app.util.PermissionUtils.hasNotificationListenerPermission(context)) }
     var hasAudioPermission by remember { mutableStateOf(com.tunemind.app.util.PermissionUtils.hasAudioStoragePermission(context)) }
     var hasMicPermission by remember { mutableStateOf(PermissionUtils.hasMicrophonePermission(context)) }
@@ -234,9 +245,14 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
+            StudioDestinationRow("TuneMind Pulse", subtitle = "Morning recap on your home screen", onClick = { showPulse = true })
+            Spacer(Modifier.height(16.dp))
+
             // 2. Permissions (Open-Canvas Section)
             Column(modifier = Modifier.fillMaxWidth()) {
                 StudioSectionHeader(title = "Permissions")
+                StudioDestinationRow("Listening setup", onClick = { showPermissions = true },
+                    subtitle = "Review progress and optional access")
                 Spacer(modifier = Modifier.height(6.dp))
                 StudioHairlineDivider()
 
@@ -452,6 +468,16 @@ fun SettingsScreen(
                     com.tunemind.app.domain.voice.AgentSettingsStore.setLateNightComfortEnabled(context, it)
                 }
             )
+            var shareUsage by remember(showPermissions) { mutableStateOf(com.tunemind.app.ProductAnalytics.enabled(context)) }
+            SettingsSwitchRow(
+                title = "Optional analytics",
+                description = "Share usage, setup, music detection status, device details and subscription activity with PostHog (US). No songs, audio or chat text. Paused in Private Session.",
+                checked = shareUsage,
+                onCheckedChange = {
+                    com.tunemind.app.ProductAnalytics.choose(context, it)
+                    shareUsage = com.tunemind.app.ProductAnalytics.enabled(context)
+                }
+            )
             StudioHairlineDivider()
 
             SettingsSwitchRow(
@@ -509,6 +535,7 @@ fun SettingsScreen(
         }
     }
 
+    if (showPulse) com.tunemind.app.widget.PulsePreview { showPulse = false }
     if (showListeningHealth) {
         com.tunemind.app.ui.health.ListeningHealthDialog(
             onDismiss = {

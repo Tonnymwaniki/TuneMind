@@ -615,6 +615,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                     trackId = session.trackId
                 )
                 if (shouldIncrementCount) {
+                    com.tunemind.app.ProductAnalytics.firstRecordedPlay(appContext)
                     com.tunemind.app.data.supabase.SupabaseIntelligenceSyncManager
                         .triggerRelationalTrackCardsSyncAsync(appContext)
                 }

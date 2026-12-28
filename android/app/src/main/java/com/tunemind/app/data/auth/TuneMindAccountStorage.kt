@@ -102,6 +102,7 @@ object TuneMindAccountStorage {
         cachedPartitionKey = key
         metaPrefs(appCtx).edit().putString(KEY_ACTIVE_PARTITION, key).apply()
         if (key != previous) runCatching { com.tunemind.app.widget.ListeningWidget.hideForAccountChange(appCtx) }
+        if (key != previous) runCatching { com.tunemind.app.widget.MorningPulse.clear(appCtx) }
         return key
     }
 
@@ -110,6 +111,7 @@ object TuneMindAccountStorage {
         cachedPartitionKey = SIGNED_OUT_PARTITION
         metaPrefs(appCtx).edit().putString(KEY_ACTIVE_PARTITION, SIGNED_OUT_PARTITION).apply()
         runCatching { com.tunemind.app.widget.ListeningWidget.hideForAccountChange(appCtx) }
+        runCatching { com.tunemind.app.widget.MorningPulse.clear(appCtx) }
         return SIGNED_OUT_PARTITION
     }
 

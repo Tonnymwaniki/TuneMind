@@ -248,6 +248,7 @@ object AgentSettingsStore {
         }
         prefs(context).edit().putBoolean(KEY_PRIVATE_SESSION, enabled).apply()
         _privateSessionEnabled.value = enabled
+        com.tunemind.app.ProductAnalytics.resume(context)
     }
 
     fun isMergeDuplicatePlaysEnabled(context: Context): Boolean {

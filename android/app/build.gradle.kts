@@ -21,6 +21,7 @@ if (localPropsFile.exists()) {
 
 val dotEnvProps = Properties()
 val envCandidates = listOf(
+    rootProject.file("../.env.posthog.local"),
     rootProject.file("../.env.local"),
     rootProject.file("../.env"),
     rootProject.file("../env/.env.local"),
@@ -101,8 +102,11 @@ android {
         applicationId = "com.tunemind.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.0.2"
+        val projectToken = System.getenv("POSTHOG_PROJECT_TOKEN") ?: dotEnvProps.getProperty("POSTHOG_PROJECT_TOKEN", "")
+        require(projectToken.isBlank() || projectToken.matches(Regex("phc_[A-Za-z0-9_-]+")))
+        buildConfigField("String", "POSTHOG_PROJECT_TOKEN", "\"$projectToken\"")
+        versionCode = 13
+        versionName = "1.0.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -156,6 +160,7 @@ android {
 }
 
 dependencies {
+    implementation("com.posthog:posthog-android:4.5.0")
     implementation(libs.androidx.core.ktx)
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.android.installreferrer:installreferrer:2.2")
@@ -197,6 +202,7 @@ dependencies {
     implementation("com.alphacephei:vosk-android:0.3.75@aar")
     implementation(libs.play.billing.ktx)
     implementation(libs.play.review)
+    implementation("com.google.android.play:app-update:2.1.0")
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.googleid)

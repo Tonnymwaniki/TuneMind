@@ -434,6 +434,9 @@ fun RhythmDnaScreen(
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                             contentPadding = PaddingValues(top = 6.dp, bottom = 124.dp)
                         ) {
+                            item(key = "listening_setup") {
+                                com.tunemind.app.ui.onboarding.ListeningHealthPrompt(showOptional = true)
+                            }
                             if (dailyInsightsEnabled) item(key = "overview_daily_intelligence") {
                                 val today = java.time.Instant.ofEpochMilli(clockEpochMs)
                                     .atZone(java.time.ZoneId.systemDefault()).toLocalDate()

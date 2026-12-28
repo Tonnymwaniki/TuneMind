@@ -102,6 +102,7 @@ data class DopamineSongItem(
 
 @Composable
 fun DopamineVaultScreen(
+    visibleForAnalytics: Boolean = false,
     recentTracks: List<TrackMemoryEntry>,
     vaultTracks: List<VaultTrack>,
     nowPlayingTitle: String?,
@@ -177,6 +178,16 @@ fun DopamineVaultScreen(
     var activeSyncSong by remember { mutableStateOf<DopamineSongItem?>(null) }
     var activeForYouInspectRec by remember { mutableStateOf<AiRecommendationEntity?>(null) }
     var showManualPickerSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(visibleForAnalytics) {
+        if (visibleForAnalytics) com.tunemind.app.ProductAnalytics.track(vaultContext, com.tunemind.app.ProductAnalytics.Event.vault_viewed)
+    }
+    LaunchedEffect(visibleForAnalytics, selectedTab) {
+        if (visibleForAnalytics) com.tunemind.app.ProductAnalytics.track(vaultContext, when (selectedTab) {
+            0 -> com.tunemind.app.ProductAnalytics.Event.fresh_viewed
+            1 -> com.tunemind.app.ProductAnalytics.Event.resting_viewed
+            else -> com.tunemind.app.ProductAnalytics.Event.for_you_viewed
+        })
+    }
 
     LaunchedEffect(selectedTab, hasProAccess) {
         onTickVaultLifecycle()

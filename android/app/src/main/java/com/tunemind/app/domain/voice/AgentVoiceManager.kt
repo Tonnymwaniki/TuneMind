@@ -4169,6 +4169,7 @@ class AgentVoiceManager(
         val cleaned = userText.trim()
         if (cleaned.isBlank() || chatTurn != null) return
         val turn = ChatTurn(chatOwner, _activeChatThreadIdFlow.value, regenerate)
+        com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.research_requested)
         val historyWindow = _chatMessagesFlow.value.dropLast(1).takeLast(10)
         chatTurn = turn
         _chatResponding.value = true

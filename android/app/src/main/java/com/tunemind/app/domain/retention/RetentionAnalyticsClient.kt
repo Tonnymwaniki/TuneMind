@@ -22,6 +22,7 @@ object RetentionAnalyticsClient {
         surface: String? = null,
         metadataTag: String? = null,
     ) = withContext(Dispatchers.IO) {
+        if (eventType == "recommendation_feedback") com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.recommendation_feedback)
         runCatching {
             val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
             val body = JSONObject().apply {
