@@ -34,7 +34,8 @@ final class JourneyTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.7)
             let png = XCUIScreen.main.screenshot().pngRepresentation
             // Keep a plain PNG copy in the test runner's own sandbox for non-Xcode reviewers.
-            let folder = URL.documentDirectory.appending(path: "TuneMindReview")
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let folder = documents.appendingPathComponent("TuneMindReview", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? png.write(to: folder.appending(path: name + ".png"), options: .atomic)
             let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
