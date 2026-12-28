@@ -54,6 +54,7 @@ jobs:
         run: |
           set -eo pipefail
           udid=$(python3 scripts/simulator.py '${{ matrix.size }}')
+          echo "SIMULATOR_ID=$udid" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$udid" -b
           if [[ '${{ matrix.size }}' == 'large' ]]; then
             xcrun simctl ui "$udid" content_size extra-extra-large
@@ -61,6 +62,16 @@ jobs:
           xcodebuild -project TuneMind.xcodeproj -scheme TuneMind -configuration Debug \
             -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
             -resultBundlePath "$PWD/Tests.xcresult" test | tee xcode.log
+      - name: Collect full-resolution Simulator screenshots
+        if: always() && env.SIMULATOR_ID != ''
+        run: python3 scripts/screenshots.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.size }}
+          path: ios/screenshots/*.png
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

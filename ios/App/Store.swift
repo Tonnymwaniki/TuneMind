@@ -57,6 +57,17 @@ final class Store: ObservableObject {
     init(api: API? = Configuration.bundled().map { API(config: $0) },
          session: Session? = nil, disk: Disk = Disk(),
          save: @escaping (Session?) throws -> Void = Credentials().save) {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["TM_REVIEW_LIBRARY"] != nil {
+            let endpoint = URL(string: "https://example.invalid")!
+            self.api = ProcessInfo.processInfo.environment["TM_REVIEW_ACCOUNT"] == nil ? nil :
+                API(config: Configuration(api: endpoint, auth: endpoint, key: "ui-test"),
+                    send: { _ in throw Problem.unavailable })
+            self.disk = Disk(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+            self.saveSession = { _ in }
+            return
+        }
+        #endif
         self.api = api
         self.disk = disk
         self.session = session
@@ -66,6 +77,19 @@ final class Store: ObservableObject {
     func start() {
         guard !ready else { return }
         do {
+            #if DEBUG && targetEnvironment(simulator)
+            // XCUITest supplies a transient journal. Never inspect the user's cache or Keychain.
+            let environment = ProcessInfo.processInfo.environment
+            if let fixture = environment["TM_REVIEW_LIBRARY"] {
+                display(try JSONDecoder().decode(Library.self, from: Data(fixture.utf8)))
+                if let identity = environment["TM_REVIEW_SESSION"] {
+                    session = try JSONDecoder().decode(Session.self, from: Data(identity.utf8))
+                    welcomed = true
+                }
+                ready = true
+                return
+            }
+            #endif
             let stored = try credentials.load()
             let snapshot = try disk.read(stored?.user.id)
             session = stored
