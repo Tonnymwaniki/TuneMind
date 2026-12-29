@@ -77,7 +77,7 @@ internal fun PremiumAccessPage(
     var checking by remember { mutableStateOf(false) }
     var refreshFeedback by remember { mutableStateOf<String?>(null) }
 
-    val isSubscribed = billingState.hasActivePremiumAccess
+    val isSubscribed = billingState.hasPaidAccess
     val isUltra = isSubscribed && billingState.tier == TuneMindTier.ULTRA
     val isPro = isSubscribed && billingState.tier == TuneMindTier.PRO
 
@@ -104,6 +104,7 @@ internal fun PremiumAccessPage(
 
     val headline = when {
         !signedIn -> "Sign in to unlock TuneMind AI"
+        billingState.hasReviewerAccess -> "Complimentary Ultra access"
         isUltra -> "You're on TuneMind Ultra"
         isPro -> "Upgrade for more AI usage"
         !billingState.premiumAiEnabled -> "TuneMind AI is opening soon"
@@ -112,6 +113,7 @@ internal fun PremiumAccessPage(
 
     val subtitle = when {
         !signedIn -> "Sign in to link your subscription to your TuneMind account."
+        billingState.hasReviewerAccess -> "Reviewer access expires automatically. Google Play subscriptions are separate."
         isPro -> "Switch to Ultra anytime for 2.4× more monthly Voice minutes and Research Chat."
         isUltra -> "Your account has full access to our highest monthly AI allowance."
         else -> "Listening stats, Song Cards, Vault & Wraps stay free forever."
@@ -131,7 +133,8 @@ internal fun PremiumAccessPage(
                             try {
                                 val updated = onCheckAccess()
                                 refreshFeedback = when {
-                                    updated.hasActivePremiumAccess ->
+                                    updated.hasReviewerAccess -> "Complimentary Ultra reviewer access is active."
+                                    updated.hasPaidAccess ->
                                         "${if (updated.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"} is active."
                                     else -> "No active membership found yet."
                                 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.tunemind.app.domain.voice.AgentSettingsStore
 import com.tunemind.app.service.NotificationAccess
 import com.tunemind.app.service.TuneMindListenerService
@@ -407,10 +408,29 @@ open class MainActivity : ComponentActivity() {
         val kidsModeEnabled by AgentSettingsStore.kidsModeEnabled.collectAsState()
         val tuneMindPlaylists by vm.tuneMindPlaylists.collectAsState()
         val playbackLaunchFeedback by vm.playbackLaunchFeedback.collectAsState()
-        val billingState by vm.billingState.collectAsState()
-        var premiumExpired by remember(billingState.premiumAccessUntilMs) { mutableStateOf(false) }
-        LaunchedEffect(billingState.premiumAccessUntilMs) {
-            val remaining = billingState.premiumAccessUntilMs - System.currentTimeMillis()
+        val snapshot by vm.billingState.collectAsState()
+        val billingState = if (snapshot.entitlementOwner.isNotEmpty() &&
+            snapshot.entitlementOwner != authSession.userId) com.tunemind.app.billing.BillingUiState() else snapshot
+        val reviewer = billingState.reviewer
+        LaunchedEffect(reviewer?.id, authSession.userId, lifecycleOwner) {
+            if (reviewer == null || reviewer.owner != authSession.userId) return@LaunchedEffect
+            var first = true
+            lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                val manager = com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
+                if (first) {
+                    first = false
+                    kotlinx.coroutines.delay(60_000L)
+                }
+                while (manager.state.value.reviewer?.id == reviewer.id) {
+                    manager.refreshEntitlementFromBackend()
+                    kotlinx.coroutines.delay(60_000L)
+                }
+            }
+        }
+        val accessUntil = maxOf(billingState.premiumAccessUntilMs, reviewer?.refreshByMs ?: 0L)
+        var premiumExpired by remember(accessUntil) { mutableStateOf(false) }
+        LaunchedEffect(accessUntil) {
+            val remaining = accessUntil - System.currentTimeMillis()
             if (remaining > 0) kotlinx.coroutines.delay(remaining)
             premiumExpired = true
         }
@@ -434,13 +454,13 @@ open class MainActivity : ComponentActivity() {
             authSession.isSupabaseAuthenticated,
             authSession.userId,
             billingState.entitlementConfirmed,
-            billingState.hasActivePremiumAccess,
+            billingState.hasPaidAccess,
             billingState.tier,
             billingState.premiumAccessUntilMs
         ) {
             if (authSession.isSupabaseAuthenticated &&
                 billingState.entitlementConfirmed &&
-                billingState.hasActivePremiumAccess &&
+                billingState.hasPaidAccess &&
                 billingState.premiumAccessUntilMs > 0L
             ) {
                 val periodKey = "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
@@ -1622,7 +1642,7 @@ open class MainActivity : ComponentActivity() {
                 showWelcomeTour
 
             val baseVisible = !hasOverlayOpen && !showPaywallSheet &&
-                !(showPremiumWelcomeDialog && billingState.hasActivePremiumAccess) &&
+                !(showPremiumWelcomeDialog && billingState.hasPaidAccess) &&
                 activeListeningStudioTab == null && activeWrapStoryPeriod == null
             SideEffect { onPromptReady(baseVisible && !realtimeState.isSessionActive) }
 
@@ -2632,7 +2652,7 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (showPremiumWelcomeDialog && billingState.hasActivePremiumAccess) {
+                if (showPremiumWelcomeDialog && billingState.hasPaidAccess) {
                     val markPremiumWelcomed = {
                         val periodKey = "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
                         playerPrefs.edit().putString("welcomed_premium_period", periodKey).apply()

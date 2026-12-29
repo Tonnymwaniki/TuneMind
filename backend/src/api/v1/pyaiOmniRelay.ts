@@ -222,7 +222,8 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
       if (hosted && !hostedTesting) {
         if (!isPremiumAiEnabled()) { reject('503 Service Unavailable'); return; }
         const entitlement = await SubscriptionEntitlementStore.getEntitlement(user.id);
-        if (!hasActivePremiumAccess(entitlement) || (entitlement.currentPeriodEndMs ?? 0) < Date.now() + SESSION_MS) {
+        const accessEnd = Math.max(entitlement.currentPeriodEndMs ?? 0, entitlement.reviewerGrant?.expiresAtMs ?? 0);
+        if (!hasActivePremiumAccess(entitlement) || accessEnd < Date.now() + SESSION_MS) {
           reject('402 Payment Required');
           return;
         }

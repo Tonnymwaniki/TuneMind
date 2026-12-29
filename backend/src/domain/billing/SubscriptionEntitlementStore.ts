@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { activeReviewerGrant, ReviewerGrant, validReviewerGrant } from './ReviewerAccess';
 import fs from 'fs';
 import path from 'path';
 import { getSupabaseAdminClient } from '../../config/supabase';
@@ -65,6 +66,8 @@ export interface BoostWalletBalance {
 }
 
 export interface UserEntitlementSnapshot {
+  reviewerGrant?: ReviewerGrant | null;
+  effectiveTier?: SubscriptionTier;
   userId: string;
   paywallEnforced: boolean;
   premiumAiEnabled: boolean;
@@ -446,19 +449,24 @@ export class SubscriptionEntitlementStore {
   public static async getEntitlement(userId: string): Promise<UserEntitlementSnapshot> {
     const cleanId = this.normalizeUserId(userId);
     const play = this.isDurableBilling() ? await activePlaySubscription(cleanId) : null;
-    const effectiveTier = play?.tier ?? 'FREE';
-    const limits = this.resolveLimitsForTier(effectiveTier);
+    // Keep tier, plan, expiry and renewal strictly about Play for old clients and revenue reporting.
+    const paidTier = play?.tier ?? 'FREE';
     const usage = this.isDurableBilling() ? await this.readDurableUsage(cleanId) : this.getUsageBucket(cleanId);
     const boostWallet = this.isDurableBilling()
       ? await readDurableBoostBalance(cleanId)
       : this.getBoostWalletBalance(cleanId);
 
+    const reviewerGrant = this.isDurableBilling() && paidTier !== 'ULTRA'
+      ? await activeReviewerGrant(cleanId) : null;
+    const effectiveTier = reviewerGrant ? 'ULTRA' : paidTier;
+    const limits = this.resolveLimitsForTier(effectiveTier);
     return {
       userId: cleanId,
+      reviewerGrant, effectiveTier,
       paywallEnforced: this.isPaywallEnforced(),
       premiumAiEnabled: isPremiumAiEnabled(),
       aiOpenAccess: canUseAiWithoutSubscription(),
-      tier: effectiveTier,
+      tier: paidTier,
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'ULTRA',
       hasUltraAccess: effectiveTier === 'ULTRA',
       isTrial: false,
@@ -541,13 +549,17 @@ export class SubscriptionEntitlementStore {
         : [ent.monthlyDeepResearchLimit, ent.monthlyDeepResearchLimit, ent.monthlyDeepResearchLimit];
 
       let allowedByPlan = false;
-      const paced = await db.rpc('consume_subscription_ai_usage_paced', {
+      const review = ent.reviewerGrant;
+      if (review && !validReviewerGrant(cleanId, review)) throw new Error('Reviewer access expired');
+      const paced = await db.rpc(review ? 'consume_reviewer_ai_usage' : 'consume_subscription_ai_usage_paced', {
+        ...(review ? { p_grant: review.id } : {}),
         p_user: cleanId, p_feature: feature, p_units: units, p_daily: daily,
         p_weekly: weekly, p_monthly: monthly, p_consume: shouldConsume,
       });
       if (!paced.error) {
         allowedByPlan = paced.data === true;
       } else {
+        if (review) throw new Error('Reviewer usage verification unavailable');
         // Safe fallback if migration 014 has not been applied yet
         const legacyFeature = feature === 'voice_sec' ? 'voice' : feature;
         const legacyUnits = feature === 'voice_sec' ? Math.max(1, Math.round(units / 60)) : units;
@@ -569,7 +581,7 @@ export class SubscriptionEntitlementStore {
         };
       }
 
-      if (feature === 'voice' || feature === 'voice_sec' || feature === 'agent') {
+      if (!review && (feature === 'voice' || feature === 'voice_sec' || feature === 'agent')) {
         const boost = await db.rpc('consume_play_boost_usage', {
           p_user: cleanId, p_feature: feature, p_units: units, p_consume: shouldConsume,
         });

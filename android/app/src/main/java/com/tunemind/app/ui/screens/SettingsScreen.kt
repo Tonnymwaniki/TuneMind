@@ -214,6 +214,7 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(14.dp))
 
             val settingsSubSubtitle = when {
+                billingState.hasReviewerAccess -> "Ultra · Complimentary reviewer access"
                 billingState.hasActivePremiumAccess && billingState.tier == com.tunemind.app.billing.TuneMindTier.ULTRA ->
                     "TuneMind Ultra active · Monthly usage & billing"
                 billingState.hasActivePremiumAccess ->

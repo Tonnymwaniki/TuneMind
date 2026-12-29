@@ -1,8 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
+import { validReviewerGrant } from '../domain/billing/ReviewerAccess';
 import { SubscriptionEntitlementStore } from '../domain/billing/SubscriptionEntitlementStore';
 import { canUseAiWithoutSubscription, isHostedAiTesting, isPremiumAiEnabled } from '../config/premiumLaunch';
 
 export function hasActivePremiumAccess(entitlement: Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>): boolean {
+  if (entitlement.effectiveTier === 'ULTRA' && entitlement.hasUltraAccess &&
+      validReviewerGrant(entitlement.userId, entitlement.reviewerGrant)) return true;
   return entitlement.billingSource === 'google_play' &&
     entitlement.verificationMode === 'google_play_v2_verified' &&
     !entitlement.isTrial && entitlement.hasProAccess &&

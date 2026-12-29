@@ -75,6 +75,8 @@ data class BillingUiState(
     val tier: TuneMindTier = TuneMindTier.FREE,
     val paywallEnforced: Boolean = true,
     val entitlementConfirmed: Boolean = false,
+    val entitlementOwner: String = "",
+    val reviewer: ReviewerAccess? = null,
     val hasProAccess: Boolean = false,
     val hasUltraAccess: Boolean = false,
     val isTrial: Boolean = false,
@@ -119,7 +121,11 @@ data class BillingUiState(
     val plans: List<PlayPlanUiModel> = defaultFallbackPlans(),
     val boostPacks: List<PlayBoostPackUiModel> = defaultFallbackBoostPacks(),
 ) {
+    val hasReviewerAccess: Boolean
+        get() = entitlementConfirmed && reviewer?.activeFor(entitlementOwner) == true
     val hasActivePremiumAccess: Boolean
+        get() = hasPaidAccess || hasReviewerAccess
+    val hasPaidAccess: Boolean
         get() = hasProAccess && tier != TuneMindTier.FREE &&
             premiumAccessUntilMs > System.currentTimeMillis()
 
@@ -408,7 +414,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             val params = BillingFlowParams.ProductDetailsParams.newBuilder()
                 .setProductDetails(details).setOfferToken(offer.offerToken)
             val flow = BillingFlowParams.newBuilder().setObfuscatedAccountId(accountId)
-            if (_state.value.hasActivePremiumAccess && current != null) {
+            if (_state.value.hasPaidAccess && current != null) {
                 if (current == productId) {
                     _state.value = _state.value.copy(isLoading = false)
                     return@launch
@@ -680,7 +686,11 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }
     }
 
+    private val refreshSequence = java.util.concurrent.atomic.AtomicLong()
+
     suspend fun refreshEntitlementFromBackend(): BillingUiState = withContext(Dispatchers.IO) {
+        val generation = refreshSequence.incrementAndGet()
+        var accepted = false
         try {
             val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(appContext).trimEnd('/')
             val authMgr = TuneMindAuthSessionManager.getInstance(appContext)
@@ -699,13 +709,20 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 if (resp.isSuccessful && text.isNotBlank() && authMgr.sessionFlow.value.userId == authSession.userId) {
                     val root = JSONObject(text)
                     val entJson = root.optJSONObject("entitlement")
-                    if (entJson != null) {
-                        applyEntitlementJson(entJson)
+                    if (entJson != null && generation == refreshSequence.get() &&
+                        authSession.isSupabaseAuthenticated && entJson.optString("userId") == authSession.userId) {
+                        applyServerSnapshot(entJson, fromBilling = true)
+                        accepted = true
                     }
                 }
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Billing entitlement refresh skipped: ${e.message}")
+            Log.d(TAG, "Billing entitlement refresh unavailable")
+        } finally {
+            if (!accepted && generation == refreshSequence.get()) {
+                val state = _state.value
+                if (state.reviewer != null) _state.compareAndSet(state, state.copy(reviewer = null))
+            }
         }
         _state.value
     }
@@ -714,9 +731,15 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         _state.value = _state.value.copy(statusMessage = "Subscriptions are not yet available.")
     }
 
-    fun applyEntitlementJson(entJson: JSONObject) {
-        val owner = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value.userId
+    fun applyEntitlementJson(entJson: JSONObject) = applyServerSnapshot(entJson, fromBilling = false)
+
+    @Synchronized
+    private fun applyServerSnapshot(entJson: JSONObject, fromBilling: Boolean) {
+        val session = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value
+        if (!session.isSupabaseAuthenticated) return
+        val owner = session.userId
         if (owner.isBlank() || entJson.optString("userId") != owner) return
+        val review = ReviewerAccess.verified(entJson, owner)
         val verifiedPlay = entJson.optString("billingSource") == "google_play" &&
             entJson.optString("verificationMode") == "google_play_v2_verified" &&
             entJson.optLong("currentPeriodEndMs") > System.currentTimeMillis()
@@ -728,6 +751,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }
         val boostJson = entJson.optJSONObject("boostWallet")
         val next = _state.value.copy(
+            entitlementOwner = owner,
+            reviewer = if (fromBilling) review else _state.value.reviewer?.takeIf {
+                it.activeFor(owner) && it.id == review?.id
+            },
             tier = tier,
             playPurchasesEnabled = entJson.optBoolean("playPurchasesEnabled", false),
             billingSource = if (verifiedPlay) "google_play" else "none",
@@ -775,7 +802,9 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             autoRenewing = entJson.optBoolean("autoRenewing", false)
         )
         _state.value = next
-        saveCachedState(next)
+        // Do not persist complimentary access or its higher allowances.
+        if (next.reviewer == null) saveCachedState(next)
+        else userPrefs().edit().remove(KEY_CACHED_ENTITLEMENT).apply()
     }
 
     fun openManageSubscriptionsInPlayStore(activityContext: Context) {

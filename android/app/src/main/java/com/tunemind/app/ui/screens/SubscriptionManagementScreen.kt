@@ -83,7 +83,9 @@ fun SubscriptionManagementScreen(
     val isPro = isSubscribed && billingState.tier == TuneMindTier.PRO
     val isUltra = isSubscribed && billingState.tier == TuneMindTier.ULTRA
 
+    val reviewing = billingState.hasReviewerAccess
     val planTitle = when {
+        reviewing -> "Ultra · Reviewer access"
         isUltra -> "TuneMind Ultra"
         isPro -> "TuneMind Pro"
         else -> "TuneMind Free"
@@ -168,6 +170,15 @@ fun SubscriptionManagementScreen(
             }
 
             val planSubtext = when {
+                reviewing -> {
+                    val ends = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                        .format(Date(billingState.reviewer!!.expiresAtMs))
+                    val paid = if (isPro && formattedDate != null) {
+                        if (billingState.autoRenewing) " Your Google Play Pro plan renews on $formattedDate."
+                        else " Your Google Play Pro plan ends on $formattedDate."
+                    } else ""
+                    "Complimentary access ends $ends. It won’t renew.$paid"
+                }
                 isSubscribed && formattedDate != null ->
                     if (billingState.autoRenewing) "Renews on $formattedDate via Google Play"
                     else "Active until $formattedDate"
@@ -212,7 +223,7 @@ fun SubscriptionManagementScreen(
         if (!showUsageFirst && isSubscribed) SubscriptionAiUsage(billingState, showDaily = false)
 
         // ── 3. UPGRADE TO ULTRA / NEED MORE USAGE (FOR PRO USERS) ──
-        if (isPro) {
+        if (isPro && !reviewing) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -298,7 +309,7 @@ fun SubscriptionManagementScreen(
         val readyBoostPacks = remember(billingState.boostPacks) {
             billingState.boostPacks.filter { it.isPlayProductReady }
         }
-        if (isSubscribed && billingState.playPurchasesEnabled && readyBoostPacks.isNotEmpty()) {
+        if (isSubscribed && !reviewing && billingState.playPurchasesEnabled && readyBoostPacks.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StudioSectionHeader("Buy more usage")
                 Text(
@@ -361,7 +372,7 @@ fun SubscriptionManagementScreen(
                 onClick = onOpenPlans
             )
 
-            if (signedIn) {
+            if (signedIn && (!reviewing || billingState.hasPaidAccess)) {
                 StudioHairlineDivider()
                 StudioDestinationRow(
                     title = "Manage in Google Play",
@@ -389,7 +400,8 @@ fun SubscriptionManagementScreen(
                                 try {
                                     val updated = onRefreshAccess()
                                     feedback = when {
-                                        updated.hasActivePremiumAccess ->
+                                        updated.hasReviewerAccess -> "Complimentary Ultra reviewer access is active."
+                                        updated.hasPaidAccess ->
                                             "${if (updated.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"} verified and up to date."
                                         else -> "Account synced — currently on TuneMind Free."
                                     }

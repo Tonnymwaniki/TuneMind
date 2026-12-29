@@ -40,7 +40,14 @@ class ForYouDailyDropWorker(
                 return@withContext Result.success()
             }
             val billing = com.tunemind.app.billing.TuneMindBillingManager.getInstance(applicationContext)
-            if (!billing.state.value.hasAiFeatureAccess) {
+            // The background worker can start in a cold process. Never use a saved reviewer flag.
+            val auth = TuneMindAuthSessionManager.getInstance(applicationContext)
+            val authSession = auth.sessionFlow.value
+            val access = if (authSession.isSupabaseAuthenticated) billing.refreshEntitlementFromBackend()
+                else billing.state.value
+            if (!access.hasAiFeatureAccess || (!access.aiOpenAccess &&
+                    (!authSession.isSupabaseAuthenticated || access.entitlementOwner != authSession.userId ||
+                        auth.sessionFlow.value.userId != authSession.userId))) {
                 scheduleNextMidnightDrop(applicationContext, replaceExisting = true)
                 return@withContext Result.success()
             }
@@ -164,7 +171,6 @@ class ForYouDailyDropWorker(
 
             val slot = TimeSlot.currentSlot()
             val prefProvider = MusicProviderRegistry.getInstance(applicationContext).getPreferredProviderId()
-            val authSession = TuneMindAuthSessionManager.getInstance(applicationContext).sessionFlow.value
             val spotifyToken = runCatching {
                 if (com.tunemind.app.provider.SpotifyPremiumConnectManager.isConnected(applicationContext)) {
                     com.tunemind.app.provider.SpotifyPremiumConnectManager.refreshAccessTokenIfNeeded(applicationContext)
@@ -179,6 +185,9 @@ class ForYouDailyDropWorker(
                 if (max > 0) (cur.toFloat() / max.toFloat()).coerceIn(0.1f, 1.0f) else null
             }.getOrNull()
 
+            if (auth.sessionFlow.value.userId != authSession.userId || !access.hasAiFeatureAccess) {
+                return@withContext Result.retry()
+            }
             val newRecs = ClaudeReasoningEngine.generateChronoCrateRecommendations(
                 context = applicationContext,
                 recentTracks = recentTracks,

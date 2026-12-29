@@ -824,8 +824,9 @@ class TuneMindVoiceTools(private val host: TuneMindVoiceToolHost) {
                 put("playing_on_other_device", playingOnOtherDevice)
             })
             put("billing_and_trial", JSONObject().apply {
-                put("tier", billing.tier.name)
-                put("has_pro_access", billing.hasProAccess)
+                put("tier", if (billing.hasReviewerAccess) "ULTRA" else billing.tier.name)
+                put("has_pro_access", billing.hasActivePremiumAccess)
+                put("reviewer_access", billing.hasReviewerAccess)
                 put("is_trial", billing.isTrial)
                 put("trial_days_remaining", billing.trialDaysRemaining)
                 put("has_free_trial_offer", billing.plans.any { it.hasFreeTrialOffer })

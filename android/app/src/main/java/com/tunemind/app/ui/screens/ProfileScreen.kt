@@ -464,6 +464,7 @@ fun ProfileScreen(
                 StudioHairlineDivider()
 
                 val subscriptionSubtitle = when {
+                    billingState.hasReviewerAccess -> "Ultra · Complimentary reviewer access"
                     billingState.hasActivePremiumAccess && billingState.tier == com.tunemind.app.billing.TuneMindTier.ULTRA ->
                         "TuneMind Ultra · View monthly usage & billing"
                     billingState.hasActivePremiumAccess ->
