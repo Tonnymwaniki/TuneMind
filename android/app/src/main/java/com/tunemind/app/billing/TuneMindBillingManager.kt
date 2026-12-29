@@ -24,6 +24,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -117,10 +122,18 @@ data class BillingUiState(
     val autoRenewing: Boolean = false,
     val isLoading: Boolean = false,
     val isPlayBillingReady: Boolean = false,
+    val checkingPrices: Boolean = false,
     val statusMessage: String? = null,
     val plans: List<PlayPlanUiModel> = defaultFallbackPlans(),
     val boostPacks: List<PlayBoostPackUiModel> = defaultFallbackBoostPacks(),
 ) {
+    internal val hasAllPrices: Boolean
+        get() = isPlayBillingReady && plans.isNotEmpty() && plans.all { it.isPlayProductReady }
+
+    internal fun disconnectedFromPlay() = copy(
+        isPlayBillingReady = false, plans = defaultFallbackPlans(), boostPacks = defaultFallbackBoostPacks()
+    )
+
     val hasReviewerAccess: Boolean
         get() = entitlementConfirmed && reviewer?.activeFor(entitlementOwner) == true
     val hasActivePremiumAccess: Boolean
@@ -193,6 +206,13 @@ fun defaultFallbackPlans(): List<PlayPlanUiModel> = listOf(
     )
 }
 
+internal suspend fun refreshPlayPrices(fetch: () -> Unit, awaitComplete: suspend (Long) -> Boolean) {
+    for (timeout in listOf(2500L, 5000L, 10000L)) {
+        fetch()
+        if (awaitComplete(timeout)) return
+    }
+}
+
 /** Connects the monthly Play catalog to TuneMind's verified backend entitlements. */
 class TuneMindBillingManager private constructor(context: Context) : PurchasesUpdatedListener {
 
@@ -210,6 +230,9 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     val state: StateFlow<BillingUiState> = _state.asStateFlow()
 
     fun reloadForActiveAccount() {
+        catalogGeneration.incrementAndGet()
+        subsDetailsMap = emptyMap()
+        inAppDetailsMap = emptyMap()
         activePurchases = emptyList()
         _state.value = loadCachedState()
         scope.launch {
@@ -245,6 +268,31 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             .build()
     }
 
+    private val catalogGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val refreshRequests = MutableStateFlow(0L)
+
+    // Called only while a subscription screen is resumed. Leaving it cancels the retries.
+    suspend fun watchPlayPrices() {
+        refreshRequests.collectLatest {
+            try {
+                _state.update { it.copy(checkingPrices = true) }
+                refreshPlayPrices(
+                    fetch = { if (billingClient.isReady) queryPlayProducts() else ensurePlayConnection() },
+                    awaitComplete = { timeout ->
+                        withTimeoutOrNull(timeout) { state.first { it.hasAllPrices } } != null
+                    }
+                )
+            } finally {
+                _state.update { it.copy(checkingPrices = false) }
+            }
+        }
+    }
+
+    suspend fun refreshSubscription(): BillingUiState {
+        refreshRequests.update { it + 1 }
+        return refreshEntitlementFromBackend()
+    }
+
     fun initialize() {
         ensurePlayConnection()
         scope.launch {
@@ -269,7 +317,8 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 override fun onBillingSetupFinished(result: BillingResult) {
                     isConnecting = false
                     val ready = result.responseCode == BillingClient.BillingResponseCode.OK
-                    _state.value = _state.value.copy(isPlayBillingReady = ready)
+                    _state.update { it.copy(isPlayBillingReady = ready) }
+                    if (!ready) Log.w(TAG, "Play setup code=${result.responseCode}")
                     if (ready) {
                         queryPlayProducts()
                         queryAndRestoreActivePurchases(silent = true)
@@ -279,7 +328,12 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
                 override fun onBillingServiceDisconnected() {
                     isConnecting = false
-                    _state.value = _state.value.copy(isPlayBillingReady = false)
+                    catalogGeneration.incrementAndGet()
+                    subsDetailsMap = emptyMap()
+                    inAppDetailsMap = emptyMap()
+                    val previous = _state.value
+                    _state.update { it.disconnectedFromPlay() }
+                    if (!previous.checkingPrices && previous.isPlayBillingReady) refreshRequests.update { it + 1 }
                 }
             })
         }.onFailure {
@@ -290,7 +344,8 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     private fun queryPlayProducts() {
         if (!billingClient.isReady) return
 
-        // 1. Subscriptions (Pro & Ultra Monthly/Yearly)
+        val generation = catalogGeneration.incrementAndGet()
+        // Pro and Ultra monthly base plans
         val subsProducts = listOf(PRODUCT_PRO_MONTHLY, PRODUCT_ULTRA_MONTHLY).map { pid ->
             QueryProductDetailsParams.Product.newBuilder()
                 .setProductId(pid)
@@ -300,11 +355,17 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         billingClient.queryProductDetailsAsync(
             QueryProductDetailsParams.newBuilder().setProductList(subsProducts).build()
         ) { billingResult, result ->
-            val detailsList = result.productDetailsList
-            if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && detailsList.isNotEmpty()) {
-                val map = detailsList.associateBy { it.productId }
+            if (generation != catalogGeneration.get() || !billingClient.isReady) return@queryProductDetailsAsync
+            val ok = billingResult.responseCode == BillingClient.BillingResponseCode.OK
+            val map = result.productDetailsList.associateBy { it.productId }
+            if (ok) {
                 subsDetailsMap = map
-                _state.value = _state.value.copy(plans = buildPlansFromPlayDetails(map))
+                val plans = buildPlansFromPlayDetails(map)
+                _state.update { it.copy(isPlayBillingReady = true, plans = plans) }
+            }
+            if (!ok || !_state.value.hasAllPrices) {
+                val missing = result.unfetchedProductList.map { it.statusCode }
+                Log.w(TAG, "Play subscriptions code=${billingResult.responseCode} returned=${map.size} unfetched=$missing")
             }
         }
 
@@ -318,11 +379,12 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         billingClient.queryProductDetailsAsync(
             QueryProductDetailsParams.newBuilder().setProductList(boostProducts).build()
         ) { billingResult, result ->
+            if (generation != catalogGeneration.get() || !billingClient.isReady) return@queryProductDetailsAsync
             val detailsList = result.productDetailsList
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && detailsList.isNotEmpty()) {
                 val map = detailsList.associateBy { it.productId }
                 inAppDetailsMap = map
-                _state.value = _state.value.copy(boostPacks = buildBoostPacksFromPlayDetails(map))
+                _state.update { it.copy(boostPacks = buildBoostPacksFromPlayDetails(map)) }
             }
         }
     }
@@ -750,58 +812,59 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             else -> TuneMindTier.FREE
         }
         val boostJson = entJson.optJSONObject("boostWallet")
-        val next = _state.value.copy(
-            entitlementOwner = owner,
-            reviewer = if (fromBilling) review else _state.value.reviewer?.takeIf {
-                it.activeFor(owner) && it.id == review?.id
-            },
-            tier = tier,
-            playPurchasesEnabled = entJson.optBoolean("playPurchasesEnabled", false),
-            billingSource = if (verifiedPlay) "google_play" else "none",
-            premiumAiEnabled = entJson.optBoolean("premiumAiEnabled", false),
-            aiOpenAccess = entJson.optBoolean("aiOpenAccess",
-                com.tunemind.app.BuildConfig.DEBUG && com.tunemind.app.BuildConfig.TUNEMIND_USB_BACKEND),
-            paywallEnforced = entJson.optBoolean("paywallEnforced", true),
-            entitlementConfirmed = true,
-            hasProAccess = tier != TuneMindTier.FREE,
-            hasUltraAccess = tier == TuneMindTier.ULTRA,
-            isTrial = false,
-            activePlanId = entJson.optString("planId", "").takeIf { it.isNotBlank() && it != "null" },
-            trialDaysRemaining = 0,
-            dailyAgentLimit = entJson.optInt("dailyAgentLimit", 0),
-            dailyAgentUsed = entJson.optInt("dailyAgentUsed", 0),
-            dailyAgentRemaining = entJson.optInt("dailyAgentRemaining", 0),
-            weeklyAgentLimit = entJson.optInt("weeklyAgentLimit", 0),
-            weeklyAgentUsed = entJson.optInt("weeklyAgentUsed", 0),
-            monthlyAgentLimit = entJson.optInt("monthlyAgentLimit", 0),
-            monthlyAgentUsed = entJson.optInt("monthlyAgentUsed", 0),
-            dailyVoiceMinutesLimit = entJson.optInt("dailyVoiceMinutesLimit", 0),
-            dailyVoiceMinutesUsed = entJson.optInt("dailyVoiceMinutesUsed", 0),
-            dailyVoiceSecondsUsed = entJson.optInt("dailyVoiceSecondsUsed", entJson.optInt("dailyVoiceMinutesUsed", 0) * 60),
-            weeklyVoiceMinutesLimit = entJson.optInt("weeklyVoiceMinutesLimit", 0),
-            weeklyVoiceMinutesUsed = entJson.optInt("weeklyVoiceMinutesUsed", 0),
-            weeklyVoiceSecondsUsed = entJson.optInt("weeklyVoiceSecondsUsed", entJson.optInt("weeklyVoiceMinutesUsed", 0) * 60),
-            monthlyVoiceMinutesLimit = entJson.optInt("monthlyVoiceMinutesLimit", 0),
-            monthlyVoiceMinutesUsed = entJson.optInt("monthlyVoiceMinutesUsed", 0),
-            monthlyVoiceSecondsUsed = entJson.optInt("monthlyVoiceSecondsUsed", entJson.optInt("monthlyVoiceMinutesUsed", 0) * 60),
-            maxContinuousVoiceMinutes = entJson.optInt("maxContinuousVoiceMinutes", 0),
-            monthlyDeepResearchLimit = entJson.optInt("monthlyDeepResearchLimit", 0),
-            monthlyDeepResearchUsed = entJson.optInt("monthlyDeepResearchUsed", 0),
-            dailyForYouRefreshLimit = entJson.optInt("dailyForYouRefreshLimit", 0),
-            dailyForYouRefreshesUsed = entJson.optInt("dailyForYouRefreshesUsed", 0),
-            monthlyForYouLimit = entJson.optInt("monthlyForYouLimit", 0),
-            monthlyForYouUsed = entJson.optInt("monthlyForYouUsed", 0),
-            boostVoiceMinutesRemaining = boostJson?.optInt("voiceMinutesRemaining", 0) ?: 0,
-            boostResearchRemaining = boostJson?.optInt("researchRemaining", 0) ?: 0,
-            boostDeepResearchRemaining = boostJson?.optInt("deepResearchRemaining", 0) ?: 0,
-            boostForYouRemaining = boostJson?.optInt("forYouRemaining", 0) ?: 0,
-            boostExpiresAtMs = boostJson?.optLong("expiresAtMs", 0L) ?: 0L,
-            freeForYouDailyPicks = 0,
-            usdToKesRate = entJson.optDouble("usdToKesRate", 130.15),
-            premiumAccessUntilMs = if (tier == TuneMindTier.FREE) 0L else entJson.optLong("currentPeriodEndMs"),
-            autoRenewing = entJson.optBoolean("autoRenewing", false)
-        )
-        _state.value = next
+        val next = _state.updateAndGet { current ->
+            current.copy(
+                entitlementOwner = owner,
+                reviewer = if (fromBilling) review else current.reviewer?.takeIf {
+                    it.activeFor(owner) && it.id == review?.id
+                },
+                tier = tier,
+                playPurchasesEnabled = entJson.optBoolean("playPurchasesEnabled", false),
+                billingSource = if (verifiedPlay) "google_play" else "none",
+                premiumAiEnabled = entJson.optBoolean("premiumAiEnabled", false),
+                aiOpenAccess = entJson.optBoolean("aiOpenAccess",
+                    com.tunemind.app.BuildConfig.DEBUG && com.tunemind.app.BuildConfig.TUNEMIND_USB_BACKEND),
+                paywallEnforced = entJson.optBoolean("paywallEnforced", true),
+                entitlementConfirmed = true,
+                hasProAccess = tier != TuneMindTier.FREE,
+                hasUltraAccess = tier == TuneMindTier.ULTRA,
+                isTrial = false,
+                activePlanId = entJson.optString("planId", "").takeIf { it.isNotBlank() && it != "null" },
+                trialDaysRemaining = 0,
+                dailyAgentLimit = entJson.optInt("dailyAgentLimit", 0),
+                dailyAgentUsed = entJson.optInt("dailyAgentUsed", 0),
+                dailyAgentRemaining = entJson.optInt("dailyAgentRemaining", 0),
+                weeklyAgentLimit = entJson.optInt("weeklyAgentLimit", 0),
+                weeklyAgentUsed = entJson.optInt("weeklyAgentUsed", 0),
+                monthlyAgentLimit = entJson.optInt("monthlyAgentLimit", 0),
+                monthlyAgentUsed = entJson.optInt("monthlyAgentUsed", 0),
+                dailyVoiceMinutesLimit = entJson.optInt("dailyVoiceMinutesLimit", 0),
+                dailyVoiceMinutesUsed = entJson.optInt("dailyVoiceMinutesUsed", 0),
+                dailyVoiceSecondsUsed = entJson.optInt("dailyVoiceSecondsUsed", entJson.optInt("dailyVoiceMinutesUsed", 0) * 60),
+                weeklyVoiceMinutesLimit = entJson.optInt("weeklyVoiceMinutesLimit", 0),
+                weeklyVoiceMinutesUsed = entJson.optInt("weeklyVoiceMinutesUsed", 0),
+                weeklyVoiceSecondsUsed = entJson.optInt("weeklyVoiceSecondsUsed", entJson.optInt("weeklyVoiceMinutesUsed", 0) * 60),
+                monthlyVoiceMinutesLimit = entJson.optInt("monthlyVoiceMinutesLimit", 0),
+                monthlyVoiceMinutesUsed = entJson.optInt("monthlyVoiceMinutesUsed", 0),
+                monthlyVoiceSecondsUsed = entJson.optInt("monthlyVoiceSecondsUsed", entJson.optInt("monthlyVoiceMinutesUsed", 0) * 60),
+                maxContinuousVoiceMinutes = entJson.optInt("maxContinuousVoiceMinutes", 0),
+                monthlyDeepResearchLimit = entJson.optInt("monthlyDeepResearchLimit", 0),
+                monthlyDeepResearchUsed = entJson.optInt("monthlyDeepResearchUsed", 0),
+                dailyForYouRefreshLimit = entJson.optInt("dailyForYouRefreshLimit", 0),
+                dailyForYouRefreshesUsed = entJson.optInt("dailyForYouRefreshesUsed", 0),
+                monthlyForYouLimit = entJson.optInt("monthlyForYouLimit", 0),
+                monthlyForYouUsed = entJson.optInt("monthlyForYouUsed", 0),
+                boostVoiceMinutesRemaining = boostJson?.optInt("voiceMinutesRemaining", 0) ?: 0,
+                boostResearchRemaining = boostJson?.optInt("researchRemaining", 0) ?: 0,
+                boostDeepResearchRemaining = boostJson?.optInt("deepResearchRemaining", 0) ?: 0,
+                boostForYouRemaining = boostJson?.optInt("forYouRemaining", 0) ?: 0,
+                boostExpiresAtMs = boostJson?.optLong("expiresAtMs", 0L) ?: 0L,
+                freeForYouDailyPicks = 0,
+                usdToKesRate = entJson.optDouble("usdToKesRate", 130.15),
+                premiumAccessUntilMs = if (tier == TuneMindTier.FREE) 0L else entJson.optLong("currentPeriodEndMs"),
+                autoRenewing = entJson.optBoolean("autoRenewing", false)
+            )
+        }
         // Do not persist complimentary access or its higher allowances.
         if (next.reviewer == null) saveCachedState(next)
         else userPrefs().edit().remove(KEY_CACHED_ENTITLEMENT).apply()

@@ -295,7 +295,13 @@ internal fun PremiumAccessPage(
         ) {
             StudioHairlineDivider()
 
-            val inlineMessage = refreshFeedback ?: billingState.statusMessage
+            val needsPrice = signedIn && billingState.playPurchasesEnabled &&
+                selectedPlan != null && !selectedPlan.isPlayProductReady && !isSelectedCurrentPlan
+            val inlineMessage = when {
+                needsPrice && !billingState.checkingPrices ->
+                    "Google Play didn’t return a price. Check your Play Store account and connection."
+                else -> refreshFeedback ?: billingState.statusMessage
+            }
             if (!inlineMessage.isNullOrBlank()) {
                 Text(
                     text = inlineMessage,
@@ -314,6 +320,8 @@ internal fun PremiumAccessPage(
                     !isSelectedCurrentPlan
 
                 val ctaLabel = when {
+                    needsPrice && billingState.checkingPrices -> "Checking Google Play prices…"
+                    needsPrice -> "Retry Google Play prices"
                     isSelectedCurrentPlan -> "Current plan"
                     isPro && selectedPlan.tier == TuneMindTier.ULTRA ->
                         if (selectedPlan.isPlayProductReady) "Upgrade to Ultra · ${selectedPlan.formattedPrice}/mo"
@@ -326,8 +334,13 @@ internal fun PremiumAccessPage(
                 }
 
                 Button(
-                    enabled = canPurchase,
-                    onClick = { onPurchase(selectedPlan.productId) },
+                    enabled = canPurchase || (needsPrice && !checking && !billingState.checkingPrices && !billingState.isLoading),
+                    onClick = {
+                        if (needsPrice) {
+                            refreshFeedback = null
+                            scope.launch { onCheckAccess() }
+                        } else if (canPurchase) onPurchase(selectedPlan.productId)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),

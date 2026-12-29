@@ -2678,6 +2678,14 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
+                if (showSubscriptionManagementScreen || showPaywallSheet) {
+                    androidx.compose.runtime.LaunchedEffect(lifecycleOwner, authSession.userId, showPaywallSheet) {
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).watchPlayPrices()
+                        }
+                    }
+                }
+
                 if (showSubscriptionManagementScreen) {
                     androidx.compose.runtime.LaunchedEffect(Unit) { com.tunemind.app.ProductAnalytics.track(context, com.tunemind.app.ProductAnalytics.Event.subscription_viewed) }
                     com.tunemind.app.ui.screens.SubscriptionManagementScreen(
@@ -2705,7 +2713,7 @@ open class MainActivity : ComponentActivity() {
                                 .openManageSubscriptionsInPlayStore(context)
                         },
                         onRefreshAccess = {
-                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).refreshEntitlementFromBackend()
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).refreshSubscription()
                         }
                     )
                 }
@@ -2718,7 +2726,7 @@ open class MainActivity : ComponentActivity() {
                         reason = paywallTriggerReason,
                         onBack = vm::dismissPaywall,
                         onCheckAccess = {
-                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).refreshEntitlementFromBackend()
+                            com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).refreshSubscription()
                         },
                         onPurchase = { productId ->
                             com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
