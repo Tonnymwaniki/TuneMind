@@ -188,14 +188,16 @@ export async function callGeminiMessagesWithTools(
   messages: any[],
   tools?: any[],
   maxTokens: number = 1400,
-  options?: { jsonMode?: boolean; responseSchema?: object; signal?: AbortSignal }
+  options?: { jsonMode?: boolean; responseSchema?: object; signal?: AbortSignal; preferredModel?: string }
 ): Promise<any> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured');
   }
 
-  const candidateModels = getCandidateGeminiModels();
+  const candidateModels = options?.preferredModel
+    ? [...new Set([options.preferredModel,...getCandidateGeminiModels()])]
+    : getCandidateGeminiModels();
   const contents = convertAnthropicMessagesToGemini(messages);
   const functionDeclarations = Array.isArray(tools) && tools.length > 0
     ? tools.map((t) => ({

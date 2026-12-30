@@ -132,7 +132,9 @@ data class AgentChatMessage(
     val parentId: String? = null,
     val chatStatus: String = "complete",
     val feedback: Int? = null,
-    val approachSummary: String? = null
+    val approachSummary: String? = null,
+    val researchAnswer: ResearchAnswer? = null,
+    val hadResearch: Boolean = researchAnswer != null
 )
 
 class AgentVoiceManager(
@@ -4210,6 +4212,9 @@ class AgentVoiceManager(
                     put("mode_hint", _chatMode.value)
                     put("region", _chatPreferences.value.region)
                     put("show_summary", _chatPreferences.value.showSummary)
+                    put("grounding_ui", true)
+                    put("time_zone", java.time.ZoneId.systemDefault().id)
+                    put("language", java.util.Locale.getDefault().language)
                     put("regenerate", regenerate)
                     if (authSession.userId.isNotBlank()) put("user_id", authSession.userId)
                     authSession.email?.takeIf { it.isNotBlank() }?.let { put("user_email", it) }
@@ -4473,6 +4478,60 @@ class AgentVoiceManager(
         else -> false
     }
 
+    // Ephemeral searches never enter the chat transcript, voice context or exports.
+    internal suspend fun findRecording(
+        owner: String, clues: JSONObject, progress: (String) -> Unit
+    ): DetectiveAnswer {
+        val auth = com.tunemind.app.data.auth.TuneMindAuthSessionManager.getInstance(context)
+        fun verifyOwner() {
+            val active = auth.sessionFlow.value
+            check(owner.isNotBlank() && chatOwner == owner && active.isSupabaseAuthenticated && active.userId == owner)
+        }
+        verifyOwner()
+        val token = withContext(Dispatchers.IO) { auth.ensureFreshAccessToken() }
+        verifyOwner()
+        check(token.isNotBlank())
+        val body = JSONObject().apply {
+            put("mode_hint", "lyrics")
+            val contextClues = clues.optJSONObject("clues") ?: JSONObject()
+            put("message", (listOf(clues.optString("fragment")) + contextClues.keys().asSequence()
+                .map { contextClues.optString(it) }.toList()).joinToString(" ").trim())
+            put("detective", clues)
+            put("language", java.util.Locale.getDefault().language)
+            put("time_zone", java.time.ZoneId.systemDefault().id)
+            put("grounding_ui", true)
+            if (clues.optBoolean("use_history")) {
+                // Only use this account's live snapshot, never the fallback voice cache.
+                val history = org.json.JSONArray()
+                getRecentTracks?.invoke().orEmpty().take(60).forEach { entry ->
+                    if (!entry.title.isNullOrBlank() && !entry.artist.isNullOrBlank()) {
+                        history.put(JSONObject().put("title", entry.title).put("artist", entry.artist))
+                    }
+                }
+                put("rolling_history", history)
+            }
+        }
+        val base = com.tunemind.app.domain.network.BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
+        val request = Request.Builder().url("$base/api/v1/reasoning/chat-stream")
+            .header("Authorization", "Bearer $token")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        val answer = streamDetective(reasoningHttpClient, request, progress) { payload ->
+            val result = payload.optJSONObject("detective_result")
+            if (result == null && payload.optString("model_used") != "safety-guardrail") {
+                throw DetectiveError("Song Detective isn’t available on this server yet.")
+            }
+            DetectiveAnswer(
+                message = payload.optString("reply_text"),
+                tracks = parseRichTrackArray(payload.optJSONArray("candidate_tracks")).take(3),
+                nextClue = result?.optString("next_clue"),
+                limited = result?.optBoolean("limited") == true,
+                research = ResearchAnswer.parse(payload.optJSONObject("google_research"))
+            )
+        }
+        verifyOwner()
+        return answer
+    }
+
     private fun parseRichTrackArray(arr: org.json.JSONArray?): List<com.tunemind.app.domain.execution.PlaylistTrackInput> {
         if (arr == null) return emptyList()
         val out = mutableListOf<com.tunemind.app.domain.execution.PlaylistTrackInput>()
@@ -4496,7 +4555,8 @@ class AgentVoiceManager(
                     preview_url = obj.optString("preview_url", "").takeIf { it.isNotBlank() && it != "null" },
                     play_url = obj.optString("play_url", "").takeIf { it.isNotBlank() && it != "null" },
                     provenance_label = obj.optString("provenance_label", "").takeIf { it.isNotBlank() && it != "null" },
-                    is_ai_inferred = obj.optBoolean("is_ai_inferred", false)
+                    is_ai_inferred = obj.optBoolean("is_ai_inferred", false),
+                    providerLinks = com.tunemind.app.provider.RecordingLinks.read(obj.optJSONArray("provider_links"))
                 )
             )
         }
@@ -4658,6 +4718,7 @@ class AgentVoiceManager(
             journeyTracks = parseRichTrackArray(json.optJSONArray("journey_tracks")),
             eras = ChatEraSnapshot.decode(json.optJSONArray("era_snapshots")),
             moments = ChatMusicMoment.decode(json.optJSONArray("life_timeline")),
+            researchAnswer = ResearchAnswer.parse(json.optJSONObject("google_research")),
             approachSummary = json.optString("approach_summary").takeIf { it.isNotBlank() && it != "null" },
             isFromVoice = false
         )

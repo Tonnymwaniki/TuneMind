@@ -229,6 +229,7 @@ object ChatHistoryStore {
                 put("parent_id", m.parentId ?: JSONObject.NULL)
                 put("chat_status", m.chatStatus)
                 m.feedback?.let { put("feedback", it) }
+                if (m.hadResearch) put("had_research", true)
                 m.approachSummary?.let { put("approach_summary", it) }
                 if (m.graphOptions.isNotEmpty()) put("graph_options", JSONArray(m.graphOptions))
                 m.graphQuestion?.let { put("graph_question", it) }
@@ -269,6 +270,7 @@ object ChatHistoryStore {
                             else lastOrNull()?.id,
                         chatStatus = o.optString("chat_status").ifBlank { "complete" },
                         feedback = o.optInt("feedback").takeIf { it == 1 || it == -1 },
+                        hadResearch = o.optBoolean("had_research", false),
                         approachSummary = o.optString("approach_summary").ifBlank { null },
                         graphQuestion = o.optString("graph_question").ifBlank { null },
                         graphOptions = decodeStringList(o.optJSONArray("graph_options")),
@@ -313,6 +315,7 @@ object ChatHistoryStore {
                 t.preview_url?.let { put("preview_url", it) }
                 t.play_url?.let { put("play_url", it) }
                 t.provenance_label?.let { put("provenance_label", it) }
+                put("provider_links", org.json.JSONArray(t.providerLinks))
                 put("is_ai_inferred", t.is_ai_inferred)
             })
         }
@@ -342,7 +345,8 @@ object ChatHistoryStore {
                         preview_url = o.optString("preview_url").ifBlank { null },
                         play_url = o.optString("play_url").ifBlank { null },
                         provenance_label = o.optString("provenance_label").ifBlank { null },
-                        is_ai_inferred = o.optBoolean("is_ai_inferred")
+                        is_ai_inferred = o.optBoolean("is_ai_inferred"),
+                        providerLinks = com.tunemind.app.provider.RecordingLinks.read(o.optJSONArray("provider_links"))
                     )
                 )
             }

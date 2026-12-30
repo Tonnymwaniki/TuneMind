@@ -1190,6 +1190,7 @@ open class MainActivity : ComponentActivity() {
             ListeningJourneyStore.bind(context, chatOwner)
         }
         val boundChatOwner by agentVoiceManager.chatOwnerFlow.collectAsState()
+        var detectiveOpen by remember(chatOwner) { mutableStateOf(false) }
         val chatMessages = if (boundChatOwner == chatOwner) accountChatMessages else emptyList()
         val thinkingSteps = if (boundChatOwner == chatOwner) accountThinkingSteps else emptyList()
         val savedChatThreads = if (boundChatOwner == chatOwner) accountChatThreads else emptyList()
@@ -1636,7 +1637,7 @@ open class MainActivity : ComponentActivity() {
                 showStatsScreen ||
                 showSearchScreen ||
                 showNowPlayingScreen ||
-                showAgentCompanionScreen ||
+                showAgentCompanionScreen || detectiveOpen ||
                 showPlaylistsScreen ||
                 showAgentGuideSheet ||
                 showWelcomeTour
@@ -1919,6 +1920,9 @@ open class MainActivity : ComponentActivity() {
                         }
                         2 -> {
                             RhythmDnaScreen(
+                                onOpenSongDetective = {
+                                    if (requireAiFeatureAccess()) detectiveOpen = true
+                                },
                                 recentTracks = combinedRecentTracks,
                                 hearingInsights = hearingInsights,
                                 selectedTargetPlayer = selectedTargetPlayer,
@@ -2442,6 +2446,12 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
+                if (detectiveOpen && hasAiFeatureAccess && chatOwner != null && boundChatOwner == chatOwner) {
+                    com.tunemind.app.ui.screens.SongDetectiveScreen(
+                        agentVoiceManager, chatOwner, onClose = { detectiveOpen = false }
+                    )
+                }
+
                 // Dedicated Full-Screen Chat & Voice Companion Modal Overlay
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showAgentCompanionScreen && hasAiFeatureAccess,
@@ -2457,6 +2467,7 @@ open class MainActivity : ComponentActivity() {
                         mutableStateOf<com.tunemind.app.domain.voice.ChatUniversalSongCard?>(null)
                     }
                     com.tunemind.app.ui.screens.AgentCompanionOverlay(
+                        onOpenSongDetective = { if (requireAiFeatureAccess()) detectiveOpen = true },
                         agentState = if (useRealtimeUi) realtimeState.toLegacyAgentState() else agentState,
                         currentTrackName = effectiveGlobalTitle,
                         artistName = effectiveGlobalArtist,

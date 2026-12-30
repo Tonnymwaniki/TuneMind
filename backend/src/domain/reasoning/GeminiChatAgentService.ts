@@ -23,7 +23,11 @@ import {
 import type { GraphConnections, GraphCtx, GraphState, GraphTraceStep, JourneyTrack, SongStory } from '../../musicGraph/tools/common';
 import type { EraSnapshot, LifeMoment } from '../../musicGraph/tools/chatContext';
 import { stripDisallowedLyricFields } from '../../musicGraph/lib/lyricSafety';
+import { investigate, type DetectiveInput } from './SongDetective';
 import { isMusicGraphConfigured } from '../../musicGraph/lib/env';
+import { researchTool, publicQuery, researchDate, ResearchAnswer, searchMusicSources, withRecordingLinks } from './MusicResearch';
+import { discoverCatalog, discoveryTool, listeningSnapshot, listeningTool } from './DeepDiscovery';
+import { curateRecordings, mixTool } from './DiscoveryMix';
 
 export interface LocalAudioFileSnapshot {
   title: string;
@@ -52,6 +56,10 @@ export interface ChatProgressEvent {
 }
 
 export interface ChatAgentRequest {
+  detective?: DetectiveInput;
+  grounding_ui?: boolean;
+  time_zone?: string;
+  language?: string;
   mode_hint?: string;
   region?: string;
   regenerate?: boolean;
@@ -135,6 +143,7 @@ export interface ChatAgentRequest {
 }
 
 export interface ChatRichTrackCard {
+  provider_links?: string[];
   title: string;
   artist: string;
   album?: string;
@@ -201,6 +210,8 @@ export interface ChatUniversalCardSummary {
 }
 
 export interface ChatAgentResponse {
+  detective_result?: {limited:boolean;next_clue?:string};
+  google_research?: ResearchAnswer;
   status: 'ok' | 'error';
   model_used: string;
   reply_text: string;
@@ -241,7 +252,17 @@ export interface ChatAgentResponse {
   } | null;
 }
 
+// Preserve version qualifiers that the listening statistics normalizer groups together.
+function recordingKey(title: string, artist: string) {
+  return JSON.stringify([title, artist].map(v => v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')));
+}
+
 interface TurnGroundingState {
+  answer?: ResearchAnswer;
+  discoveryCalls: number;
+  draft?: { name: string; tracks: ChatRichTrackCard[] };
+  queries: Set<string>;
+  signal?: AbortSignal;
   verifiedTracksByKey: Map<string, ChatRichTrackCard>;
   lastChart: { chartName: string; entries: OpenMusicChartEntry[] } | null;
   universalCardsByKey: Map<string, ChatUniversalCardSummary>;
@@ -494,12 +515,24 @@ export class GeminiChatAgentService {
           required: ['reply_text', 'display_mode']
         }
       },
+      researchTool, discoveryTool, listeningTool, mixTool,
       ...musicGraphDeclarations.map((decl) => convertGraphDeclarationToTool(decl))
     ];
   }
 
   private getSystemPrompt(): string {
     return `You are TuneMind Chat — an intelligent, deeply musical AI companion built into Android with live tool access to the user's phone files, personal listening history, Universal Song Cards, Dopamine Vault (Resting & Fresh), For You discovery drops, and the Global Music Catalog & Charts.
+
+MUSIC RESEARCH:
+- Plan the smallest set of tools for the question. Use independent tools together. Never combine submit_chat_response with another tool call.
+- For current facts, news, debuts, early stage names, soundtracks, history, visual clues and claims, call research_music_web once when available. Include public terms only, the user's language, market, exact period and purpose. Never include private notes, listening activity, identifiers or local files.
+- Google presents its own answer and citations separately. Do not restate it, speculate on its contents, invent citations or repeat news from memory. Give a brief introduction and present only independently verified catalog or personal evidence. If search is missing or unavailable, state the limitation.
+- For first songs use artist_origins plus discover_artist_catalog origins in parallel. For career chapters use artist_journey plus journey. Distinguish earliest catalog edition, original recording, debut single, reissue and breakthrough. Identify ambiguous artists by known music and ask if unclear.
+- For hidden gems, early collaborations, unseen tracks, album cuts and dated releases call discover_artist_catalog. Use release_radar for a personal briefing. Never equate low relative exposure with never charting. Use the listener's date for today. Label regional availability and partial samples. Check dates, labels and territory with research_music_web when needed.
+- For current public news, tours, rumors and artist updates use the corresponding research purpose. For new music that can be played also call discover_artist_catalog new_releases. For "my artists" use explore_listening_history artists first. Never send raw logs to web search.
+- For overlooked favourites, rotation, recent plays and first observations call explore_listening_history. Only a partial history is supplied. Use the Music Graph, song card and ecosystem tools for richer information. Combine exposure with taste and freshness. Avoid repeated tracks or artists on request.
+- For playlists, use curate_verified_music AFTER finding candidates. Sequence real tracks in requested order, check duration, state shortfalls and use playlist mode for the draft. Apply compare_history for chart comparisons and outside_rotation to filter heard tracks. Never claim a draft is saved. No writes or playback during web research.
+- For uncertain songs use lyrics_detective, graph narrowing and a focused clarification. Present relevant selected_tracks with exact catalog titles AND artists and track_cards mode. For cross-border discovery combine artist and genre searches with regional charts. Never claim a live ranking applies to another date or territory.
 
 CORE REASONING PRINCIPLES:
 1. CHOOSE TOOLS INTELLIGENTLY (NO HARDCODED PATTERNS):
@@ -582,6 +615,8 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       };
     }
 
+    if (req.mode_hint === 'lyrics' && req.detective) return investigate(req, emit, signal);
+
     const userId = SupabaseIntelligenceStore.normalizeUserId(req.user_id, req.user_email);
     const supabaseOverride =
       req.supabase_url && req.supabase_anon_key
@@ -589,6 +624,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         : undefined;
 
     const grounding: TurnGroundingState = {
+      discoveryCalls: 0, queries: new Set(), signal,
       verifiedTracksByKey: new Map(),
       lastChart: null,
       universalCardsByKey: new Map(),
@@ -614,7 +650,9 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     const messages = this.buildMultiTurnMessages(req.chat_history, userMessage, compactBrief);
     const writeTools = new Set(['update_tunemind_memory_and_playlists', 'confirm_match']);
     const readOnly = req.regenerate === true;
-    const tools = this.getTools().filter((tool) => !readOnly || !writeTools.has(tool.name));
+    const canGround = req.grounding_ui === true && process.env.GEMINI_SEARCH_ENABLED !== 'false';
+    const tools = this.getTools().filter(tool =>
+      (canGround || tool.name !== researchTool.name) && (!readOnly || !writeTools.has(tool.name)));
     const modes = new Map([
       ['find', 'Prioritize identifying the song and refining the shortlist.'],
       ['explore', 'Prioritize song stories and verified Music Graph relationships.'],
@@ -624,6 +662,8 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     const region = typeof req.region === 'string' && /^[A-Z]{2}$/.test(req.region) ? req.region : '';
     const systemPrompt = [
       this.getSystemPrompt(),
+      'Listener calendar date: ' + researchDate(req.time_zone),
+      canGround ? '' : 'No Google Search UI available. State any limits on current information.',
       modes.get(req.mode_hint ?? '') ?? '',
       readOnly ? 'This is an alternate answer to an earlier turn. Do not perform writes or request playback actions.' : '',
       req.show_summary === true
@@ -645,7 +685,14 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         label: step === 0 ? 'Reasoning across your TuneMind context…' : 'Synthesizing verified findings…'
       });
 
-      const response: any = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 4096, { signal });
+      const response: any = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 4096, {
+        signal, preferredModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash'
+      })
+        .catch(err => {
+          signal?.throwIfAborted();
+          if (!grounding.answer) throw err;
+          return { content: [] };
+        });
       modelUsed = response?.model || modelUsed;
       signal?.throwIfAborted();
       const contentBlocks = Array.isArray(response?.content) ? response.content : [];
@@ -664,16 +711,17 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       messages.push({ role: 'assistant', content: contentBlocks });
 
       const submitBlock = toolUseBlocks.find((b: any) => b.name === 'submit_chat_response');
-      if (submitBlock) {
+      if (submitBlock && toolUseBlocks.length === 1) {
         emit({ type: 'status', label: 'Formatting response…' });
         finalDecision = submitBlock.input || {};
         break;
       }
 
+      const researching = toolUseBlocks.some((b: any) => b.name === researchTool.name) || grounding.queries.size > 0;
       const toolResults = await Promise.all(
         toolUseBlocks.map(async (toolCall: any) => {
           const toolName = String(toolCall.name || '');
-          if (!tools.some(tool => tool.name === toolName)) {
+          if (toolName === 'submit_chat_response' || (researching && writeTools.has(toolName)) || !tools.some(tool => tool.name === toolName)) {
             return {
               type: 'tool_result', tool_use_id: toolCall.id, name: toolName,
               content: JSON.stringify({ error: 'This tool is unavailable for this reply.' }),
@@ -746,6 +794,10 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
   }
 
   private describeToolStart(toolName: string, input: Record<string, any>): string {
+    if (toolName === researchTool.name) return 'Checking Google Search sources…';
+    if (toolName === mixTool.name) return 'Checking track lengths and listening overlap…';
+    if (toolName === discoveryTool.name) return 'Comparing releases and recordings…';
+    if (toolName === listeningTool.name) return 'Checking your listening history…';
     switch (toolName) {
       case 'query_local_device_library': {
         const q = String(input.query || input.artist || '').trim();
@@ -820,6 +872,10 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
 
   private describeToolDone(toolName: string, input: Record<string, any>, result: any): string {
     if (result?.error) return `Skipped step (${String(result.error).slice(0, 48)})`;
+    if (toolName === researchTool.name) return 'Google Search results ready';
+    if (toolName === mixTool.name) return 'Checked listening overlap and sequence';
+    if (toolName === discoveryTool.name) return 'Checked artist catalog';
+    if (toolName === listeningTool.name) return 'Checked recent listening';
     switch (toolName) {
       case 'query_local_device_library':
         return `Checked phone audio · ${Number(result?.matched_count ?? result?.matches?.length ?? 0)} matches`;
@@ -937,7 +993,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
   }
 
   private recordVerifiedTrack(grounding: TurnGroundingState, card: ChatRichTrackCard): void {
-    const key = buildNormalizedMatchKey(card.title, card.artist);
+    const key = recordingKey(card.title, card.artist);
     const prev = grounding.verifiedTracksByKey.get(key);
     if (!prev) {
       grounding.verifiedTracksByKey.set(key, card);
@@ -952,6 +1008,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       track_id: prev.track_id || card.track_id,
       spotify_uri: prev.spotify_uri || card.spotify_uri,
       ytm_video_id: prev.ytm_video_id || card.ytm_video_id,
+      provider_links: [...new Set([...(prev.provider_links ?? []), ...(card.provider_links ?? [])])],
       is_local_file: Boolean(prev.is_local_file || card.is_local_file),
       play_count: prev.play_count ?? card.play_count,
       duration_ms: prev.duration_ms ?? card.duration_ms
@@ -968,6 +1025,51 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
   ): Promise<any> {
     try {
       switch (toolName) {
+        case 'research_music_web': {
+          const query = publicQuery(input);
+          const identifiers = [req.user_id, req.user_email, req.supabase_anon_key].filter((v): v is string => !!v && v.length >= 5);
+          if (!req.grounding_ui || !query || grounding.queries.size ||
+              identifiers.some(v=>query.toLowerCase().includes(v.toLowerCase()))) {
+            return { error: 'Search skipped. Only one public question per turn is supported.' };
+          }
+          grounding.queries.add(query);
+          const answer = await searchMusicSources({ ...input, language: input.language || req.language },
+            researchDate(req.time_zone), grounding.signal).catch(err => {
+              if (!grounding.signal?.aborted) console.warn('[MusicResearch] Search failed', err?.name === 'TimeoutError' ? 'timeout' : 'network');
+              return undefined;
+            });
+          grounding.signal?.throwIfAborted();
+          if (!answer) return { error: 'Google Search could not verify this. Do not invent current facts.' };
+          grounding.answer = answer;
+          grounding.reasoningSteps.push('Google Search · live sources');
+          // Never pass Google content to other tools, event logs or playlist actions.
+          return { displayed_separately: true, instruction: 'Use only independent catalog or personal evidence for cards. No duplicate summary.' };
+        }
+        case 'curate_verified_music': {
+          const mix = curateRecordings([...grounding.verifiedTracksByKey.values()],req,input);
+          if (input.mode === 'playlist') {
+            grounding.draft = { name:String(input.name||'TuneMind Mix').slice(0,100),tracks:mix.tracks };
+          }
+          return mix.report;
+        }
+        case 'explore_listening_history': {
+          const snapshot = listeningSnapshot(req,input);
+          for (const track of snapshot.tracks) this.recordVerifiedTrack(grounding,track);
+          return snapshot;
+        }
+        case 'discover_artist_catalog': {
+          if (grounding.discoveryCalls++ >= 2) return {error:'Artist lookup budget reached. Use available evidence.'};
+          const data = await discoverCatalog(req,input,grounding.signal);
+          if (!data.reports) return data;
+          const reports = data.reports.map(report=>({
+            ...report, tracks:report.tracks.map(({card,...details})=>{
+              this.recordVerifiedTrack(grounding,card);
+              return {...details,duration_ms:card.duration_ms};
+            })
+          }));
+          grounding.reasoningSteps.push('Compared catalog editions and recent listening');
+          return {...data,reports};
+        }
         case 'query_local_device_library':
           return this.handleLocalLibraryTool(input, req, grounding);
         case 'inspect_universal_song_card':
@@ -1402,6 +1504,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
           album_art_url: e.albumArtUrl || undefined,
           genre: e.genre,
           track_id: e.trackId,
+          provider_links: e.url ? [e.url] : [],
           reason: `#${e.rank} on ${chart.chartName}`,
           duration_ms: e.durationMs ? Number(e.durationMs) : undefined
         });
@@ -1415,7 +1518,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     }
 
     if (mode === 'lyrics_detective' || lyrics) {
-      grounding.reasoningSteps.push(`Searched Global Song Detective ("${lyrics || query}")`);
+      grounding.reasoningSteps.push('Checked song clues against the catalog');
       const candidatesRaw = Array.isArray(input.candidate_guesses) ? input.candidate_guesses : [];
       const hits = await detectGlobalSongsByMemory({
         query: query || lyrics,
@@ -1437,11 +1540,12 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
           track_id: h.trackId,
           spotify_uri: h.spotifyUri || undefined,
           ytm_video_id: h.ytmVideoId || undefined,
-          reason: h.lyricSnippet ? `Lyric match: "${h.lyricSnippet}"` : `Matched via ${h.matchSource}`,
+          provider_links: h.catalogUrls,
+          reason: h.lyricSnippet ? "Possible lyric match" : `Matched via ${h.matchSource}`,
           duration_ms: (h as any).durationMs ? Number((h as any).durationMs) : undefined
         });
       });
-      return { count: hits.length, matches: hits };
+      return { count: hits.length, matches: hits.map(({lyricSnippet, ...hit}) => ({...hit, lyricEvidence: !!lyricSnippet})) };
     }
 
     const searchTerm = [query, artistHint, genre].filter(Boolean).join(' ').trim();
@@ -1469,6 +1573,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         track_id: canon.trackId,
         spotify_uri: hit.spotifyUri || undefined,
         ytm_video_id: hit.ytmVideoId || undefined,
+        provider_links: [hit.deezerUrl, hit.itunesUrl].filter((u): u is string => !!u),
         reason: hit.genre ? `${hit.genre} · Verified track` : 'Verified global catalog track',
         duration_ms: hit.durationMs ? Number(hit.durationMs) : undefined
       });
@@ -1498,12 +1603,8 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     const artist = String(rawArtist || '').trim();
     if (!title) return null;
 
-    const key = buildNormalizedMatchKey(title, artist);
-    const existing =
-      grounding.verifiedTracksByKey.get(key) ||
-      Array.from(grounding.verifiedTracksByKey.values()).find(
-        (v) => v.title.toLowerCase() === title.toLowerCase() && (!artist || v.artist.toLowerCase().includes(artist.toLowerCase()))
-      );
+    const key = recordingKey(title, artist);
+    const existing = grounding.verifiedTracksByKey.get(key);
     if (existing && existing.duration_ms && existing.duration_ms > 0) {
       return existing;
     }
@@ -1511,8 +1612,8 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     const localMatch = (req.local_audio_files || []).find((f) => {
       const ft = String(f.title || '').trim().toLowerCase();
       const fa = String(f.artist || '').trim().toLowerCase();
-      const tHit = ft === title.toLowerCase() || ft.includes(title.toLowerCase());
-      const aHit = !artist || fa.includes(artist.toLowerCase());
+      const tHit = ft === title.toLowerCase();
+      const aHit = !!artist && fa === artist.toLowerCase();
       return tHit && aHit;
     });
     if (localMatch) {
@@ -1538,7 +1639,12 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     try {
       const query = artist ? `${title} ${artist}` : title;
       const open = await searchOpenMusicCatalog(query, 'track', artist || undefined, 2, Boolean(req.kids_mode_enabled), 0);
-      const hit = open.tracks?.[0];
+      const exact = open.tracks.find(t => recordingKey(t.title, t.artist) === key);
+      const collaborations = open.tracks.filter(t =>
+        t.title.toLowerCase() === title.toLowerCase() && (!artist ||
+          t.artist.split(/\s+(?:&|and|feat\.?|ft\.?|with)\s+|,\s*/i)
+            .some(name => name.trim().toLowerCase() === artist.toLowerCase())));
+      const hit = exact ?? (collaborations.length === 1 ? collaborations[0] : undefined);
       if (hit) {
         const canon = resolveCanonicalTrackIdentity({
           trackId: hit.trackId,
@@ -1552,6 +1658,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
           album_art_url: hit.albumArtUrl || existing?.album_art_url,
           genre: hit.genre || existing?.genre || '',
           track_id: existing?.track_id || canon.trackId,
+          provider_links: [hit.deezerUrl, hit.itunesUrl].filter((u): u is string => !!u),
           spotify_uri: hit.spotifyUri || existing?.spotify_uri,
           ytm_video_id: hit.ytmVideoId || existing?.ytm_video_id,
           duration_ms: hit.durationMs ? Number(hit.durationMs) : existing?.duration_ms,
@@ -1679,7 +1786,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
   ): Promise<ChatAgentResponse> {
     const replyText =
       String(decision?.reply_text || '').trim() ||
-      lastPlainText ||
+      (grounding.answer ? 'Here’s the sourced result.' : grounding.queries.size ? 'I couldn’t verify that with Google Search. Try again shortly.' : lastPlainText) ||
       (grounding.graphCtx.songStory
         ? 'Here is what the Music Graph has indexed for this song.'
         : 'I checked your TuneMind library, let me know what angle you want to explore next.');
@@ -1700,13 +1807,12 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       const title = String(sel?.title || '').trim();
       if (!title) continue;
       const artist = String(sel?.artist || '').trim();
-      const key = buildNormalizedMatchKey(title, artist);
-      const verified =
-        grounding.verifiedTracksByKey.get(key) ||
-        Array.from(grounding.verifiedTracksByKey.values()).find(
-          (v) => v.title.toLowerCase() === title.toLowerCase()
-        );
-      if (verified) {
+      const key = recordingKey(title, artist);
+      const byTitle = artist ? [] : [...grounding.verifiedTracksByKey.values()].filter(
+        v => v.title.toLowerCase() === title.toLowerCase()
+      );
+      const verified = artist ? grounding.verifiedTracksByKey.get(key) : byTitle.length === 1 ? byTitle[0] : null;
+      if (verified && !candidateTracks.some(t => t.title === verified.title && t.artist === verified.artist)) {
         candidateTracks.push({
           ...verified,
           reason: sel.reason?.trim() || verified.reason
@@ -1750,7 +1856,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       }
     }
 
-    const actionRaw = req.regenerate === true ? 'NONE' : String(decision?.action || 'NONE').toUpperCase();
+    const actionRaw = req.regenerate === true || grounding.queries.size ? 'NONE' : String(decision?.action || 'NONE').toUpperCase();
     const isPlaylistAction =
       actionRaw === 'CREATE_TUNEMIND_PLAYLIST' || actionRaw === 'ADD_TO_TUNEMIND_PLAYLIST';
     if (grounding.lastCreatedPlaylist && grounding.lastCreatedPlaylist.tracks.length > 0 && displayMode === 'none') {
@@ -1759,11 +1865,11 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
 
     const playlistTracks =
       displayMode === 'playlist' || isPlaylistAction
-        ? (candidateTracks.length > 0 ? candidateTracks : grounding.lastCreatedPlaylist?.tracks || [])
+        ? (grounding.lastCreatedPlaylist?.tracks ?? grounding.draft?.tracks ?? candidateTracks)
         : [];
     const resolvedPlaylistName =
       displayMode === 'playlist' || isPlaylistAction
-        ? String(decision?.playlist_name || grounding.lastCreatedPlaylist?.name || 'TuneMind Mix').trim()
+        ? String(decision?.playlist_name || grounding.lastCreatedPlaylist?.name || grounding.draft?.name || 'TuneMind Mix').trim()
         : null;
     const displayTracks =
       displayMode === 'track_cards' || displayMode === 'mixed' ? candidateTracks : [];
@@ -1820,12 +1926,13 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       reply_text: replyText,
       display_mode: displayMode,
       reasoning_steps: grounding.reasoningSteps,
-      candidate_tracks: displayTracks,
+      google_research: grounding.answer,
+      candidate_tracks: await Promise.all(displayTracks.map((track, index) => withRecordingLinks(track, index < 3))),
       chart_title: showCharts ? grounding.lastChart?.chartName || 'Top Charts' : null,
       chart_entries: chartEntries,
       universal_card: universalCard,
       playlist_name: resolvedPlaylistName,
-      playlist_tracks: playlistTracks,
+      playlist_tracks: await Promise.all(playlistTracks.map((track, index) => withRecordingLinks(track, index < 3))),
       follow_up_suggestions: followUpSuggestions,
       graph_state: grounding.graphCtx.state,
       turns: grounding.graphCtx.turns,

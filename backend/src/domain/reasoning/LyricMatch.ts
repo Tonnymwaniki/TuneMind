@@ -1,0 +1,50 @@
+// Internal similarity scores, never probabilities. Only compare a bounded fragment.
+export function normalizeWords(s: string) {
+  return s.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '')
+    .replace(/[’']/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function sound(word: string) {
+  if (!/^[a-z]{4,}$/.test(word)) return word;
+  return word.replace(/ph/g,'f').replace(/ck|qu/g,'k').replace(/(.)\1+/g,'$1')
+    .replace(/[aeiou]+/g,'a').replace(/a$/,'');
+}
+
+function similarity(a:string, b:string) {
+  if (a===b) return 1;
+  if (Math.min(a.length,b.length)<4) return 0;
+  if (sound(a)===sound(b)) return .78;
+  if (Math.abs(a.length-b.length)>1) return 0;
+  let i=0;
+  while (i<a.length && a[i]===b[i]) i++;
+  if (a.length===b.length) {
+    if (a.slice(i+1)===b.slice(i+1)) return .8;
+    return a[i]===b[i+1] && a[i+1]===b[i] && a.slice(i+2)===b.slice(i+2) ? .8 : 0;
+  }
+  return a.length>b.length ? +(a.slice(i+1)===b.slice(i))*.8 : +(b.slice(i+1)===a.slice(i))*.8;
+}
+
+export function fragmentEvidence(fragment:string, text:string) {
+  const q=normalizeWords(fragment).split(' ').filter(Boolean).slice(0,24);
+  if (!q.length) return {score:0,exact:false,distinct:0};
+  const distinct=new Set(q).size;
+  const target=normalizeWords(text.slice(0,18000).replace(/\[\d+:\d+(?:[.:]\d+)?\]/g,' '));
+  if ((' '+target+' ').includes(' '+q.join(' ')+' ')) return {score:1,exact:true,distinct};
+  // Local alignment preserves word order and penalizes gaps. Keep two columns only.
+  let prior=new Float32Array(q.length+1), next=new Float32Array(q.length+1), best=0;
+  for(const token of target.split(' ').slice(0,3000)){
+    for(let j=1;j<=q.length;j++) {
+      next[j]=Math.max(0,prior[j-1]+(similarity(q[j-1],token)||-.45),prior[j]-.32,next[j-1]-.32);
+      best=Math.max(best,next[j]);
+    }
+    [prior,next]=[next,prior];
+  }
+  return {score:best/q.length,exact:false,distinct};
+}
+
+export function sameRecording(a:{title:string;artist:string},b:{title:string;artist:string}) {
+  // Preserve version suffixes and primary artist. Covers and remixes are separate choices.
+  const title=(s:string)=>normalizeWords(s.replace(/\s*[(\[]feat\.? .+?[)\]]/gi,''));
+  const artist=(s:string)=>normalizeWords(s.split(/\s+(?:feat\.?|ft\.?|featuring)\s+|\s*,\s*/i)[0]);
+  return !!title(a.title) && !!artist(a.artist) && title(a.title)===title(b.title) && artist(a.artist)===artist(b.artist);
+}

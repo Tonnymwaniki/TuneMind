@@ -95,7 +95,7 @@ internal fun AgentChatComposer(
     onStop: (() -> Unit)?
 ) {
     val colors = LocalAdaptiveTheme.current
-    val modes = mapOf("auto" to "Auto", "find" to "Find", "explore" to "Explore", "time" to "Time", "personal" to "My life")
+    val modes = mapOf("auto" to "Auto", "lyrics" to "Lyrics · Song Detective", "find" to "Find", "explore" to "Explore", "time" to "Time", "personal" to "My life")
     var menuOpen by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(24.dp)
     val sendEnabled = !busy && draft.isNotBlank()

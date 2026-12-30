@@ -238,9 +238,11 @@ object ListeningJourneyPlayback {
 
         val spotifyUri = MusicPlayerAutoLauncher.extractSpotifyTrackUri(track.spotify_uri)
         val videoId = track.ytm_video_id?.takeIf { Regex("^[A-Za-z0-9_-]{11}$").matches(it) }
-        val needsCatalogLookup = (isSpotify && spotifyUri == null) ||
+        val cardUrl = RecordingLinks.forPlayer(activeProvider.packageName, track.providerLinks)
+        val directCard = cardUrl?.takeUnless(RecordingLinks::search)
+        val needsCatalogLookup = directCard == null && ((isSpotify && spotifyUri == null) ||
             (isYouTube && videoId == null) ||
-            isDeezer || isAudiomack
+            isDeezer || isAudiomack)
         val resolved = if (needsCatalogLookup && track.title.isNotBlank()) {
             withContext(Dispatchers.IO) {
                 UniversalTrackResolver.resolveTrackBlocking(context, track.title, track.artist)
@@ -274,6 +276,7 @@ object ListeningJourneyPlayback {
 
         // Build ordered candidate URIs tailored specifically to the user's chosen music player.
         val candidateUris = buildList<Uri> {
+            directCard?.let { add(Uri.parse(it)) }
             when {
                 isSpotify -> {
                     val exactSp = match.deepLinkUri?.takeIf { it.startsWith("spotify:track:", ignoreCase = true) }
@@ -326,6 +329,10 @@ object ListeningJourneyPlayback {
                     }
                 }
                 else -> {
+                    if (cardUrl != null) {
+                        if (directCard == null) add(Uri.parse(cardUrl))
+                        return@buildList
+                    }
                     match.deepLinkUri?.takeIf { it.isNotBlank() }?.let { runCatching { add(Uri.parse(it)) } }
                     match.webFallbackUrl?.takeIf { it.startsWith("https://") }?.let { runCatching { add(Uri.parse(it)) } }
                 }
@@ -333,12 +340,13 @@ object ListeningJourneyPlayback {
         }
 
         val effectiveQuery = cleanQuery.ifBlank { match.searchQuery }
-        val hasExactDeepLink = (isSpotify && match.deepLinkUri?.startsWith("spotify:track:", ignoreCase = true) == true) ||
+        val hasExactDeepLink = directCard != null || (isSpotify && match.deepLinkUri?.startsWith("spotify:track:", ignoreCase = true) == true) ||
             (isYouTube && (videoId != null || resolved?.ytmVideoId != null)) ||
             (isDeezer && !resolved?.deezerUrl.isNullOrBlank()) ||
             (isAudiomack && !resolved?.audiomackUrl.isNullOrBlank())
 
         return withContext(Dispatchers.Main.immediate) {
+            var openedSearch = false
             fun tryMediaPlaySearch(): Boolean {
                 if (!isInstalled || providerPackage == null || effectiveQuery.isBlank()) return false
                 val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
@@ -349,7 +357,7 @@ object ListeningJourneyPlayback {
                     if (track.artist.isNotBlank()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, track.artist)
                     putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
                 }
-                return intent.resolveActivity(context.packageManager) != null && open(context, intent)
+                return (intent.resolveActivity(context.packageManager) != null && open(context, intent)).also { openedSearch = it }
             }
 
             fun tryCandidateUrisInApp(): Boolean {
@@ -357,6 +365,7 @@ object ListeningJourneyPlayback {
                 for (uri in candidateUris) {
                     val targeted = Intent(Intent.ACTION_VIEW, uri).setPackage(providerPackage)
                     if (targeted.resolveActivity(context.packageManager) != null && open(context, targeted)) {
+                        openedSearch = uri.toString().contains("search", ignoreCase = true)
                         return true
                     }
                 }
@@ -366,6 +375,7 @@ object ListeningJourneyPlayback {
             fun tryWebFallback(): Boolean {
                 for (uri in candidateUris) {
                     if (uri.scheme == "https" && open(context, Intent(Intent.ACTION_VIEW, uri))) {
+                        openedSearch = uri.toString().contains("search", ignoreCase = true)
                         return true
                     }
                 }
@@ -387,7 +397,8 @@ object ListeningJourneyPlayback {
             if (launched) {
                 stopOwnedLocal()
                 PlaybackLaunchResult.SearchHandoffLaunched(
-                    activeProvider.providerId, displayLabel, effectiveQuery, "Opened in $displayLabel."
+                    activeProvider.providerId, displayLabel, effectiveQuery,
+                    if (openedSearch) "Sent a search to $displayLabel." else "Opened in $displayLabel."
                 )
             } else failed("Couldn't open $displayLabel.")
         }

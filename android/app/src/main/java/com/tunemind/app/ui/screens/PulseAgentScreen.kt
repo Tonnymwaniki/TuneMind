@@ -640,6 +640,7 @@ private fun HubActionCircleButton(
  */
 @Composable
 fun AgentCompanionOverlay(
+    onOpenSongDetective: () -> Unit,
     agentState: AgentState,
     currentTrackName: String?,
     artistName: String?,
@@ -881,6 +882,7 @@ fun AgentCompanionOverlay(
             if (selectedModeTab == AgentModeTab.CHAT) {
                 chatScreenState.SaveableStateProvider(activeThreadId) {
                     AgentChatTabContent(
+                        onOpenSongDetective = onOpenSongDetective,
                         messages = chatMessages,
                         thinkingSteps = thinkingSteps,
                         agentState = agentState,

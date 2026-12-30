@@ -176,6 +176,7 @@ fun AgentChatTabContent(
     chatManager: AgentVoiceManager? = null,
     activeThread: ChatThreadRecord? = null,
     threadKey: String = "",
+    onOpenSongDetective: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -248,9 +249,26 @@ fun AgentChatTabContent(
         }
     }
     var chooserTrack by remember { mutableStateOf<PlaylistTrackInput?>(null) }
+    var shareTrack by remember { mutableStateOf<PlaylistTrackInput?>(null) }
 
     val registry = remember(context) { MusicProviderRegistry.getInstance(context) }
     val installedProviders = remember(context) { registry.getInstalledProviders() }
+    var discoveryPage by rememberSaveable(threadKey) { mutableStateOf("Discover") }
+    fun openWith(track: PlaylistTrackInput, providerId: String) {
+        scrollScope.launch {
+            val result = com.tunemind.app.provider.ListeningJourneyPlayback.playUserSelected(
+                context, track, registry.getProvider(providerId), allowExternalFallback = false
+            )
+            android.widget.Toast.makeText(context, result.message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun routeTrack(track: PlaylistTrackInput) {
+        when {
+            registry.hasExplicitDefault() && !registry.isAlwaysAskEnabled() -> openWith(track, registry.getPreferredProviderId())
+            registry.isAlwaysAskEnabled() -> chooserTrack = track
+            else -> onPlayTrack(track)
+        }
+    }
     val isThinking = responding || agentState == AgentState.THINKING
 
     val streamingText = messages.lastOrNull()?.let { it.chatStatus == "streaming" && it.text.isNotBlank() } == true
@@ -397,7 +415,7 @@ fun AgentChatTabContent(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Find a song or explore your listening.",
+                    text = "Trace an artist’s roots or find something you missed.",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                     color = textSecondary,
@@ -467,7 +485,45 @@ fun AgentChatTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val starterItems: List<Triple<ImageVector, Color, Pair<String, () -> Unit>>> = listOf(
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Discover", "News", "My music").forEach { page ->
+                            val selected = discoveryPage == page
+                            Text(page, fontSize = 13.sp, color = if (selected) primaryAccent else textSecondary,
+                                modifier = Modifier.clip(CircleShape)
+                                    .background(if (selected) glassFill else Color.Transparent)
+                                    .clickable { discoveryPage = page }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp))
+                        }
+                    }
+                    val seed = artistName?.takeUnless { it.isBlank() || it.equals("Unknown Artist", true) }.orEmpty()
+                    val starterItems: List<Triple<ImageVector, Color, Pair<String, () -> Unit>>> = when (discoveryPage) {
+                        "Discover" -> listOf(
+                            Triple(Icons.Rounded.History, primaryAccent, "Before they were famous" to {
+                                composerText = "What was the first documented release by $seed"
+                            }),
+                            Triple(Icons.Rounded.AutoAwesome, secondaryAccent, "Hidden gems beyond the hits" to {
+                                composerText = "Find five lesser-known recordings I might have missed by $seed"
+                            }),
+                            Triple(Icons.Rounded.MusicNote, primaryAccent, "Song Detective · Lyrics" to onOpenSongDetective),
+                            Triple(Icons.Rounded.GraphicEq, accentLight, "Travel back to a music scene" to {
+                                composerText = "What was popular in "
+                            })
+                        )
+                        "News" -> listOf(
+                            Triple(Icons.Rounded.AutoAwesome, primaryAccent, "Today's music briefing" to {
+                                composerText = "What’s new in music today? Verify the dates and sources."
+                            }),
+                            Triple(Icons.Rounded.MusicNote, secondaryAccent, "New releases from my top artists" to {
+                                composerText = "Which of my most played artists released music in the last seven days?"
+                            }),
+                            Triple(Icons.Rounded.History, primaryAccent, "Upcoming releases and concerts" to {
+                                composerText = "Find confirmed upcoming releases and concerts for $seed"
+                            }),
+                            Triple(Icons.Rounded.GraphicEq, accentLight, "Artists on the rise" to {
+                                composerText = "Which emerging artists are gaining attention in "
+                            })
+                        )
+                        else -> listOf(
                         Triple(
                             Icons.Rounded.MusicNote,
                             primaryAccent,
@@ -496,7 +552,8 @@ fun AgentChatTabContent(
                                 sendMessage("What songs have I repeated most lately across my listening history?")
                             }
                         )
-                    )
+                        )
+                    }
                     starterItems.forEach { (icon, tint, labelAndAction) ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -621,6 +678,11 @@ fun AgentChatTabContent(
                                 SelectionContainer {
                                     MarkdownChatText(msg.text, textPrimary, textSecondary, primaryAccent)
                                 }
+                            }
+                            if (msg.researchAnswer != null) {
+                                ResearchAnswerView(msg.researchAnswer, textPrimary, primaryAccent)
+                            } else if (msg.hadResearch) {
+                                Text("Web results were shown live. Ask again for current sources.", color = textSecondary, fontSize = 13.sp)
                             }
                             if (msg.chatStatus == "stopped" || msg.chatStatus == "error") {
                                 val isError = msg.chatStatus == "error"
@@ -756,7 +818,7 @@ fun AgentChatTabContent(
                                     } },
                                     onPlayTrack = { track ->
                                         previewQueue = emptyList()
-                                        onPlayTrack(track)
+                                        routeTrack(track)
                                     },
                                     onPreview = {
                                         previewError = null
@@ -788,7 +850,7 @@ fun AgentChatTabContent(
                                     card = uCard,
                                     isSaved = uKey in savedTrackKeys,
                                     onSave = onSaveTrack?.let { cb -> { cb(uTrackInput) } },
-                                    onPlay = { onPlayTrack(uTrackInput) },
+                                    onPlay = { routeTrack(uTrackInput) },
                                     onInspect = { onInspectUniversalCard(uCard) }
                                 )
                             }
@@ -799,14 +861,15 @@ fun AgentChatTabContent(
                                     chartTitle = msg.chartTitle ?: "Top Charts",
                                     entries = msg.chartEntries,
                                     onPlayEntry = { entry ->
-                                        onPlayTrack(
+                                        routeTrack(
                                             PlaylistTrackInput(
                                                 title = entry.title,
                                                 artist = entry.artist,
                                                 album = entry.album,
                                                 album_art_url = entry.albumArtUrl,
                                                 genre = entry.genre,
-                                                track_id = entry.trackId
+                                                track_id = entry.trackId,
+                                                providerLinks = listOfNotNull(entry.url)
                                             )
                                         )
                                     },
@@ -817,7 +880,8 @@ fun AgentChatTabContent(
                                             album = entry.album,
                                             album_art_url = entry.albumArtUrl,
                                             genre = entry.genre,
-                                            track_id = entry.trackId
+                                            track_id = entry.trackId,
+                                            providerLinks = listOfNotNull(entry.url)
                                         )
                                     }
                                 )
@@ -838,7 +902,7 @@ fun AgentChatTabContent(
                                             defaultPlayerName = defaultPlayerName,
                                             isSaved = trackKey in savedTrackKeys,
                                             onSave = onSaveTrack?.let { save -> { save(track) } },
-                                            onPlay = { onPlayTrack(track) },
+                                            onPlay = { routeTrack(track) },
                                             onChoosePlayer = { chooserTrack = track },
                                             onAsk = if (isThinking) null else {
                                                 { sendMessage("Tell me why \"${track.title}\"$by fits and show 2 more like it.") }
@@ -854,6 +918,9 @@ fun AgentChatTabContent(
                                             },
                                             previewPlaying = previewId == id
                                         ) { close ->
+                                            if (track.source_player != "local_files") {
+                                                ChatMenuItem("Share song link") { close(); shareTrack = track }
+                                            }
                                             if (latest) {
                                                 ChatMenuItem("Song story", enabled = !isThinking) {
                                                     close()
@@ -884,8 +951,8 @@ fun AgentChatTabContent(
                                 StitchPlaylistDraftCard(
                                     playlistName = msg.playlistName?.takeIf { it.isNotBlank() } ?: "TuneMind Mix",
                                     tracks = msg.playlistTracks,
-                                    onPlayFirst = { onPlayTrack(msg.playlistTracks.first()) },
-                                    onPlayTrack = onPlayTrack,
+                                    onPlayFirst = { routeTrack(msg.playlistTracks.first()) },
+                                    onPlayTrack = ::routeTrack,
                                     onOpenPlaylists = onOpenPlaylists
                                 )
                                 if (msg.journeyTracks.isEmpty()) {
@@ -998,7 +1065,9 @@ fun AgentChatTabContent(
                 onDraftChange = { composerText = it.take(1000) },
                 prompt = if (messages.isEmpty()) "Ask about music" else "Ask a follow-up",
                 mode = mode,
-                onModeChange = chatManager?.let { it::selectChatMode },
+                onModeChange = chatManager?.let { manager ->
+                    { value -> if (value == "lyrics") onOpenSongDetective() else manager.selectChatMode(value) }
+                },
                 onVoice = onSwitchToVoice,
                 busy = isThinking,
                 onSend = sendCurrentDraft,
@@ -1007,30 +1076,25 @@ fun AgentChatTabContent(
         }
     }
 
+    shareTrack?.let { track ->
+        com.tunemind.app.ui.links.UniversalShareSongDialog(
+            title = track.title, artist = track.artist, album = track.album.orEmpty(),
+            durationMs = track.duration_ms ?: 0L,
+            knownSpotifyUri = track.spotify_uri, knownYtmVideoId = track.ytm_video_id,
+            knownDeezerUrl = com.tunemind.app.provider.RecordingLinks
+                .forPlayer("deezer.android.app", track.providerLinks)
+                ?.takeUnless(com.tunemind.app.provider.RecordingLinks::search),
+            onDismiss = { shareTrack = null }
+        )
+    }
     chooserTrack?.let { target ->
         MusicPlayerChooserSheet(
             trackTitle = target.title,
             trackArtist = target.artist,
             installedProviders = installedProviders,
             onSelectPlayer = { providerId, rememberAsDefault ->
-                if (rememberAsDefault) {
-                    registry.setPreferredProviderId(providerId)
-                }
-                val provider = registry.getProvider(providerId)
-                if (providerId == LocalFilesAudioProvider.PROVIDER_ID) {
-                    if (!TuneMindInAppPlayer.playLocalMatch(context, target.title, target.artist)) {
-                        onPlayTrack(target)
-                    }
-                } else {
-                    MusicPlayerAutoLauncher.openFullTrackExternally(
-                        context = context,
-                        title = target.title,
-                        artist = target.artist,
-                        packageName = provider.packageName.ifBlank { providerId },
-                        displayName = MusicPlayerUiHelper.shortDisplayName(provider),
-                        explicitUrlOrDeepLink = target.spotify_uri
-                    )
-                }
+                registry.selectPlayer(providerId, rememberAsDefault)
+                openWith(target, providerId)
                 chooserTrack = null
             },
             onDismiss = { chooserTrack = null }

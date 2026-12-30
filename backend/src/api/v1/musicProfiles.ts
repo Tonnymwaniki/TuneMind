@@ -70,7 +70,7 @@ const trackProfileCache = new Map<string, CachedEntry<UniversalTrackProfile | nu
 const ytmVideoCache = new Map<string, CachedEntry<string | null>>();
 const songlinkSpotifyCache = new Map<
   string,
-  CachedEntry<{ spotifyUri: string | null; spotifyUrl: string | null; ytmVideoId: string | null }>
+  CachedEntry<{ spotifyUri: string | null; spotifyUrl: string | null; ytmVideoId: string | null; destinations: string[] }>
 >();
 const catalogSearchCache = new Map<string, CachedEntry<OpenCatalogSearchResult>>();
 const lyricsSearchCache = new Map<string, CachedEntry<LrcLibSearchHit[]>>();
@@ -96,6 +96,7 @@ export interface MusicBrainzHit {
 }
 
 export interface GlobalSongDetectiveHit {
+  catalogUrls?: string[];
   trackId: string;
   title: string;
   artist: string;
@@ -258,6 +259,7 @@ export function isStrictTitleArtistMatch(
   return artistHits / Math.max(expArtistWords.size, candArtistWords.size) >= 0.75;
 }
 
+let songlinkBlockedUntil = 0;
 async function fetchJsonWithTimeout(url: string, timeoutMs = 4000, headers?: Record<string, string>): Promise<any | null> {
   if (!isSafeExternalHttpUrl(url)) {
     return null;
@@ -269,6 +271,9 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 4000, headers?: Rec
           headers: { Accept: 'application/json', ...(headers || {}) },
           signal: AbortSignal.timeout(timeoutMs)
         });
+        if (resp.status === 401 && url.startsWith('https://api.song.link/')) {
+          songlinkBlockedUntil = Date.now() + 60 * 60 * 1000;
+        }
         if (resp.status === 429 || resp.status >= 500) {
           const err: any = new Error(`HTTP ${resp.status}`);
           err.status = resp.status;
@@ -299,7 +304,8 @@ async function resolveAudiusHost(): Promise<string | null> {
 async function searchDeezerTracks(
   query: string,
   limit = 10,
-  excludeExplicit = false
+  excludeExplicit = false,
+  distinguishVersions = false
 ): Promise<OpenCatalogTrackHit[]> {
   if (!query.trim()) return [];
   const boundedLimit = Math.min(20, Math.max(1, limit));
@@ -315,7 +321,7 @@ async function searchDeezerTracks(
       return !excludeExplicit || !isExp;
     })
     .map(item => {
-      const title = String(item.title_short || item.title || '').trim();
+      const title = String((distinguishVersions && item.title) || item.title_short || item.title || '').trim();
       const artist = String(item.artist?.name || 'Unknown Artist').trim();
       const art =
         typeof item.album?.cover_xl === 'string'
@@ -550,6 +556,11 @@ export async function resolveYouTubeMusicVideoId(rawTitle: string, rawArtist: st
   return videoId;
 }
 
+export function cachedRecordingDestinations(source: string): string[] {
+  const cached = songlinkSpotifyCache.get(source);
+  return cached && cached.expiresAtMs > Date.now() ? cached.value.destinations : [];
+}
+
 export async function resolveSpotifyUriViaSonglink(
   sourceUrls: Array<string | null | undefined>
 ): Promise<{ spotifyUri: string | null; spotifyUrl: string | null; ytmVideoId: string | null }> {
@@ -577,6 +588,7 @@ export async function resolveSpotifyUriViaSonglink(
       continue;
     }
 
+    if (songlinkBlockedUntil > Date.now()) continue;
     const data = await fetchJsonWithTimeout(
       `https://api.song.link/v1-alpha.1/links?url=${encodeURIComponent(sourceUrl)}`,
       3200
@@ -591,7 +603,9 @@ export async function resolveSpotifyUriViaSonglink(
     const ytmVideoId =
       extractYouTubeVideoIdFromUrl(platforms?.youtubeMusic?.url) ||
       extractYouTubeVideoIdFromUrl(platforms?.youtube?.url);
-    const result = { spotifyUri, spotifyUrl, ytmVideoId };
+    const destinations = ['spotify','appleMusic','youtubeMusic','deezer','tidal','amazonMusic','soundcloud','audiomack','boomplay']
+      .map(key => platforms?.[key]?.url).filter((u): u is string => typeof u === 'string' && u.startsWith('https://') && u.length <= 2048);
+    const result = { spotifyUri, spotifyUrl, ytmVideoId, destinations };
 
     songlinkSpotifyCache.set(sourceUrl, {
       value: result,
@@ -663,7 +677,7 @@ export async function resolveUniversalTrackProfile(
     dz?.deezerUrl || null,
     it?.itunesUrl || null
   ]);
-  const finalYtmVideoId = ytmVideoId || songlinkYtmVideoId || null;
+  const finalYtmVideoId = songlinkYtmVideoId || ytmVideoId || null;
 
   const profile: UniversalTrackProfile = {
     trackId: canonical.trackId,
@@ -698,7 +712,8 @@ export async function searchOpenMusicCatalog(
   artist?: string,
   limit = 8,
   excludeExplicit = false,
-  offset = 0
+  offset = 0,
+  distinguishVersions = false
 ): Promise<OpenCatalogSearchResult> {
   const cleanQuery = (query || '').trim();
   const cleanArtist = (artist || '').trim();
@@ -708,7 +723,7 @@ export async function searchOpenMusicCatalog(
   if (!fullQ) return { search_type: searchType, tracks: [] };
 
   const boundedLimit = Math.min(15, Math.max(1, Number(limit) || 8));
-  const cacheKey = `${searchType}::${fullQ.toLowerCase()}::${boundedLimit}::${excludeExplicit}::${offset}`;
+  const cacheKey = `${searchType}::${fullQ.toLowerCase()}::${boundedLimit}::${excludeExplicit}::${offset}::${distinguishVersions}`;
   const now = Date.now();
   const cached = catalogSearchCache.get(cacheKey);
   if (cached && cached.expiresAtMs > now) return cached.value;
@@ -731,13 +746,16 @@ export async function searchOpenMusicCatalog(
 
   const [itHits, dzHits, auHits] = await Promise.all([
     searchItunesMultiRegionTracks(fullQ, boundedLimit, excludeExplicit),
-    searchDeezerTracks(fullQ, boundedLimit, excludeExplicit),
+    searchDeezerTracks(fullQ, boundedLimit, excludeExplicit, distinguishVersions),
     searchAudiusTracks(fullQ, 4)
   ]);
 
   const mergedMap = new Map<string, OpenCatalogTrackHit>();
   const addOrMerge = (hit: OpenCatalogTrackHit) => {
-    const k = buildCanonicalKey(hit.title, hit.artist);
+    // Song Detective must not merge live/remastered editions or collapse non-Latin titles.
+    const k = distinguishVersions
+      ? JSON.stringify([hit.title,hit.artist].map(s=>s.normalize('NFC').trim().toLowerCase()))
+      : buildCanonicalKey(hit.title, hit.artist);
     const prev = mergedMap.get(k);
     if (!prev) {
       mergedMap.set(k, hit);
@@ -764,7 +782,7 @@ export async function searchOpenMusicCatalog(
   const tracks = ranked.slice(0, boundedLimit);
 
   // Hydrate lead hit with real Spotify URI & YouTube video ID quickly (skip blocking calls in unit test worker)
-  if (tracks[0] && !process.env.JEST_WORKER_ID) {
+  if (tracks[0] && !distinguishVersions && !process.env.JEST_WORKER_ID) {
     const lead = tracks[0];
     const primaryLink = lead.deezerUrl || lead.itunesUrl || null;
     if (primaryLink && !lead.spotifyUri) {
@@ -939,10 +957,13 @@ export async function searchLyricsLrcLib(query: string, limit = 5): Promise<LrcL
         .split(/\r?\n/)
         .map(l => l.trim())
         .filter(Boolean);
-      const matchingLine =
-        lines.find(l => needleTokens.some(tok => l.toLowerCase().includes(tok))) ||
-        lines[0] ||
-        '';
+      // An indexed title alone doesn't establish a match to a remembered lyric.
+      const matchingLine = lines.find(line => {
+        const words = new Set(line.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+        const tokens = [...new Set(needleTokens)];
+        return tokens.length >= 2 &&
+          tokens.filter(token => words.has(token)).length >= Math.ceil(tokens.length * 0.75);
+      }) || '';
 
       hits.push({
         trackName,
@@ -1094,6 +1115,7 @@ export async function detectGlobalSongsByMemory(params: {
     if (!v.profile) continue;
     upsert({
       trackId: v.profile.trackId,
+      catalogUrls: v.profile.deezerUrl ? [v.profile.deezerUrl] : [],
       title: v.profile.cleanTitle,
       artist: v.profile.cleanArtist,
       album: v.profile.albumName || '',
@@ -1129,6 +1151,7 @@ export async function detectGlobalSongsByMemory(params: {
       audiusStreamUrl: hit.audiusStreamUrl,
       ytmVideoId: hit.ytmVideoId,
       spotifyUri: hit.spotifyUri || null,
+      catalogUrls: [hit.deezerUrl, hit.itunesUrl].filter((u): u is string => !!u),
       spotifyUrl: hit.spotifyUrl || null,
       isrc: null,
       lyricSnippet: null,
@@ -1367,7 +1390,8 @@ export async function fetchOpenMusicCharts(params?: {
     }
   }
 
-  if (entries.length === 0) {
+  // Never relabel the US fallback as global.
+  if (entries.length === 0 && normalizedCountry !== 'global' && normalizedCountry !== 'world') {
     try {
       const rssUrl = `https://rss.marketingtools.apple.com/api/v2/${encodeURIComponent(appleCountry)}/music/most-played/${Math.min(25, fetchLimit)}/songs.json`;
       const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(7000) });
@@ -1405,7 +1429,7 @@ export async function fetchOpenMusicCharts(params?: {
     }
   }
 
-  if (entries.length === 0) {
+  if (entries.length === 0 && normalizedCountry !== 'global' && normalizedCountry !== 'world') {
     try {
       const itunesRss = `https://itunes.apple.com/${encodeURIComponent(appleCountry)}/rss/topsongs/limit=${Math.min(25, fetchLimit)}/json`;
       const resp = await fetch(itunesRss, { signal: AbortSignal.timeout(7000) });
@@ -1442,13 +1466,10 @@ export async function fetchOpenMusicCharts(params?: {
   }
 
   const filtered = genreFilter
-    ? entries.filter((e) => `${e.genre} ${e.title} ${e.artist}`.toLowerCase().includes(genreFilter))
+    ? entries.filter(e => e.genre.toLowerCase().includes(genreFilter))
     : entries;
 
-  const finalList = (filtered.length > 0 ? filtered : entries).slice(0, limit).map((e, idx) => ({
-    ...e,
-    rank: genreFilter ? idx + 1 : e.rank
-  }));
+  const finalList = filtered.slice(0, limit);
 
   return {
     chartName: genreFilter ? `${resolvedChartName} · ${params?.genre}` : resolvedChartName,

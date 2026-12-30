@@ -25,7 +25,8 @@ data class PlaylistTrackInput(
     val preview_url: String? = null,
     val play_url: String? = null,
     val provenance_label: String? = null,
-    val is_ai_inferred: Boolean = false
+    val is_ai_inferred: Boolean = false,
+    val providerLinks: List<String> = emptyList()
 )
 
 data class AgentToolCallPayload(
