@@ -5,6 +5,7 @@ import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionE
 import { requireAuth, requireAuthInProduction, resolveEffectiveUserIdentity } from '../../middleware/authMiddleware';
 import { createRateLimiter } from '../../middleware/rateLimiter';
 import { GeminiProviderError } from '../../domain/reasoning/GeminiHydrogen';
+import { GeminiChatAgentService } from '../../domain/reasoning/GeminiChatAgentService';
 import { isHostedAiTesting } from '../../config/premiumLaunch';
 import {
   buildCrisisAgentChatResponse,
@@ -14,6 +15,7 @@ import {
 
 const router = Router();
 const poller = TelemetryReasoningPoller.getInstance();
+const chatAgent = new GeminiChatAgentService();
 
 function chatFailure(error: unknown) {
   if (error instanceof Error && error.name === 'TimeoutError') {
@@ -242,8 +244,6 @@ router.post('/chat', requireAuth, requirePremium, chatPerIpRateLimiter, async (r
       return;
     }
 
-    const { GeminiChatAgentService } = await import('../../domain/reasoning/GeminiChatAgentService');
-    const chatAgent = new GeminiChatAgentService();
     const result = await chatAgent.runChatTurn({
       ...payload,
       user_id: effectiveUserId,
@@ -331,8 +331,6 @@ router.post('/chat-stream', requireAuth, requirePremium, chatPerIpRateLimiter, a
       return;
     }
 
-    const { GeminiChatAgentService } = await import('../../domain/reasoning/GeminiChatAgentService');
-    const chatAgent = new GeminiChatAgentService();
     const result = await chatAgent.runChatTurn(
       {
         ...payload,

@@ -35,6 +35,7 @@ async function interpret(fragment:string, clues:Hints, rejected:Identity[], sign
     'Pick one missing clue field that would best distinguish these songs.',
     [{role:'user',content:JSON.stringify({fragment,clues,rejected})}],undefined,900,{
       jsonMode:true, preferredModel:process.env.GEMINI_MODEL?.trim()||'gemini-3.8-flash',signal,
+      thinkingBudget:0, thinkingLevel:'low',
       responseSchema:{type:'object',properties:{
         guesses:{type:'array',items:{type:'object',properties:{title:{type:'string'},artist:{type:'string'}},required:['title','artist']}},
         variants:{type:'array',items:{type:'string'}},question:{type:'string',enum:[...fields]}

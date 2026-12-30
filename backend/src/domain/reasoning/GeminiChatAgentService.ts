@@ -516,7 +516,9 @@ export class GeminiChatAgentService {
         }
       },
       researchTool, discoveryTool, listeningTool, mixTool,
-      ...musicGraphDeclarations.map((decl) => convertGraphDeclarationToTool(decl))
+      ...(isMusicGraphConfigured()
+        ? musicGraphDeclarations.map((decl) => convertGraphDeclarationToTool(decl))
+        : [])
     ];
   }
 
@@ -678,16 +680,25 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     let lastPlainText = '';
     const turnStartedMs = Date.now();
 
-    for (let step = 0; step < 6; step++) {
+    for (let step = 0; step < 4; step++) {
       signal?.throwIfAborted();
       emit({
         type: 'status',
         label: step === 0 ? 'Reasoning across your TuneMind context…' : 'Synthesizing verified findings…'
       });
 
-      const response: any = await callGeminiMessagesWithTools(systemPrompt, messages, tools, 4096, {
-        signal, preferredModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash'
-      })
+      const response: any = await callGeminiMessagesWithTools(
+        systemPrompt,
+        messages,
+        tools,
+        step === 0 ? 1800 : 2400,
+        {
+          signal,
+          preferredModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
+          thinkingBudget: step === 0 ? 0 : 256,
+          thinkingLevel: 'low'
+        }
+      )
         .catch(err => {
           signal?.throwIfAborted();
           if (!grounding.answer) throw err;
@@ -757,6 +768,29 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
 
       messages.push({ role: 'user', content: toolResults });
 
+      // Fast path: when Google Search was the sole tool called and succeeded cleanly,
+      // Google already presents the full sourced answer + citations separately — skip
+      // the redundant 2nd full Gemini round-trip just to write a 1-sentence intro.
+      if (
+        toolUseBlocks.length === 1 &&
+        toolUseBlocks[0].name === researchTool.name &&
+        grounding.answer &&
+        !grounding.lastChart &&
+        !grounding.lastCreatedPlaylist &&
+        grounding.verifiedTracksByKey.size === 0 &&
+        !grounding.graphUi
+      ) {
+        emit({ type: 'status', label: 'Formatting response…' });
+        finalDecision = {
+          reply_text: 'Here’s what I found from live sources.',
+          display_mode: 'none',
+          approach_summary:
+            req.show_summary === true ? 'Checked live public sources via Google Search.' : undefined,
+          follow_up_suggestions: ['Tell me more about this', 'Find related tracks', 'Check my listening history']
+        };
+        break;
+      }
+
       if (grounding.graphUi) {
         const ui = grounding.graphUi;
         finalDecision = {
@@ -781,7 +815,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         break;
       }
 
-      if ((step === 4 || Date.now() - turnStartedMs > 20_000) && !finalDecision) {
+      if ((step === 2 || Date.now() - turnStartedMs > 12_000) && !finalDecision) {
         messages.push({
           role: 'user',
           content: 'You now have all tool outputs. Call `submit_chat_response` (or `ask_user` / `confirm_match`) cleanly with grounded facts.'

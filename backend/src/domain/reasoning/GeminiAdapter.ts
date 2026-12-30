@@ -22,6 +22,34 @@ export function isGeminiActive(): boolean {
 }
 
 let cachedWorkingGeminiModel: string | null = null;
+const missingModelsCache = new Map<string, number>();
+const MISSING_MODEL_TTL_MS = 10 * 60_000;
+type ThinkingConfigMode = 'level' | 'budget' | 'none';
+const thinkingModeByModel = new Map<string, ThinkingConfigMode>();
+
+function defaultThinkingModeForModel(modelId: string): ThinkingConfigMode {
+  const lower = modelId.toLowerCase();
+  if (/^gemini-3\.[6-9]/.test(lower) || /^gemini-3-/.test(lower) || /^gemini-4/.test(lower)) {
+    return 'level';
+  }
+  if (lower.includes('flash') || lower.includes('2.5') || lower.includes('3.5')) {
+    return 'budget';
+  }
+  return 'none';
+}
+
+function buildThinkingConfig(
+  mode: ThinkingConfigMode,
+  options?: { thinkingBudget?: number; thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high' }
+): Record<string, any> | undefined {
+  if (mode === 'none') return undefined;
+  if (mode === 'level') {
+    const level = options?.thinkingLevel || 'low';
+    return { thinkingLevel: level };
+  }
+  const budget = typeof options?.thinkingBudget === 'number' ? Math.max(0, Math.floor(options.thinkingBudget)) : 0;
+  return { thinkingBudget: budget };
+}
 
 export const DEFAULT_GEMINI_FLASH_MODEL = 'gemini-3.5-flash';
 
@@ -188,16 +216,35 @@ export async function callGeminiMessagesWithTools(
   messages: any[],
   tools?: any[],
   maxTokens: number = 1400,
-  options?: { jsonMode?: boolean; responseSchema?: object; signal?: AbortSignal; preferredModel?: string }
+  options?: {
+    jsonMode?: boolean;
+    responseSchema?: object;
+    signal?: AbortSignal;
+    preferredModel?: string;
+    thinkingBudget?: number;
+    thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
+    timeoutMs?: number;
+  }
 ): Promise<any> {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured');
   }
 
-  const candidateModels = options?.preferredModel
-    ? [...new Set([options.preferredModel,...getCandidateGeminiModels()])]
+  const now = Date.now();
+  const rawCandidates = options?.preferredModel
+    ? [...new Set([options.preferredModel, ...getCandidateGeminiModels()])]
     : getCandidateGeminiModels();
+  const filteredCandidates = rawCandidates.filter((m) => {
+    const failedAt = missingModelsCache.get(m);
+    if (!failedAt) return true;
+    if (now - failedAt > MISSING_MODEL_TTL_MS) {
+      missingModelsCache.delete(m);
+      return true;
+    }
+    return false;
+  });
+  const candidateModels = filteredCandidates.length > 0 ? filteredCandidates : rawCandidates;
   const contents = convertAnthropicMessagesToGemini(messages);
   const functionDeclarations = Array.isArray(tools) && tools.length > 0
     ? tools.map((t) => ({
@@ -206,84 +253,107 @@ export async function callGeminiMessagesWithTools(
         parameters: sanitizeSchemaForGemini(t.input_schema || { type: 'object', properties: {} })
       }))
     : undefined;
+  const requestTimeoutMs = Math.max(5_000, Math.min(30_000, options?.timeoutMs ?? 18_000));
 
   let lastErr: any = null;
   for (const modelId of candidateModels) {
     options?.signal?.throwIfAborted();
-    try {
-      const url = `${GEMINI_BASE_URL}/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const bodyPayload: Record<string, any> = {
-        contents,
-        generationConfig: {
-          maxOutputTokens: maxTokens,
-          temperature: 0.3,
-          ...(options?.jsonMode ? { responseMimeType: 'application/json' } : {}),
-          ...(options?.responseSchema ? { responseSchema: sanitizeSchemaForGemini(options.responseSchema) } : {})
-        }
-      };
+    const url = `${GEMINI_BASE_URL}/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const initialThinkingMode = thinkingModeByModel.get(modelId) ?? defaultThinkingModeForModel(modelId);
+    const thinkingModesToTry: ThinkingConfigMode[] =
+      initialThinkingMode === 'level'
+        ? ['level', 'budget', 'none']
+        : initialThinkingMode === 'budget'
+        ? ['budget', 'none']
+        : ['none'];
 
-      if (systemPrompt && systemPrompt.trim()) {
-        bodyPayload.systemInstruction = {
-          parts: [{ text: systemPrompt }]
-        };
-      }
-      if (functionDeclarations && functionDeclarations.length > 0) {
-        bodyPayload.tools = [{ functionDeclarations }];
-        bodyPayload.toolConfig = {
-          functionCallingConfig: {
-            mode: 'AUTO'
-          }
-        };
-      }
-
-      const json: any = await retryWithBackoff(
-        async () => {
-          const resp = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(bodyPayload),
-            signal: options?.signal
-              ? AbortSignal.any([options.signal, AbortSignal.timeout(20_000)])
-              : AbortSignal.timeout(20_000)
-          });
-          if (!resp.ok) {
-            const errText = await resp.text().catch(() => '');
-            if (resp.status === 404 || resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 503 || resp.status === 429) {
-              return { __nonRetryableError: true, status: resp.status, errText };
-            }
-            const err: any = new Error(`Gemini HTTP ${resp.status}: ${errText.slice(0, 300)}`);
-            err.status = resp.status;
-            throw err;
-          }
-          return resp.json();
-        },
-        {
-          maxAttempts: 1,
-          baseDelayMs: 200,
-          maxDelayMs: 500,
-          shouldRetry: () => false
-        }
-      );
-
-      if (json?.__nonRetryableError) {
-        const err: any = new Error(`Gemini HTTP ${json.status}: ${String(json.errText || '').slice(0, 300)}`);
-        err.status = json.status;
-        throw err;
-      }
-
-      cachedWorkingGeminiModel = modelId;
-      return convertGeminiResponseToAnthropicShape(json, modelId);
-    } catch (err: any) {
+    for (const thinkingMode of thinkingModesToTry) {
       options?.signal?.throwIfAborted();
-      lastErr = err;
-      if (cachedWorkingGeminiModel === modelId) {
-        cachedWorkingGeminiModel = null;
+      try {
+        const thinkingConfig = buildThinkingConfig(thinkingMode, options);
+        const bodyPayload: Record<string, any> = {
+          contents,
+          generationConfig: {
+            maxOutputTokens: maxTokens,
+            temperature: 0.3,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+            ...(options?.jsonMode ? { responseMimeType: 'application/json' } : {}),
+            ...(options?.responseSchema ? { responseSchema: sanitizeSchemaForGemini(options.responseSchema) } : {})
+          }
+        };
+
+        if (systemPrompt && systemPrompt.trim()) {
+          bodyPayload.systemInstruction = {
+            parts: [{ text: systemPrompt }]
+          };
+        }
+        if (functionDeclarations && functionDeclarations.length > 0) {
+          bodyPayload.tools = [{ functionDeclarations }];
+          bodyPayload.toolConfig = {
+            functionCallingConfig: {
+              mode: 'AUTO'
+            }
+          };
+        }
+
+        const json: any = await retryWithBackoff(
+          async () => {
+            const resp = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(bodyPayload),
+              signal: options?.signal
+                ? AbortSignal.any([options.signal, AbortSignal.timeout(requestTimeoutMs)])
+                : AbortSignal.timeout(requestTimeoutMs)
+            });
+            if (!resp.ok) {
+              const errText = await resp.text().catch(() => '');
+              if (resp.status === 404 || resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 503 || resp.status === 429) {
+                return { __nonRetryableError: true, status: resp.status, errText };
+              }
+              const err: any = new Error(`Gemini HTTP ${resp.status}: ${errText.slice(0, 300)}`);
+              err.status = resp.status;
+              throw err;
+            }
+            return resp.json();
+          },
+          {
+            maxAttempts: 1,
+            baseDelayMs: 200,
+            maxDelayMs: 500,
+            shouldRetry: () => false
+          }
+        );
+
+        if (json?.__nonRetryableError) {
+          const errText = String(json.errText || '');
+          if (json.status === 400 && thinkingMode !== 'none' && /thinking/i.test(errText)) {
+            // Try the next compatible thinkingConfig mode on this same model
+            continue;
+          }
+          if (json.status === 404) {
+            missingModelsCache.set(modelId, Date.now());
+          }
+          const err: any = new Error(`Gemini HTTP ${json.status}: ${errText.slice(0, 300)}`);
+          err.status = json.status;
+          throw err;
+        }
+
+        thinkingModeByModel.set(modelId, thinkingMode);
+        cachedWorkingGeminiModel = modelId;
+        return convertGeminiResponseToAnthropicShape(json, modelId);
+      } catch (err: any) {
+        options?.signal?.throwIfAborted();
+        lastErr = err;
+        if (cachedWorkingGeminiModel === modelId) {
+          cachedWorkingGeminiModel = null;
+        }
+        const status = Number(err?.status || 0);
+        if (status === 401 || status === 403) {
+          throw err;
+        }
+        break;
       }
-      const status = Number(err?.status || 0);
-      if (status === 401 || status === 403) {
-        throw err;
-      }
-      continue;
     }
   }
 

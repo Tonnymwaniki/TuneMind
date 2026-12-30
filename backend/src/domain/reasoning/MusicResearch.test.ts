@@ -76,4 +76,42 @@ describe('Research Chat', () => {
     expect(result.candidate_tracks[0].provider_links).toHaveLength(9);
     expect(result.agent_tool_call).toBeNull();
   });
+
+  it('bounds Google Search thinking level and skips the redundant second Gemini call for pure web research', async () => {
+    process.env.GEMINI_API_KEY = 'fixture';
+    const search = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      status: 'completed',
+      steps: [
+        { type: 'google_search_result', result: [{ search_suggestions: '<div>suggestions</div>' }] },
+        { type: 'model_output', content: [{ type: 'text', text: 'Spotify launched in Kenya on Feb 23, 2021.', annotations: [{ type: 'url_citation', url: 'https://example.org/launch' }] }] }
+      ]
+    })));
+    const geminiSpy = jest.spyOn(adapter, 'callGeminiMessagesWithTools')
+      .mockResolvedValueOnce({
+        model: 'gemini-3.8-flash',
+        content: [{
+          type: 'tool_use',
+          name: 'research_music_web',
+          id: 'r1',
+          input: { purpose: 'verify_claim', topic: 'Spotify launch Kenya', market: 'Kenya', period: '2019' }
+        }]
+      } as any);
+
+    const result = await new GeminiChatAgentService().runChatTurn({
+      message: 'What was #1 on Spotify Kenya in 2019?',
+      grounding_ui: true,
+      show_summary: true,
+      user_id: 'fixture'
+    });
+
+    // Must short-circuit after 1 Gemini call (not 2) once Google Search succeeds alone
+    expect(geminiSpy).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledTimes(1);
+    const searchBody = JSON.parse(String(search.mock.calls[0][1]?.body));
+    expect(searchBody.generation_config).toEqual({ thinking_level: 'low', max_output_tokens: 900 });
+    expect(result.google_research?.text).toContain('Feb 23, 2021');
+    expect(result.google_research?.links).toEqual(['https://example.org/launch']);
+    expect(result.google_research?.suggestions).toEqual(['<div>suggestions</div>']);
+    expect(result.approach_summary).toContain('Google Search');
+  });
 });
