@@ -4494,8 +4494,11 @@ class AgentVoiceManager(
         val body = JSONObject().apply {
             put("mode_hint", "lyrics")
             val contextClues = clues.optJSONObject("clues") ?: JSONObject()
-            put("message", (listOf(clues.optString("fragment")) + contextClues.keys().asSequence()
-                .map { contextClues.optString(it) }.toList()).joinToString(" ").trim())
+            val textQuery = (listOf(clues.optString("fragment")) + contextClues.keys().asSequence()
+                .map { contextClues.optString(it) }.toList()).joinToString(" ").trim()
+            put("message", textQuery.ifBlank {
+                if (clues.optString("audio_base64").isNotBlank()) "Identify this sung recording" else ""
+            })
             put("detective", clues)
             put("language", java.util.Locale.getDefault().language)
             put("time_zone", java.time.ZoneId.systemDefault().id)
@@ -4525,7 +4528,9 @@ class AgentVoiceManager(
                 tracks = parseRichTrackArray(payload.optJSONArray("candidate_tracks")).take(3),
                 nextClue = result?.optString("next_clue"),
                 limited = result?.optBoolean("limited") == true,
-                research = ResearchAnswer.parse(payload.optJSONObject("google_research"))
+                research = ResearchAnswer.parse(payload.optJSONObject("google_research")),
+                heardLyrics = result?.optString("heard_lyrics")?.takeIf { it.isNotBlank() },
+                detectedLanguage = result?.optString("detected_language")?.takeIf { it.isNotBlank() }
             )
         }
         verifyOwner()

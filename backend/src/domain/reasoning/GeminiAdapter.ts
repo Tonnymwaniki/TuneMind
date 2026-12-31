@@ -112,6 +112,13 @@ function convertAnthropicMessagesToGemini(messages: any[]): any[] {
         if (!block || typeof block !== 'object') continue;
         if (block.type === 'text' && typeof block.text === 'string') {
           parts.push({ text: block.text });
+        } else if (block.type === 'audio' && typeof block.data === 'string' && typeof block.mime_type === 'string') {
+          parts.push({
+            inlineData: {
+              mimeType: block.mime_type,
+              data: block.data
+            }
+          });
         } else if (block.type === 'tool_use') {
           const toolName = String(block.name || 'tool');
           if (block.id) {

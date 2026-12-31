@@ -149,3 +149,70 @@ test.each(Array.from({length:100},(_,i)=>i))('fragment retrieval fixture %i',i=>
   expect(expected.score).toBeGreaterThan(.68);
   expect(expected.score).toBeGreaterThan(fragmentEvidence(q,[...sample].reverse().join(' ')).score);
 });
+
+test('multilingual singing audio sends inline audio to Gemini, preserves Swahili/English lyrics, and verifies via catalog & LRCLIB', async () => {
+  const sungSwahili = 'nakupenda malaika wangu milele';
+  const swahiliSong = { title: 'Malaika', artist: 'Fadhili William' };
+  const fakeAudioB64 = Buffer.from('A'.repeat(256)).toString('base64');
+  const ai = jest.spyOn(adapter, 'callGeminiMessagesWithTools').mockResolvedValue({
+    model: 'gemini-3.8-flash',
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        heard_lyrics: sungSwahili,
+        detected_language: 'Swahili',
+        guesses: [swahiliSong],
+        variants: ['nakupenda malaika'],
+        question: 'year'
+      })
+    }]
+  });
+  const rpc = jest.fn().mockReturnValue({ abortSignal: async () => ({ data: [] }) });
+  jest.spyOn(graph, 'getGraphDb').mockReturnValue({ rpc } as any);
+  jest.spyOn(catalog, 'searchOpenMusicCatalog').mockResolvedValue({
+    search_type: 'track',
+    tracks: [{
+      title: swahiliSong.title,
+      artist: swahiliSong.artist,
+      trackId: 'dz-malaika',
+      durationMs: 185000,
+      deezerUrl: 'https://www.deezer.com/track/999'
+    }]
+  } as any);
+  const remote = jest.spyOn(global, 'fetch').mockImplementation(async raw => {
+    const url = new URL(String(raw));
+    if (url.hostname !== 'lrclib.net') throw Error('unexpected URL');
+    return new Response(JSON.stringify([{
+      trackName: swahiliSong.title,
+      artistName: swahiliSong.artist,
+      duration: 185,
+      plainLyrics: sungSwahili
+    }]));
+  });
+
+  const res = await run({
+    mode_hint: 'lyrics',
+    message: '',
+    detective: { audio_base64: fakeAudioB64, audio_mime: 'audio/m4a' }
+  });
+
+  expect(ai).toHaveBeenCalledTimes(1);
+  const sentBlocks = ai.mock.calls[0][1][0].content;
+  expect(sentBlocks[0]).toEqual({ type: 'audio', mime_type: 'audio/mp4', data: fakeAudioB64 });
+  expect(res.candidate_tracks[0].title).toBe('Malaika');
+  expect(res.candidate_tracks[0].provenance_label).toBe('Strong match');
+  expect(res.detective_result?.heard_lyrics).toBe(sungSwahili);
+  expect(res.detective_result?.detected_language).toBe('Swahili');
+  expect(JSON.stringify(remote.mock.calls)).not.toContain(fakeAudioB64);
+});
+
+test('rejects invalid audio MIME types without crashing or calling Gemini', async () => {
+  const ai = jest.spyOn(adapter, 'callGeminiMessagesWithTools');
+  const res = await run({
+    mode_hint: 'lyrics',
+    message: '',
+    detective: { audio_base64: Buffer.from('A'.repeat(256)).toString('base64'), audio_mime: 'application/octet-stream' }
+  });
+  expect(ai).not.toHaveBeenCalled();
+  expect(res.candidate_tracks).toEqual([]);
+});

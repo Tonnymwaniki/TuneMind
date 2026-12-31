@@ -6,7 +6,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-if (file("google-services.json").exists()) {
+val isPreviewBuild = providers.gradleProperty("tunemindPreview").orNull == "true"
+
+if (!isPreviewBuild && file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
     apply(plugin = "com.google.firebase.crashlytics")
 }
@@ -136,6 +138,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (isPreviewBuild) {
+                applicationIdSuffix = ".preview"
+            }
+        }
         release {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")

@@ -17,8 +17,39 @@ export interface DetectiveInput {
   rejected?:Identity[];
   use_history?:boolean;
   web?:boolean;
+  audio_base64?:string;
+  audio_mime?:string;
 }
-type Plan = {model:string; guesses:Lead[]; variants:string[]; question?:Field};
+type Plan = {
+  model:string;
+  guesses:Lead[];
+  variants:string[];
+  question?:Field;
+  heardLyrics?:string;
+  detectedLanguage?:string;
+};
+const ALLOWED_AUDIO_MIMES: Record<string, string> = {
+  'audio/mp4': 'audio/mp4',
+  'audio/m4a': 'audio/mp4',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/aac': 'audio/aac',
+  'audio/wav': 'audio/wav',
+  'audio/x-wav': 'audio/wav',
+  'audio/ogg': 'audio/ogg',
+  'audio/webm': 'audio/webm'
+};
+const MAX_AUDIO_BASE64_LEN = 420_000; // ~315 KB decoded, enough for 15-20s mono AAC singing
+
+function sanitizeAudioInput(rawB64: unknown, rawMime: unknown): { data: string; mimeType: string } | null {
+  if (typeof rawB64 !== 'string') return null;
+  const compact = rawB64.replace(/\s+/g, '');
+  if (compact.length < 128 || compact.length > MAX_AUDIO_BASE64_LEN) return null;
+  if (!/^[A-Za-z0-9+/=]+$/.test(compact)) return null;
+  const mimeKey = typeof rawMime === 'string' ? rawMime.split(';')[0].trim().toLowerCase() : 'audio/mp4';
+  const mimeType = ALLOWED_AUDIO_MIMES[mimeKey];
+  if (!mimeType) return null;
+  return { data: compact, mimeType };
+}
 const clean=(x:unknown,max=90)=>typeof x==='string'?x.replace(/\s+/g,' ').trim().slice(0,max):'';
 function identities(rows:unknown, max:number):Identity[] {
   return Array.isArray(rows)?rows.slice(0,max).map(r=>({title:clean(r?.title,180),artist:clean(r?.artist,150)}))
@@ -96,9 +127,85 @@ function contextualScore(lead:Lead, song:OpenCatalogTrackHit, hints:Hints) {
   return score;
 }
 
+async function interpretSingingAudio(
+  audio: { data: string; mimeType: string },
+  typedFragment: string,
+  clues: Hints,
+  rejected: Identity[],
+  signal: AbortSignal
+): Promise<Plan> {
+  const response = await callGeminiMessagesWithTools(
+    'You are TuneMind’s multilingual Singing Ear. A listener is SINGING or humming a part of a song they remember from memory. ' +
+    'They may sing off-key, stretch vowels across notes, pause between beats, or sing in ANY language or code-switching ' +
+    '(English, Swahili, Sheng, Yoruba, Nigerian Pidgin, Zulu, Xhosa, Lingala, Luganda, French, Spanish, Arabic, Hindi, Korean, Portuguese, etc.). ' +
+    'CRITICAL RULES: ' +
+    '1. Listen to BOTH the sung words AND the melody/rhythm/cadence. ' +
+    '2. Transcribe heard_lyrics faithfully in the ORIGINAL language(s) sung — NEVER force Swahili, Sheng, or non-English singing into fake English words. ' +
+    '3. If the audio is silent, muffled noise, or has no discernible singing/speech, return "" for heard_lyrics and [] for guesses. Never invent words from noise. ' +
+    '4. Give up to two alternate phonetic spellings in variants (helpful for Swahili/Sheng/non-English choruses) without continuing or quoting extra lyrics beyond what the user sang. ' +
+    '5. Return up to 5 plausible real recording title + artist pairs in guesses, most likely first, excluding rejected recordings. ' +
+    '6. Set detected_language (e.g. "Swahili · English", "English", "Yoruba · Pidgin") when clear, and pick one missing clue field in question. Return JSON only.',
+    [{
+      role: 'user',
+      content: [
+        { type: 'audio', mime_type: audio.mimeType, data: audio.data },
+        {
+          type: 'text',
+          text: JSON.stringify({
+            typed_words: typedFragment || undefined,
+            clues,
+            rejected
+          })
+        }
+      ]
+    }],
+    undefined,
+    950,
+    {
+      jsonMode: true,
+      preferredModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
+      signal,
+      thinkingBudget: 0,
+      thinkingLevel: 'low',
+      responseSchema: {
+        type: 'object',
+        properties: {
+          heard_lyrics: { type: 'string' },
+          detected_language: { type: 'string' },
+          guesses: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { title: { type: 'string' }, artist: { type: 'string' } },
+              required: ['title', 'artist']
+            }
+          },
+          variants: { type: 'array', items: { type: 'string' } },
+          question: { type: 'string', enum: [...fields] }
+        },
+        required: ['heard_lyrics', 'guesses', 'question']
+      }
+    }
+  );
+  const plan = JSON.parse(response.content.find((c: any) => c.type === 'text')?.text || '{}');
+  const heardLyrics = clean(plan.heard_lyrics, 160);
+  const detectedLanguage = clean(plan.detected_language, 48);
+  return {
+    model: response.model,
+    guesses: identities(plan.guesses, 5),
+    variants: Array.isArray(plan.variants)
+      ? plan.variants.slice(0, 2).map((v: unknown) => clean(v, 140)).filter(Boolean)
+      : [],
+    question: fields.includes(plan.question) ? plan.question : undefined,
+    heardLyrics: heardLyrics || undefined,
+    detectedLanguage: detectedLanguage || undefined
+  };
+}
+
 export async function investigate(req:ChatAgentRequest, emit:(ev:ChatProgressEvent)=>void,parent?:AbortSignal):Promise<ChatAgentResponse> {
   const input=req.detective||{};
-  const fragment=clean(input.fragment,200);
+  let fragment=clean(input.fragment,200);
+  const audio=sanitizeAudioInput(input.audio_base64,input.audio_mime);
   const clues:Hints={};
   for(const key of fields){
     const value=clean(input.clues?.[key],key==='story'||key==='video'?180:55);
@@ -108,8 +215,8 @@ export async function investigate(req:ChatAgentRequest, emit:(ev:ChatProgressEve
   const history=input.use_history===true?identities(req.rolling_history,60):[];
   const result:ChatAgentResponse={status:'ok',model_used:'none',reply_text:'',display_mode:'none',reasoning_steps:[],
     candidate_tracks:[],chart_entries:[],playlist_tracks:[],detective_result:{limited:false}};
-  if(!normalizeWords(fragment) && !Object.values(clues).some(v=>normalizeWords(v))){
-    result.reply_text='Add a few words or a clue about the recording.';
+  if(!audio && !normalizeWords(fragment) && !Object.values(clues).some(v=>normalizeWords(v))){
+    result.reply_text='Sing a part you remember, or add a few words or a clue about the recording.';
     return result;
   }
   parent?.throwIfAborted();
@@ -118,22 +225,48 @@ export async function investigate(req:ChatAgentRequest, emit:(ev:ChatProgressEve
   const progress=(label:string)=>emit({type:'status',label});
   const limited=()=>{ result.detective_result!.limited=true; };
   const accept=(lead:Lead)=>!rejected.some(r=>sameRecording(lead,r));
-  const original=normalizeWords(fragment);
-  progress('Checking your clues and the lyrics index…');
   const find=(q:string,first:boolean)=>q.length>=3?indexed(q,signal,first).catch(()=>{limited();return [];}):Promise.resolve([]);
-  const inferred=interpret(fragment,clues,rejected,AbortSignal.any([signal,AbortSignal.timeout(16000)]))
-    .catch(():Plan=>{limited();return {model:'none',guesses:[],variants:[]};});
-  // Ground only separately entered public context with opt-in. Never send listening data or lyrics to Google Search.
+
+  let plan:Plan;
+  let direct:Lead[]=[];
+  let original=normalizeWords(fragment);
+  // Ground only separately entered public context with opt-in. Never send listening data, audio or lyrics to Google Search.
   const context=fields.filter(k=>clues[k]).map(k=>k+' '+clues[k]).join(', ');
   const query={purpose:'music_detective',topic:context,language:req.language};
   const privateContext=[req.user_id,req.user_email,req.supabase_anon_key]
     .some(v=>typeof v==='string'&&v.length>4&&context.toLowerCase().includes(v.toLowerCase()));
   const web=input.web===true&&req.grounding_ui===true&&!privateContext&&publicQuery(query)&&(!original||!normalizeWords(context).includes(original))
     ?searchMusicSources(query,researchDate(req.time_zone),signal).catch(()=>undefined):undefined;
-  const [direct,plan]=await Promise.all([find(original,true),inferred]);
+
+  if (audio) {
+    progress('Listening to your singing across languages…');
+    plan=await interpretSingingAudio(audio,fragment,clues,rejected,AbortSignal.any([signal,AbortSignal.timeout(18000)]))
+      .catch(():Plan=>{limited();return {model:'none',guesses:[],variants:[]};});
+    signal.throwIfAborted();
+    if (plan.heardLyrics) {
+      result.detective_result!.heard_lyrics=plan.heardLyrics;
+      if (!fragment) {
+        fragment=plan.heardLyrics;
+        original=normalizeWords(fragment);
+      }
+    }
+    if (plan.detectedLanguage) {
+      result.detective_result!.detected_language=plan.detectedLanguage;
+      if (!clues.language) clues.language=plan.detectedLanguage;
+    }
+    if (original) {
+      progress('Searching lyrics index & melody clues…');
+      direct=await find(original,true);
+    }
+  } else {
+    progress('Checking your clues and the lyrics index…');
+    const inferred=interpret(fragment,clues,rejected,AbortSignal.any([signal,AbortSignal.timeout(16000)]))
+      .catch(():Plan=>{limited();return {model:'none',guesses:[],variants:[]};});
+    [direct,plan]=await Promise.all([find(original,true),inferred]);
+  }
   signal.throwIfAborted();
   result.model_used=plan.model;
-  const variants=[...new Set(plan.variants.map(normalizeWords))].filter(v=>v!==original);
+  const variants=[...new Set(plan.variants.map(normalizeWords))].filter(v=>v&&v!==original);
   const alternatives=direct.length?[]:(await Promise.all(variants.map(q=>find(q,false)))).flat();
   signal.throwIfAborted();
   const pool:Lead[]=[];

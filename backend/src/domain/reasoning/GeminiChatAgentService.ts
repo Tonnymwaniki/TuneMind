@@ -219,7 +219,12 @@ export interface ChatUniversalCardSummary {
 }
 
 export interface ChatAgentResponse {
-  detective_result?: {limited:boolean;next_clue?:string};
+  detective_result?: {
+    limited: boolean;
+    next_clue?: string;
+    heard_lyrics?: string;
+    detected_language?: string;
+  };
   google_research?: ResearchAnswer;
   status: 'ok' | 'error';
   model_used: string;
@@ -611,6 +616,8 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       }
     };
 
+    if (req.mode_hint === 'lyrics' && req.detective) return investigate(req, emit, signal);
+
     const userMessage = String(req.message || '').trim();
     if (!userMessage) {
       return {
@@ -625,8 +632,6 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         follow_up_suggestions: []
       };
     }
-
-    if (req.mode_hint === 'lyrics' && req.detective) return investigate(req, emit, signal);
 
     const userId = SupabaseIntelligenceStore.normalizeUserId(req.user_id, req.user_email);
     const supabaseOverride =

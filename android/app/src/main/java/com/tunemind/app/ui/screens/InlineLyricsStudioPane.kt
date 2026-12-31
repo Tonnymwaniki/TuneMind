@@ -1,12 +1,11 @@
 package com.tunemind.app.ui.screens
 
 import android.Manifest
-import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.media.MediaRecorder
+import android.os.Build
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -63,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -95,13 +95,19 @@ import com.tunemind.app.domain.voice.DetectiveError
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Locale
+import java.io.File
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.sin
+
+private const val MAX_SING_SECONDS = 15
 
 private val inlineLyricsClueDefs = linkedMapOf(
     "artist" to ("Artist" to "Who might have sung it?"),
@@ -112,6 +118,98 @@ private val inlineLyricsClueDefs = linkedMapOf(
     "story" to ("Story" to "What was the song about?"),
     "video" to ("Video" to "What do you remember seeing?")
 )
+
+/**
+ * Ephemeral Studio Singing Recorder.
+ * Records raw 16kHz mono AAC/M4A singing audio directly into a temporary cache file
+ * (never speech-to-text, never English-locked, never cuts off on musical pauses),
+ * streams live mic amplitude for the waveform, and deletes the file immediately after reading.
+ */
+private class StudioSingingRecorder(private val context: Context) {
+    private var recorder: MediaRecorder? = null
+    private var tempFile: File? = null
+    private var startedAtMs: Long = 0L
+
+    fun start(): Boolean {
+        cancel()
+        val file = File(context.cacheDir, "tm_sing_${System.currentTimeMillis()}.m4a")
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        return try {
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mr.setAudioChannels(1)
+            mr.setAudioSamplingRate(16_000)
+            mr.setAudioEncodingBitRate(32_000)
+            mr.setMaxDuration(MAX_SING_SECONDS * 1000)
+            mr.setOutputFile(file.absolutePath)
+            mr.prepare()
+            mr.start()
+            recorder = mr
+            tempFile = file
+            startedAtMs = System.currentTimeMillis()
+            true
+        } catch (_: Exception) {
+            runCatching { mr.release() }
+            runCatching { file.delete() }
+            false
+        }
+    }
+
+    fun readNormalizedAmplitude(): Float {
+        val raw = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+        if (raw <= 0) return 0.12f
+        val logScaled = (ln(raw.toDouble() + 1.0) / ln(32768.0)).toFloat()
+        return ((logScaled - 0.35f) / 0.65f).coerceIn(0.14f, 1.0f)
+    }
+
+    fun elapsedMs(): Long = if (startedAtMs > 0L) System.currentTimeMillis() - startedAtMs else 0L
+
+    fun stopAndEncodeBase64(): String? {
+        val mr = recorder
+        val file = tempFile
+        recorder = null
+        tempFile = null
+        startedAtMs = 0L
+        if (mr == null || file == null) return null
+        return try {
+            runCatching { mr.stop() }
+            runCatching { mr.reset() }
+            runCatching { mr.release() }
+            if (!file.exists() || file.length() < 600L || file.length() > 300_000L) {
+                null
+            } else {
+                val bytes = file.readBytes()
+                Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { file.delete() }
+        }
+    }
+
+    fun cancel() {
+        val mr = recorder
+        val file = tempFile
+        recorder = null
+        tempFile = null
+        startedAtMs = 0L
+        if (mr != null) {
+            runCatching { mr.stop() }
+            runCatching { mr.reset() }
+            runCatching { mr.release() }
+        }
+        if (file != null) {
+            runCatching { file.delete() }
+        }
+    }
+}
 
 @Composable
 private fun LiveLyricsWave(
@@ -133,18 +231,18 @@ private fun LiveLyricsWave(
     }
     val smoothEnergy by animateFloatAsState(
         targetValue = voiceEnergy.coerceIn(0f, 1f),
-        animationSpec = tween(120),
+        animationSpec = tween(90),
         label = "VoiceEnergy"
     )
 
-    Canvas(modifier = modifier.fillMaxWidth().height(74.dp)) {
+    Canvas(modifier = modifier.fillMaxWidth().height(76.dp)) {
         val bars = 49
         val step = size.width / bars.toFloat()
-        val ampScale = if (active) (0.48f + 0.52f * smoothEnergy).coerceIn(0.45f, 1.0f) else 0.28f
+        val ampScale = if (active) (0.34f + 0.66f * smoothEnergy).coerceIn(0.32f, 1.0f) else 0.24f
         repeat(bars) { i ->
             val a = i / (bars - 1f)
             val envelope = sin(a * 3.14159f)
-            val kinetic = 0.18f + 0.82f * abs(sin(i * 0.52f + phase) * sin(i * 0.21f + phase * 0.45f))
+            val kinetic = 0.16f + 0.84f * abs(sin(i * 0.52f + phase) * sin(i * 0.21f + phase * 0.45f))
             val halfH = 2.5.dp.toPx() + envelope * size.height * 0.44f * kinetic * ampScale
             val x = step * (i + 0.5f)
             drawLine(
@@ -178,6 +276,7 @@ internal fun InlineLyricsStudioPane(
     val focus = LocalFocusManager.current
     val colors = LocalAdaptiveTheme.current
     val scope = rememberCoroutineScope()
+    val recorder = remember(context) { StudioSingingRecorder(context) }
 
     var fragment by remember { mutableStateOf("") }
     val clues = remember { mutableStateMapOf<String, String>() }
@@ -193,33 +292,40 @@ internal fun InlineLyricsStudioPane(
     var progressLabel by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Voice sing / speak lyrics capture state
-    var isListeningVoice by remember { mutableStateOf(false) }
+    // Raw studio singing recorder state
+    var isRecordingSinging by remember { mutableStateOf(false) }
     var voiceEnergy by remember { mutableFloatStateOf(0f) }
-    var liveVoicePreview by remember { mutableStateOf("") }
-    var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    var meterJob by remember { mutableStateOf<Job?>(null) }
 
     val isHunting = pendingJob != null
     val activeAnswer = answer
     val hasFilledClues = clues.values.any { it.isNotBlank() }
 
-    fun stopVoiceCapture() {
-        isListeningVoice = false
+    fun cancelRecording() {
+        meterJob?.cancel()
+        meterJob = null
+        isRecordingSinging = false
         voiceEnergy = 0f
-        runCatching { recognizer?.stopListening() }
-        runCatching { recognizer?.destroy() }
-        recognizer = null
+        elapsedSec = 0
+        recorder.cancel()
     }
 
-    fun launchHunt(overrideFragment: String? = null) {
+    fun launchHunt(
+        overrideFragment: String? = null,
+        audioBase64: String? = null
+    ) {
         val searchFragment = (overrideFragment ?: fragment).trim()
         val hasAnyClue = clues.values.any { it.isNotBlank() }
-        if (searchFragment.isBlank() && !hasAnyClue) return
+        if (audioBase64.isNullOrBlank() && searchFragment.isBlank() && !hasAnyClue) return
         if (rejected.size >= 30) return
-        stopVoiceCapture()
         focus.clearFocus()
         errorMsg = null
-        progressLabel = "Hunting lyrics index & catalog…"
+        progressLabel = if (!audioBase64.isNullOrBlank()) {
+            "Listening to your singing across languages…"
+        } else {
+            "Hunting lyrics index & catalog…"
+        }
         val payload = JSONObject()
             .put("fragment", searchFragment)
             .put("clues", JSONObject(clues.toMap()))
@@ -228,12 +334,20 @@ internal fun InlineLyricsStudioPane(
             .put("rejected", JSONArray().apply {
                 rejected.forEach { put(JSONObject().put("title", it.title).put("artist", it.artist)) }
             })
+        if (!audioBase64.isNullOrBlank()) {
+            payload.put("audio_base64", audioBase64)
+            payload.put("audio_mime", "audio/mp4")
+        }
         pendingJob?.cancel()
         pendingJob = scope.launch {
             try {
-                answer = manager.findRecording(owner, payload) { stepLabel ->
+                val res = manager.findRecording(owner, payload) { stepLabel ->
                     progressLabel = stepLabel
                 }
+                if (fragment.isBlank() && !res.heardLyrics.isNullOrBlank()) {
+                    fragment = res.heardLyrics.take(200)
+                }
+                answer = res
             } catch (e: CancellationException) {
                 throw e
             } catch (e: DetectiveError) {
@@ -246,88 +360,44 @@ internal fun InlineLyricsStudioPane(
         }
     }
 
-    fun beginVoiceLyricsCapture() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            errorMsg = "Voice lyric capture isn't available on this device. Type the words you remember instead."
+    fun finishSingingAndHunt() {
+        meterJob?.cancel()
+        meterJob = null
+        val durationMs = recorder.elapsedMs()
+        isRecordingSinging = false
+        voiceEnergy = 0f
+        elapsedSec = 0
+        scope.launch {
+            val encoded = withContext(Dispatchers.IO) { recorder.stopAndEncodeBase64() }
+            if (durationMs < 800L || encoded.isNullOrBlank()) {
+                errorMsg = "Sing for at least 2 seconds so TuneMind can hear the line clearly."
+            } else {
+                launchHunt(audioBase64 = encoded)
+            }
+        }
+    }
+
+    fun startStudioSingingCapture() {
+        cancelRecording()
+        errorMsg = null
+        if (!recorder.start()) {
+            errorMsg = "Could not open the microphone. Check if another app is using it."
             return
         }
-        stopVoiceCapture()
-        errorMsg = null
-        liveVoicePreview = ""
-        isListeningVoice = true
-        voiceEnergy = 0.25f
-
-        val sr = SpeechRecognizer.createSpeechRecognizer(context)
-        recognizer = sr
-        sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                isListeningVoice = true
-            }
-
-            override fun onBeginningOfSpeech() {
-                isListeningVoice = true
-            }
-
-            override fun onRmsChanged(rmsdB: Float) {
-                // Map typical Android SpeechRecognizer RMS (-2..12 dB) into 0..1
-                voiceEnergy = ((rmsdB + 2f) / 12f).coerceIn(0.08f, 1f)
-            }
-
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() {
-                voiceEnergy = 0.15f
-            }
-
-            override fun onError(error: Int) {
-                val partial = liveVoicePreview.trim()
-                stopVoiceCapture()
-                if (partial.isNotBlank()) {
-                    fragment = partial.take(200)
-                    launchHunt(fragment)
-                } else if (error != SpeechRecognizer.ERROR_CLIENT) {
-                    errorMsg = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn't catch clear words — try singing or speaking a bit closer."
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone permission to sing or speak lyrics."
-                        else -> "Microphone stopped early. Tap to try singing or speaking again."
-                    }
+        isRecordingSinging = true
+        elapsedSec = 0
+        voiceEnergy = 0.2f
+        meterJob = scope.launch {
+            while (isRecordingSinging) {
+                voiceEnergy = recorder.readNormalizedAmplitude()
+                val secs = (recorder.elapsedMs() / 1000L).toInt().coerceAtMost(MAX_SING_SECONDS)
+                elapsedSec = secs
+                if (recorder.elapsedMs() >= MAX_SING_SECONDS * 1000L) {
+                    finishSingingAndHunt()
+                    break
                 }
+                delay(55L)
             }
-
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val heard = matches?.firstOrNull()?.trim().orEmpty().ifBlank { liveVoicePreview.trim() }
-                stopVoiceCapture()
-                if (heard.isNotBlank()) {
-                    fragment = heard.take(200)
-                    launchHunt(fragment)
-                } else {
-                    errorMsg = "I didn't catch any lyrics. Tap the mic to sing or speak again."
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-                if (!partial.isNullOrBlank()) {
-                    liveVoicePreview = partial
-                    fragment = partial.take(200)
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-        }
-        runCatching { sr.startListening(intent) }.onFailure {
-            stopVoiceCapture()
-            errorMsg = "Could not start the microphone. Type your lyrics or try again."
         }
     }
 
@@ -335,26 +405,21 @@ internal fun InlineLyricsStudioPane(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            beginVoiceLyricsCapture()
+            startStudioSingingCapture()
         } else {
-            errorMsg = "Microphone permission is needed to sing or speak lyrics."
+            errorMsg = "Allow microphone permission to sing lyrics live."
         }
     }
 
-    fun triggerVoiceLyrics() {
-        if (isListeningVoice) {
-            val captured = liveVoicePreview.trim().ifBlank { fragment.trim() }
-            stopVoiceCapture()
-            if (captured.isNotBlank()) {
-                fragment = captured.take(200)
-                launchHunt(fragment)
-            }
+    fun onSingButtonTap() {
+        if (isRecordingSinging) {
+            finishSingingAndHunt()
             return
         }
         val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (hasMic) {
-            beginVoiceLyricsCapture()
+            startStudioSingingCapture()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -362,7 +427,7 @@ internal fun InlineLyricsStudioPane(
 
     DisposableEffect(Unit) {
         onDispose {
-            stopVoiceCapture()
+            cancelRecording()
             pendingJob?.cancel()
         }
     }
@@ -370,12 +435,15 @@ internal fun InlineLyricsStudioPane(
     LaunchedEffect(autoStartVoice) {
         if (autoStartVoice) {
             onConsumeAutoStartVoice()
-            triggerVoiceLyrics()
+            onSingButtonTap()
         }
     }
 
     fun refine(ruleOutCurrent: Boolean) {
         if (ruleOutCurrent) rejected.addAll(activeAnswer?.tracks.orEmpty())
+        if (fragment.isBlank() && !activeAnswer?.heardLyrics.isNullOrBlank()) {
+            fragment = activeAnswer?.heardLyrics.orEmpty().take(200)
+        }
         val suggestedClue = activeAnswer?.nextClue?.takeIf { it in inlineLyricsClueDefs }
         if (suggestedClue != null) {
             clueDrawerOpen = true
@@ -386,7 +454,7 @@ internal fun InlineLyricsStudioPane(
     }
 
     fun resetAll() {
-        stopVoiceCapture()
+        cancelRecording()
         pendingJob?.cancel()
         pendingJob = null
         fragment = ""
@@ -397,7 +465,6 @@ internal fun InlineLyricsStudioPane(
         answer = null
         confirmed = null
         errorMsg = null
-        liveVoicePreview = ""
     }
 
     Column(
@@ -407,7 +474,7 @@ internal fun InlineLyricsStudioPane(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Minimal inline mode header bar
+        // Minimal inline mode header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -430,13 +497,13 @@ internal fun InlineLyricsStudioPane(
                 }
                 Column {
                     Text(
-                        text = "Lyrics Detective",
+                        text = "Lyrics · Sing-to-Find",
                         color = colors.primaryText,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Sing, speak, or type words — TuneMind hunts it down",
+                        text = "Sing in English, Swahili, Sheng, or any language",
                         color = colors.textMuted,
                         fontSize = 11.sp
                     )
@@ -446,7 +513,7 @@ internal fun InlineLyricsStudioPane(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (!isHunting && (activeAnswer != null || rejected.isNotEmpty() || fragment.isNotBlank())) {
+                if (!isHunting && !isRecordingSinging && (activeAnswer != null || rejected.isNotEmpty() || fragment.isNotBlank())) {
                     TextButton(onClick = ::resetAll) {
                         Icon(Icons.Rounded.Refresh, null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.size(4.dp))
@@ -459,7 +526,7 @@ internal fun InlineLyricsStudioPane(
                         .background(colors.cardSurface.copy(alpha = 0.85f))
                         .border(1.dp, colors.border.copy(alpha = 0.40f), CircleShape)
                         .clickable {
-                            stopVoiceCapture()
+                            cancelRecording()
                             onExitLyricsMode()
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -470,7 +537,7 @@ internal fun InlineLyricsStudioPane(
         }
 
         if (isHunting) {
-            // Signature animated hunting stage (preserved & elevated)
+            // Signature animated up-and-down hunting stage
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -479,10 +546,10 @@ internal fun InlineLyricsStudioPane(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                LiveLyricsWave(active = true, voiceEnergy = 0.85f)
+                LiveLyricsWave(active = true, voiceEnergy = 0.88f)
                 Spacer(Modifier.height(18.dp))
                 Text(
-                    text = "HUNTING ACROSS CATALOG & LYRICS",
+                    text = "MULTILINGUAL SINGING EAR · HUNTING",
                     color = colors.primaryAccent,
                     fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace,
@@ -491,7 +558,7 @@ internal fun InlineLyricsStudioPane(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = progressLabel.ifBlank { "Checking your clues and the lyrics index…" },
+                    text = progressLabel.ifBlank { "Listening to your singing across languages…" },
                     color = colors.primaryText,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -517,16 +584,15 @@ internal fun InlineLyricsStudioPane(
                 }
             }
         } else if (activeAnswer == null) {
-            // Minimal, well-engineered inline input + Voice Sing/Speak capture
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Hero Acoustic Voice Capture Card
+                // Hero Studio Singing Capture Card
                 val orbColor by animateColorAsState(
-                    targetValue = if (isListeningVoice) colors.error else colors.primaryAccent,
+                    targetValue = if (isRecordingSinging) colors.error else colors.primaryAccent,
                     animationSpec = tween(180),
                     label = "LyricsOrbColor"
                 )
@@ -534,63 +600,84 @@ internal fun InlineLyricsStudioPane(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(colors.cardSurface.copy(alpha = 0.85f))
+                        .background(colors.cardSurface.copy(alpha = 0.88f))
                         .border(
                             1.dp,
-                            if (isListeningVoice) orbColor.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.45f),
+                            if (isRecordingSinging) orbColor.copy(alpha = 0.72f) else colors.border.copy(alpha = 0.45f),
                             RoundedCornerShape(22.dp)
                         )
                         .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (isRecordingSinging) {
+                        Text(
+                            text = "RECORDING SINGING · 0:${"%02d".format(elapsedSec)} / 0:${"%02d".format(MAX_SING_SECONDS)}",
+                            color = orbColor,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+
                     LiveLyricsWave(
-                        active = isListeningVoice,
-                        voiceEnergy = if (isListeningVoice) voiceEnergy else 0.15f
+                        active = isRecordingSinging,
+                        voiceEnergy = if (isRecordingSinging) voiceEnergy else 0.14f
                     )
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(orbColor)
-                            .clickable(onClick = ::triggerVoiceLyrics)
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isListeningVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                            contentDescription = null,
-                            tint = adaptiveOnAccentColor(orbColor),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = if (isListeningVoice) "Listening… Tap to hunt" else "Sing or Speak Lyrics",
-                            color = adaptiveOnAccentColor(orbColor),
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(orbColor)
+                                .clickable(onClick = ::onSingButtonTap)
+                                .padding(horizontal = 22.dp, vertical = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isRecordingSinging) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = adaptiveOnAccentColor(orbColor),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = if (isRecordingSinging) "Done · Hunt Song" else "Sing a Part You Remember",
+                                color = adaptiveOnAccentColor(orbColor),
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (isRecordingSinging) {
+                            TextButton(onClick = ::cancelRecording) {
+                                Text("Cancel", color = colors.secondaryText, fontSize = 13.sp)
+                            }
+                        }
                     }
 
                     Text(
                         text = when {
-                            isListeningVoice && liveVoicePreview.isNotBlank() -> "Heard: “$liveVoicePreview”"
-                            isListeningVoice -> "Sing or say the lines you remember — I’ll start hunting automatically…"
-                            rejected.isNotEmpty() -> "Skipping ruled-out songs. Sing again, tweak words, or add one clue."
-                            else -> "Sing a line, speak half-remembered words, or spell them how they sound below."
+                            isRecordingSinging -> "Sing naturally — pause for beats if needed. Tap Done when finished."
+                            rejected.isNotEmpty() -> "Skipping ruled-out songs. Sing again, tweak the words below, or add a clue."
+                            else -> "Captures real singing audio across all languages · Analyzed live and never stored."
                         },
-                        color = if (isListeningVoice && liveVoicePreview.isNotBlank()) colors.primaryText else colors.secondaryText,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
+                        color = if (isRecordingSinging) colors.primaryText else colors.secondaryText,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
                         textAlign = TextAlign.Center
                     )
                 }
 
-                // Clean words input
+                // Clean editable words box
                 OutlinedTextField(
                     value = fragment,
                     onValueChange = { fragment = it.take(200) },
-                    placeholder = { Text("Or type the words you remember…", color = colors.secondaryText) },
+                    enabled = !isRecordingSinging,
+                    placeholder = { Text("Or type the words you remember in any language…", color = colors.secondaryText) },
                     minLines = 2,
                     maxLines = 4,
                     shape = RoundedCornerShape(18.dp),
@@ -606,7 +693,7 @@ internal fun InlineLyricsStudioPane(
                     )
                 )
 
-                // Restrained 3-pill paired control bar (NO button overload!)
+                // Restrained 3-pill paired control bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -634,7 +721,6 @@ internal fun InlineLyricsStudioPane(
                     )
                 }
 
-                // Collapsible clue drawer (only expands when user taps "+ Add clue")
                 AnimatedVisibility(visible = clueDrawerOpen) {
                     Column(
                         modifier = Modifier
@@ -717,7 +803,7 @@ internal fun InlineLyricsStudioPane(
 
                 Button(
                     onClick = { launchHunt() },
-                    enabled = (fragment.isNotBlank() || hasFilledClues) && rejected.size < 30,
+                    enabled = !isRecordingSinging && (fragment.isNotBlank() || hasFilledClues) && rejected.size < 30,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 50.dp),
@@ -733,7 +819,7 @@ internal fun InlineLyricsStudioPane(
                 }
             }
         } else {
-            // Ranked playable match results inside Chat
+            // Ranked playable match results inside Chat + what TuneMind heard
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -746,6 +832,35 @@ internal fun InlineLyricsStudioPane(
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
+
+                if (!activeAnswer.heardLyrics.isNullOrBlank()) {
+                    val langTag = activeAnswer.detectedLanguage?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.cardSurface.copy(alpha = 0.78f))
+                            .border(0.85.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "HEARD$langTag".uppercase(),
+                            color = colors.primaryAccent,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp
+                        )
+                        Text(
+                            text = "“${activeAnswer.heardLyrics}”",
+                            color = colors.primaryText,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+
                 if (activeAnswer.limited && confirmed == null && activeAnswer.tracks.isNotEmpty()) {
                     Text(
                         text = "Some lyric sources were unavailable — showing best verified recordings.",
@@ -801,14 +916,14 @@ internal fun InlineLyricsStudioPane(
                             Icon(Icons.Rounded.Close, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(6.dp))
                             Text(
-                                text = if (activeAnswer.tracks.isEmpty()) "Add a clue" else "Not these · Retry",
+                                text = if (activeAnswer.tracks.isEmpty()) "Edit / Add clue" else "Not these · Edit",
                                 fontSize = 13.sp
                             )
                         }
                         Button(
                             onClick = {
                                 answer = null
-                                triggerVoiceLyrics()
+                                onSingButtonTap()
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
