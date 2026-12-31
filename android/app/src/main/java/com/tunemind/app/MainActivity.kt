@@ -1159,21 +1159,6 @@ open class MainActivity : ComponentActivity() {
         val realtimeVoiceAgent = remember(context) {
             com.tunemind.app.domain.voice.RealtimeVoiceAgent(context)
         }
-        DisposableEffect(realtimeVoiceAgent, agentVoiceManager) {
-            realtimeVoiceAgent.bindChatBridge(
-                provideContext = { agentVoiceManager.buildRecentChatContextForVoice(6) },
-                onTurnRecorded = { isUser, text, tracks, playlistName, reasoningSteps ->
-                    agentVoiceManager.recordRealtimeVoiceTurn(
-                        isUser = isUser,
-                        text = text,
-                        tracks = tracks,
-                        playlistName = playlistName,
-                        reasoningSteps = reasoningSteps
-                    )
-                }
-            )
-            onDispose { }
-        }
         val realtimeState by realtimeVoiceAgent.uiState.collectAsState()
         val orchestrator = remember(agentVoiceManager) {
             com.tunemind.app.domain.voice.AgentOrchestrator(
@@ -1261,6 +1246,42 @@ open class MainActivity : ComponentActivity() {
                     realtimeVoiceAgent.startSession()
                 }
             }
+        }
+        DisposableEffect(realtimeVoiceAgent, agentVoiceManager) {
+            realtimeVoiceAgent.bindChatBridge(
+                provideContext = { agentVoiceManager.buildRecentChatContextForVoice(6) },
+                onTurnRecorded = { isUser, text, tracks, playlistName, reasoningSteps, newsWireCards, idolPulseCards ->
+                    agentVoiceManager.recordRealtimeVoiceTurn(
+                        isUser = isUser,
+                        text = text,
+                        tracks = tracks,
+                        playlistName = playlistName,
+                        reasoningSteps = reasoningSteps,
+                        newsWireCards = newsWireCards,
+                        idolPulseCards = idolPulseCards
+                    )
+                },
+                onStudioModeRequested = { mode, autoStartSinging ->
+                    showAgentCompanionScreen = true
+                    updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                    when (mode) {
+                        "artist_radar" -> {
+                            agentVoiceManager.selectChatMode("news")
+                            agentVoiceManager.requestOpenArtistRadar()
+                        }
+                        "lyrics" -> {
+                            agentVoiceManager.selectChatMode("lyrics")
+                            if (autoStartSinging) {
+                                agentVoiceManager.requestAutoStartLyricsSinging()
+                            }
+                        }
+                        else -> {
+                            agentVoiceManager.selectChatMode(mode)
+                        }
+                    }
+                }
+            )
+            onDispose { }
         }
 
         val micPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(

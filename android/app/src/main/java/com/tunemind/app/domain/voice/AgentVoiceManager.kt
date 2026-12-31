@@ -234,6 +234,17 @@ class AgentVoiceManager(
     private val _flowAnalysisFlow = MutableStateFlow("Studio Neural Engine calibrated to your circadian flow.")
     val flowAnalysisFlow: StateFlow<String> = _flowAnalysisFlow
 
+    private val _pendingAutoStartLyricsSinging = MutableStateFlow(false)
+    val pendingAutoStartLyricsSinging: StateFlow<Boolean> = _pendingAutoStartLyricsSinging
+
+    private val _pendingOpenArtistRadar = MutableStateFlow(false)
+    val pendingOpenArtistRadar: StateFlow<Boolean> = _pendingOpenArtistRadar
+
+    fun requestAutoStartLyricsSinging() { _pendingAutoStartLyricsSinging.value = true }
+    fun consumeAutoStartLyricsSinging() { _pendingAutoStartLyricsSinging.value = false }
+    fun requestOpenArtistRadar() { _pendingOpenArtistRadar.value = true }
+    fun consumeOpenArtistRadar() { _pendingOpenArtistRadar.value = false }
+
     fun getObservedTrackKeys(): Set<String> {
         val keys = mutableSetOf<String>()
         runCatching {
@@ -676,7 +687,9 @@ class AgentVoiceManager(
         text: String,
         tracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
         playlistName: String? = null,
-        reasoningSteps: List<String> = emptyList()
+        reasoningSteps: List<String> = emptyList(),
+        newsWireCards: List<ChatNewsWireCard> = emptyList(),
+        idolPulseCards: List<ChatIdolPulseCard> = emptyList()
     ) {
         val clean = text.trim().take(1200)
         if (clean.isBlank() || clearingChatHistory) return
@@ -688,7 +701,7 @@ class AgentVoiceManager(
         val cleanTracks = tracks.take(8)
         val cleanPlaylist = playlistName?.trim()?.takeIf { it.isNotBlank() }
         if (last != null && last.isFromVoice && last.isUser == isUser && (now - last.timestampMs) < 8_000L) {
-            if (last.text.equals(clean, ignoreCase = true)) return
+            if (last.text.equals(clean, ignoreCase = true) && newsWireCards.isEmpty() && idolPulseCards.isEmpty()) return
             // PyAI can emit incremental finalized utterances or multi-sentence assistant transcripts for one turn:
             // merge/update the same bubble cleanly instead of creating duplicate bubbles.
             val mergedText = if (clean.startsWith(last.text, ignoreCase = true)) clean
@@ -700,6 +713,8 @@ class AgentVoiceManager(
                 tracks = if (cleanPlaylist == null && cleanTracks.isNotEmpty()) cleanTracks else last.tracks,
                 playlistName = cleanPlaylist ?: last.playlistName,
                 playlistTracks = if (cleanPlaylist != null && cleanTracks.isNotEmpty()) cleanTracks else last.playlistTracks,
+                newsWireCards = if (newsWireCards.isNotEmpty()) newsWireCards else last.newsWireCards,
+                idolPulseCards = if (idolPulseCards.isNotEmpty()) idolPulseCards else last.idolPulseCards,
                 timestampMs = now
             )
             _chatMessagesFlow.value = _chatMessagesFlow.value.dropLast(1) + updated
@@ -713,6 +728,8 @@ class AgentVoiceManager(
             tracks = if (cleanPlaylist == null) cleanTracks else emptyList(),
             playlistName = cleanPlaylist,
             playlistTracks = if (cleanPlaylist != null) cleanTracks else emptyList(),
+            newsWireCards = newsWireCards,
+            idolPulseCards = idolPulseCards,
             isFromVoice = true,
             timestampMs = now
         )

@@ -123,8 +123,12 @@ class RealtimeVoiceAgent(context: Context) {
         text: String,
         tracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput>,
         playlistName: String?,
-        reasoningSteps: List<String>
+        reasoningSteps: List<String>,
+        newsWireCards: List<ChatNewsWireCard>,
+        idolPulseCards: List<ChatIdolPulseCard>
     ) -> Unit)? = null
+    @Volatile
+    private var onOpenStudioMode: ((mode: String, autoStartSinging: Boolean) -> Unit)? = null
 
     fun bindChatBridge(
         provideContext: () -> List<Pair<String, String>>,
@@ -133,16 +137,22 @@ class RealtimeVoiceAgent(context: Context) {
             text: String,
             tracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput>,
             playlistName: String?,
-            reasoningSteps: List<String>
-        ) -> Unit
+            reasoningSteps: List<String>,
+            newsWireCards: List<ChatNewsWireCard>,
+            idolPulseCards: List<ChatIdolPulseCard>
+        ) -> Unit,
+        onStudioModeRequested: ((mode: String, autoStartSinging: Boolean) -> Unit)? = null
     ) {
         provideChatContext = provideContext
         onChatTurnRecorded = onTurnRecorded
+        onOpenStudioMode = onStudioModeRequested
     }
 
     private var pendingTurnTracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList()
     private var pendingTurnPlaylistName: String? = null
     private var pendingTurnTools: List<String> = emptyList()
+    private var pendingTurnNewsWireCards: List<ChatNewsWireCard> = emptyList()
+    private var pendingTurnIdolPulseCards: List<ChatIdolPulseCard> = emptyList()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -206,6 +216,7 @@ class RealtimeVoiceAgent(context: Context) {
     @Volatile private var assistantReplyGenerating = false
     @Volatile private var lastAudioChunkReceivedAtMs = 0L
     @Volatile private var pendingPlayerLaunchArgs: JSONObject? = null
+    @Volatile private var pendingStudioModeHandoff: Pair<String, Boolean>? = null
     private var deferredPlayerLaunchJob: Job? = null
     private var thinkingTimeoutJob: Job? = null
     private var settleOrDrainJob: Job? = null
@@ -359,6 +370,11 @@ class RealtimeVoiceAgent(context: Context) {
             .distinct()
             .take(8)
             .joinToString(", ")
+        val followedArtistsHeader = runCatching {
+            ArtistRadarStore.load(appContext).followedArtists
+                .take(10)
+                .joinToString(",")
+        }.getOrDefault("")
         val request = Request.Builder()
             .url(if (useUsbBackend) "ws://127.0.0.1:3000/ws/pyai-omni"
                 else "wss://tunemind.co/ws/pyai-omni")
@@ -371,6 +387,11 @@ class RealtimeVoiceAgent(context: Context) {
             .header("X-TuneMind-Audio-Rate", INPUT_SAMPLE_RATE_HZ.toString())
             .header("X-TuneMind-Preferred-Player", preferredName)
             .header("X-TuneMind-Installed-Players", installedNames)
+            .apply {
+                if (followedArtistsHeader.isNotBlank()) {
+                    header("X-TuneMind-Followed-Artists", followedArtistsHeader)
+                }
+            }
             .build()
         webSocket = wsClient.newBuilder().followRedirects(false).build().newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(sock: WebSocket, bytes: ByteString) {
@@ -404,6 +425,28 @@ class RealtimeVoiceAgent(context: Context) {
                             settleOrDrainJob?.cancel()
                             settleOrDrainJob = scope.launch {
                                 waitUntilAudioDrained()
+                                val studioHandoff = synchronized(this@RealtimeVoiceAgent) {
+                                    if (sock !== webSocket) return@launch
+                                    val h = pendingStudioModeHandoff
+                                    if (h != null) {
+                                        pendingStudioModeHandoff = null
+                                        deferredPlayerLaunchJob?.cancel()
+                                        deferredPlayerLaunchJob = null
+                                    }
+                                    h
+                                }
+                                if (studioHandoff != null) {
+                                    delay(140L)
+                                    synchronized(this@RealtimeVoiceAgent) {
+                                        if (sock === webSocket) {
+                                            stopSessionInternal(RealtimePhase.IDLE, "Switched to Chat Studio", null)
+                                        }
+                                    }
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        onOpenStudioMode?.invoke(studioHandoff.first, studioHandoff.second)
+                                    }
+                                    return@launch
+                                }
                                 val playerLaunchArgs = synchronized(this@RealtimeVoiceAgent) {
                                     if (sock !== webSocket) return@launch
                                     val argsObj = pendingPlayerLaunchArgs
@@ -468,15 +511,22 @@ class RealtimeVoiceAgent(context: Context) {
                                         }
                                     }
                                     startLiveCapture(sock)
-                                    // Send active Chat thread context so Voice continues the same conversation seamlessly
+                                    // Send active Chat thread + live Artist Radar followed idols so Voice & Chat share one unified context
                                     runCatching {
                                         val prior = provideChatContext?.invoke().orEmpty()
-                                        if (prior.isNotEmpty()) {
-                                            val arr = org.json.JSONArray()
-                                            prior.takeLast(6).forEach { (role, text) ->
-                                                arr.put(JSONObject().put("role", role).put("text", text.take(280)))
+                                        val followed = ArtistRadarStore.load(appContext).followedArtists.take(10)
+                                        if (prior.isNotEmpty() || followed.isNotEmpty()) {
+                                            val ctxMsg = JSONObject().put("type", "chat_context")
+                                            if (prior.isNotEmpty()) {
+                                                val arr = org.json.JSONArray()
+                                                prior.takeLast(6).forEach { (role, text) ->
+                                                    arr.put(JSONObject().put("role", role).put("text", text.take(280)))
+                                                }
+                                                ctxMsg.put("messages", arr)
                                             }
-                                            val ctxMsg = JSONObject().put("type", "chat_context").put("messages", arr)
+                                            if (followed.isNotEmpty()) {
+                                                ctxMsg.put("followed_artists", org.json.JSONArray(followed))
+                                            }
                                             sock.send(byteArrayOf(3).plus(ctxMsg.toString().encodeToByteArray()).toByteString())
                                         }
                                     }
@@ -501,7 +551,33 @@ class RealtimeVoiceAgent(context: Context) {
                                 }
                                 "deferred_device_action" -> if (phoneAudioViaRelay && phoneAudioStatus == null) {
                                     val actionName = event.optString("name")
-                                    if (actionName == "open_music_player" || actionName == "open_spotify") {
+                                    if (actionName == "open_chat_studio_mode") {
+                                        val evArgs = event.optJSONObject("arguments") ?: JSONObject()
+                                        val targetMode = evArgs.optString("mode", "auto").trim().lowercase().ifBlank { "auto" }
+                                        val autoSing = targetMode == "lyrics" && evArgs.optBoolean("auto_start_singing", true)
+                                        pendingStudioModeHandoff = targetMode to autoSing
+                                        Log.i(TAG, "Queued deferred Chat Studio handoff mode=$targetMode autoSing=$autoSing")
+                                        deferredPlayerLaunchJob?.cancel()
+                                        deferredPlayerLaunchJob = scope.launch {
+                                            delay(6_000L)
+                                            val fallback = synchronized(this@RealtimeVoiceAgent) {
+                                                if (sock !== webSocket) return@launch
+                                                val h = pendingStudioModeHandoff
+                                                pendingStudioModeHandoff = null
+                                                h
+                                            }
+                                            if (fallback != null) {
+                                                synchronized(this@RealtimeVoiceAgent) {
+                                                    if (sock === webSocket) {
+                                                        stopSessionInternal(RealtimePhase.IDLE, "Switched to Chat Studio", null)
+                                                    }
+                                                }
+                                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                                    onOpenStudioMode?.invoke(fallback.first, fallback.second)
+                                                }
+                                            }
+                                        }
+                                    } else if (actionName == "open_music_player" || actionName == "open_spotify") {
                                         val evArgs = event.optJSONObject("arguments") ?: JSONObject()
                                         val q = evArgs.optString("query").trim().take(180)
                                         val p = evArgs.optString("player").trim().take(80)
@@ -605,6 +681,55 @@ class RealtimeVoiceAgent(context: Context) {
                                         }
                                     }
                                     pendingTurnTools = toolList
+                                    pendingTurnNewsWireCards = buildList {
+                                        val wArr = event.optJSONArray("news_wire_cards")
+                                        if (wArr != null) {
+                                            for (i in 0 until minOf(wArr.length(), 4)) {
+                                                val o = wArr.optJSONObject(i) ?: continue
+                                                val hl = o.optString("headline", "").trim()
+                                                if (hl.isBlank()) continue
+                                                add(
+                                                    ChatNewsWireCard(
+                                                        id = o.optString("id", "v_wire_$i"),
+                                                        category = o.optString("category", "INDUSTRY").ifBlank { "INDUSTRY" },
+                                                        publishedDate = o.optString("published_date", "Recent").ifBlank { "Recent" },
+                                                        headline = hl,
+                                                        takeaway = o.optString("takeaway", "").trim(),
+                                                        fullBrief = o.optString("full_brief", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        sourceName = o.optString("source_name", "Music Wire").ifBlank { "Music Wire" },
+                                                        sourceUrl = o.optString("source_url", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        sourceCount = o.optInt("source_count", 1).coerceAtLeast(1)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    pendingTurnIdolPulseCards = buildList {
+                                        val iArr = event.optJSONArray("idol_pulse_cards")
+                                        if (iArr != null) {
+                                            for (i in 0 until minOf(iArr.length(), 5)) {
+                                                val o = iArr.optJSONObject(i) ?: continue
+                                                val art = o.optString("artist", "").trim()
+                                                if (art.isBlank()) continue
+                                                add(
+                                                    ChatIdolPulseCard(
+                                                        artist = art,
+                                                        artistImageUrl = o.optString("artist_image_url", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        statusBadge = o.optString("status_badge", "TRENDING").ifBlank { "TRENDING" },
+                                                        headline = o.optString("headline", "").trim(),
+                                                        headlineDate = o.optString("headline_date", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        latestDropTitle = o.optString("latest_drop_title", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        latestDropDate = o.optString("latest_drop_date", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        latestDropCoverUrl = o.optString("latest_drop_cover_url", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        latestDropLink = o.optString("latest_drop_link", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        latestDropPreviewUrl = o.optString("latest_drop_preview_url", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        sourceName = o.optString("source_name", "").takeIf { it.isNotBlank() && it != "null" },
+                                                        sourceUrl = o.optString("source_url", "").takeIf { it.isNotBlank() && it != "null" }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 "assistant_transcript" -> {
                                     val spoken = event.optString("text").trim().take(1200)
@@ -612,12 +737,16 @@ class RealtimeVoiceAgent(context: Context) {
                                         val tracks = pendingTurnTracks
                                         val plName = pendingTurnPlaylistName
                                         val tools = pendingTurnTools
+                                        val wireCards = pendingTurnNewsWireCards
+                                        val idolCards = pendingTurnIdolPulseCards
                                         pendingTurnTracks = emptyList()
                                         pendingTurnPlaylistName = null
                                         pendingTurnTools = emptyList()
+                                        pendingTurnNewsWireCards = emptyList()
+                                        pendingTurnIdolPulseCards = emptyList()
                                         scope.launch(Dispatchers.IO) {
                                             runCatching {
-                                                onChatTurnRecorded?.invoke(false, spoken, tracks, plName, tools)
+                                                onChatTurnRecorded?.invoke(false, spoken, tracks, plName, tools, wireCards, idolCards)
                                             }
                                         }
                                     }
@@ -645,9 +774,11 @@ class RealtimeVoiceAgent(context: Context) {
                                         pendingTurnTracks = emptyList()
                                         pendingTurnPlaylistName = null
                                         pendingTurnTools = emptyList()
+                                        pendingTurnNewsWireCards = emptyList()
+                                        pendingTurnIdolPulseCards = emptyList()
                                         scope.launch(Dispatchers.IO) {
                                             runCatching {
-                                                onChatTurnRecorded?.invoke(true, text.trim(), emptyList(), null, emptyList())
+                                                onChatTurnRecorded?.invoke(true, text.trim(), emptyList(), null, emptyList(), emptyList(), emptyList())
                                             }
                                         }
                                         _uiState.value = _uiState.value.copy(

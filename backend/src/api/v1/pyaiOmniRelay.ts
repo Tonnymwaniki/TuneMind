@@ -6,7 +6,8 @@ import { forYouTimeZone } from '../../domain/recommendation/ForYouCalendar';
 import { pyAiListeningTools, readPyAiVoiceContext, runPyAiListeningTool } from '../../domain/reasoning/PyAiListeningTools';
 import { describeTuneMindCapabilities, describeTuneMindTool, getResearchTools, runTuneMindResearch } from '../../domain/reasoning/TuneMindAgentRegistry';
 import { projectDeviceFacts, tuneMindDeviceTools } from '../../domain/reasoning/TuneMindDeviceTools';
-import { askTuneMindBrain, askTuneMindBrainTool, encodePcm16AsWavBase64, globalCatalogVoiceTool, isVoicePlannerEnabled, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
+import { askTuneMindBrain, askTuneMindBrainTool, encodePcm16AsWavBase64, globalCatalogVoiceTool, isVoicePlannerEnabled, musicNewsDeskVoiceTool, openChatStudioModeVoiceTool, readLocalTimeTool, readVoiceLocalTime } from '../../domain/reasoning/TuneMindVoicePlanner';
+import { buildIdolPulseCards, buildSixtySecondMusicBrief, fetchBreakingMusicWire } from '../../domain/reasoning/MusicNewsDesk';
 import { detectGlobalSongsByMemory, fetchOpenMusicCharts, searchOpenMusicCatalog } from './musicProfiles';
 import { arePlayPurchasesEnabled, isHostedAiTesting, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import { SubscriptionEntitlementStore } from '../../domain/billing/SubscriptionEntitlementStore';
@@ -92,6 +93,8 @@ const VOICE_TOOL_LABELS: Record<string, string> = {
   read_archived_wrap: 'Loading Wrap summary…',
   read_existing_for_you: 'Checking For You picks…',
   search_global_songs_and_charts: 'Searching global catalog…',
+  get_music_news_desk: 'Checking Artist Radar & Music Wire…',
+  open_chat_studio_mode: 'Opening Chat Studio mode…',
   read_local_time: 'Checking local time…',
   describe_tunemind_capabilities: 'Checking TuneMind tools…'
 };
@@ -107,11 +110,19 @@ function friendlyToolLabel(name: string, preferredPlayer?: string): string {
 function extractVoiceTurnCards(
   toolsUsed: string[],
   rawData: Record<string, unknown> | undefined
-): { playlist_name?: string; tracks: Array<{ title: string; artist: string }>; tools: string[] } | null {
+): {
+  playlist_name?: string;
+  tracks: Array<{ title: string; artist: string }>;
+  news_wire_cards?: unknown[];
+  idol_pulse_cards?: unknown[];
+  tools: string[];
+} | null {
   if (!rawData) return null;
   const tracks: Array<{ title: string; artist: string }> = [];
   const seen = new Set<string>();
   let playlistName: string | undefined;
+  let newsWireCards: unknown[] | undefined;
+  let idolPulseCards: unknown[] | undefined;
 
   const pushTrack = (t: unknown, a: unknown) => {
     const title = cleanText(t, 160);
@@ -127,6 +138,12 @@ function extractVoiceTurnCards(
     if (!val || typeof val !== 'object') continue;
     const obj = val as Record<string, unknown>;
     const facts = (obj.facts && typeof obj.facts === 'object' ? obj.facts : obj) as Record<string, unknown>;
+    if (Array.isArray(facts.news_wire_cards) && facts.news_wire_cards.length > 0) {
+      newsWireCards = facts.news_wire_cards.slice(0, 4);
+    }
+    if (Array.isArray(facts.idol_pulse_cards) && facts.idol_pulse_cards.length > 0) {
+      idolPulseCards = facts.idol_pulse_cards.slice(0, 5);
+    }
     if (!playlistName && typeof facts.playlist_name === 'string' && facts.playlist_name.trim()) {
       playlistName = cleanText(facts.playlist_name, 120);
     }
@@ -146,10 +163,12 @@ function extractVoiceTurnCards(
     }
   }
 
-  if (tracks.length === 0 && !playlistName) return null;
+  if (tracks.length === 0 && !playlistName && !newsWireCards?.length && !idolPulseCards?.length) return null;
   return {
     ...(playlistName ? { playlist_name: playlistName } : {}),
     tracks,
+    ...(newsWireCards?.length ? { news_wire_cards: newsWireCards } : {}),
+    ...(idolPulseCards?.length ? { idol_pulse_cards: idolPulseCards } : {}),
     tools: toolsUsed.map(t => friendlyToolLabel(t).replace(/…$/, ''))
   };
 }
@@ -259,6 +278,11 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             .map(s => s.trim())
             .filter(Boolean)
             .slice(0, 12);
+          const followedArtists = cleanText(request.headers['x-tunemind-followed-artists'], 360)
+            .split(',')
+            .map(s => s.trim())
+            .filter(s => s.length >= 2 && s.length <= 60)
+            .slice(0, 10);
           relay(
             client,
             dial(`${OMNI_URL_BASE}${inputSampleRate}`, ['pyai.v1', `pyai-key.${key}`]),
@@ -274,7 +298,8 @@ export function createPyAiOmniUpgrade(dial = createUpstream, runTool = runPyAiLi
             request.headers['x-tunemind-voice-ui'] === '1',
             preferredPlayer,
             installedPlayers,
-            chargeVoiceSeconds
+            chargeVoiceSeconds,
+            followedArtists
           );
         } catch {
           busy.delete(sessionKey);
@@ -305,7 +330,8 @@ function relay(
   voiceUiEnabled = false,
   preferredPlayer = '',
   installedPlayers: string[] = [],
-  chargeVoiceSeconds?: (seconds: number) => Promise<boolean>
+  chargeVoiceSeconds?: (seconds: number) => Promise<boolean>,
+  initialFollowedArtists: string[] = []
 ) {
   const start = performance.now();
   const inputSamplesPerMs = inputSampleRate / 1000;
@@ -339,6 +365,8 @@ function relay(
     ...(phoneSearchEnabled ? [PHONE_AUDIO_SEARCH_TOOL] : []),
     ...cloudListeningTools,
     globalCatalogVoiceTool,
+    musicNewsDeskVoiceTool,
+    openChatStudioModeVoiceTool,
     describeTuneMindTool,
     readLocalTimeTool,
     ...researchTools
@@ -369,6 +397,7 @@ function relay(
   const recentTurns: Array<{ turn: number; text: string }> = [];
   const recentBrainNotes: string[] = [];
   const priorChatContext: string[] = [];
+  let followedArtists: string[] = [...initialFollowedArtists];
 
   function emitVoiceUi(payload: object) {
     if (!voiceUiEnabled || ended || client.readyState !== WebSocket.OPEN) return;
@@ -467,7 +496,7 @@ function relay(
       ? [
           'OPERATING RULES:',
           '1. You are TuneMind, the voice interface for TuneMind’s Gemini music assistant.',
-          '2. For EVERY TuneMind or music request — songs, artists, mood or genre mixes (love songs, sad songs, chill, Afrobeats, Bongo, Gospel, R&B, Hip-Hop, etc.), playing or searching on Spotify or Phone Audio, playing local mixes or playlists, pausing/skipping/shuffling, playlists (viewing, creating, saving, naming, or adding songs), what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault (recovery progress, resting or restoring songs), streaks, daily insights, Wraps, For You picks, charts, lyrics, music advice or research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
+          '2. For EVERY TuneMind or music request — songs, artists, Artist Radar followed music idols & their news/drops, breaking music industry news, singing/finding lyrics (which hands off to Lyrics Studio), mood or genre mixes (love songs, sad songs, chill, Afrobeats, Bongo, Gospel, R&B, Hip-Hop, etc.), playing or searching on Spotify or other players, playlists, what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, daily insights, Wraps, For You picks, charts, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
           '3. NEVER say you cannot play a song on Spotify, cannot craft a mood mix, cannot create or play a playlist, or cannot access recovery progress or TuneMind records — lookup_tunemind_music handles ALL of those for you. Always call lookup_tunemind_music first, even on follow-up questions, and never invent personal stats or local songs not returned by lookup_tunemind_music.',
           '4. Wait for lookup_tunemind_music to return, then speak its returned answer or facts warmly, clearly, and concisely in one or two short sentences (mention exact percentages/counts when asked).',
           '5. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
@@ -556,15 +585,15 @@ function relay(
   }
 
   function buildKnownMusicContext(): string {
-    if (!sessionFacts) return '';
-    const artists = (sessionFacts.topArtists as { artists?: Array<{ artist?: string }> } | undefined)?.artists
-      ?.map(a => a.artist?.trim()).filter(Boolean).slice(0, 12) ?? [];
-    const recent = (sessionFacts.recentListening as { recent?: Array<{ title?: string; artist?: string }> } | undefined)?.recent
-      ?.map(r => [r.title?.trim(), r.artist?.trim()].filter(Boolean).join(' - ')).filter(Boolean).slice(0, 8) ?? [];
+    const artists = (sessionFacts?.topArtists as { artists?: Array<{ artist?: string }> } | undefined)?.artists
+      ?.map(a => a.artist?.trim()).filter(Boolean).slice(0, 10) ?? [];
+    const recent = (sessionFacts?.recentListening as { recent?: Array<{ title?: string; artist?: string }> } | undefined)?.recent
+      ?.map(r => [r.title?.trim(), r.artist?.trim()].filter(Boolean).join(' - ')).filter(Boolean).slice(0, 6) ?? [];
     return [
-      artists.length ? `Top artists: ${artists.join(', ')}` : '',
+      followedArtists.length ? `Artist Radar Followed Music Idols: ${followedArtists.join(', ')}` : '',
+      artists.length ? `Top listened artists: ${artists.join(', ')}` : '',
       recent.length ? `Recent: ${recent.join('; ')}` : ''
-    ].filter(Boolean).join(' | ').slice(0, 450);
+    ].filter(Boolean).join(' | ').slice(0, 650);
   }
 
   function buildRecentUtteranceContext(): string {
@@ -652,6 +681,91 @@ function relay(
     }
     if (name === readLocalTimeTool.name) {
       return { success: true, ...readVoiceLocalTime(timeZone) };
+    }
+    if (name === openChatStudioModeVoiceTool.name) {
+      const allowedModes = new Set(['lyrics', 'news', 'artist_radar', 'discover', 'my_music', 'auto']);
+      const rawMode = cleanText(args.mode, 24).toLowerCase();
+      const targetMode = allowedModes.has(rawMode) ? rawMode : 'auto';
+      const autoStartSinging = targetMode === 'lyrics' && args.auto_start_singing !== false;
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(control({
+          event: 'deferred_device_action',
+          name: 'open_chat_studio_mode',
+          arguments: { mode: targetMode, auto_start_singing: autoStartSinging }
+        }), { binary: true });
+        return {
+          success: true,
+          status: 'queued_after_speech',
+          mode: targetMode,
+          auto_start_singing: autoStartSinging
+        };
+      }
+      return { success: false, status: 'unavailable' };
+    }
+    if (name === musicNewsDeskVoiceTool.name) {
+      const kind = cleanText(args.kind, 32) || 'idol_pulse';
+      const region = cleanText(args.region, 24) || 'ke';
+      const topic = cleanText(args.topic, 120) || undefined;
+      const requestedArtists = Array.isArray(args.artists)
+        ? args.artists.map(a => cleanText(a, 60)).filter(Boolean).slice(0, 5)
+        : [];
+      const targetArtists = requestedArtists.length > 0 ? requestedArtists : followedArtists.slice(0, 5);
+
+      if (kind === 'idol_pulse') {
+        if (targetArtists.length === 0) {
+          return {
+            success: true,
+            followed_artists: [],
+            status: 'no_followed_artists',
+            summary: 'You have not followed any music idols in Artist Radar yet. Tell me who you follow or open Artist Radar to add them.'
+          };
+        }
+        const idolCards = await buildIdolPulseCards({ artists: targetArtists, signal });
+        return {
+          success: true,
+          followed_artists: targetArtists,
+          idol_pulse_cards: idolCards,
+          idols: idolCards.map(c => ({
+            artist: c.artist,
+            status: c.status_badge,
+            headline: c.headline,
+            headline_date: c.headline_date,
+            latest_drop: c.latest_drop_title,
+            latest_drop_date: c.latest_drop_date,
+            source: c.source_name
+          }))
+        };
+      }
+
+      if (kind === 'sixty_second_brief') {
+        const brief = await buildSixtySecondMusicBrief({
+          region,
+          followedArtists: targetArtists,
+          signal
+        });
+        return {
+          success: true,
+          followed_artists: targetArtists,
+          news_wire_cards: brief.wireCards,
+          idol_pulse_cards: brief.idolCards,
+          headlines: brief.wireCards.map(c => `[${c.category} · ${c.published_date}] ${c.headline}`),
+          idols: brief.idolCards.map(c => `${c.artist} (${c.status_badge}): ${c.headline}`)
+        };
+      }
+
+      const wireCards = await fetchBreakingMusicWire({
+        region,
+        query: topic,
+        artists: targetArtists,
+        limit: 4,
+        hydrateTracks: false,
+        signal
+      });
+      return {
+        success: true,
+        news_wire_cards: wireCards,
+        headlines: wireCards.map(c => `[${c.category} · ${c.published_date}] ${c.headline} — ${c.takeaway}`)
+      };
     }
     if (name === globalCatalogVoiceTool.name) {
       const mode = typeof args.mode === 'string' ? args.mode : 'song_search';
@@ -889,14 +1003,25 @@ function relay(
       }
     } else if (configured && frame[0] === CONTROL) {
       const outcome = readControl(frame);
-      if (outcome?.type === 'chat_context' && Array.isArray(outcome.messages)) {
-        priorChatContext.length = 0;
-        for (const entry of outcome.messages.slice(-6)) {
-          if (!entry || typeof entry !== 'object') continue;
-          const rec = entry as Record<string, unknown>;
-          const role = rec.role === 'user' ? 'User' : 'TuneMind';
-          const text = cleanText(rec.text, 280);
-          if (text) priorChatContext.push(`${role}: ${text}`);
+      if (outcome?.type === 'chat_context') {
+        if (Array.isArray(outcome.messages)) {
+          priorChatContext.length = 0;
+          for (const entry of outcome.messages.slice(-6)) {
+            if (!entry || typeof entry !== 'object') continue;
+            const rec = entry as Record<string, unknown>;
+            const role = rec.role === 'user' ? 'User' : 'TuneMind';
+            const text = cleanText(rec.text, 280);
+            if (text) priorChatContext.push(`${role}: ${text}`);
+          }
+        }
+        if (Array.isArray(outcome.followed_artists)) {
+          const parsed = outcome.followed_artists
+            .map(a => cleanText(a, 60))
+            .filter(s => s.length >= 2)
+            .slice(0, 10);
+          if (parsed.length > 0 || followedArtists.length === 0) {
+            followedArtists = parsed;
+          }
         }
         return;
       }

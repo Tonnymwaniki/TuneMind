@@ -68,6 +68,34 @@ export const globalCatalogVoiceTool: BrainToolDeclaration = {
   }
 };
 
+export const musicNewsDeskVoiceTool: BrainToolDeclaration = {
+  name: 'get_music_news_desk',
+  description: 'Read live Music News Desk updates connected directly to TuneMind’s Artist Radar and live music journalism wires: check news, tours, and latest drops for the listener’s followed music idols (kind="idol_pulse"), breaking global/African music industry headlines (kind="breaking_wire"), or Today’s 60-Second Music Brief (kind="sixty_second_brief"). ALWAYS call kind="idol_pulse" when the listener asks for news or updates on their music idols or followed artists.',
+  parameters: {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['idol_pulse', 'breaking_wire', 'sixty_second_brief'] },
+      artists: { type: 'array', items: { type: 'string' } },
+      region: { type: 'string', maxLength: 32 },
+      topic: { type: 'string', maxLength: 120 }
+    },
+    required: ['kind']
+  }
+};
+
+export const openChatStudioModeVoiceTool: BrainToolDeclaration = {
+  name: 'open_chat_studio_mode',
+  description: 'Switch the listener seamlessly from Voice AI into a dedicated TuneMind Chat Studio mode. ALWAYS call with mode="lyrics" and auto_start_singing=true whenever the listener starts singing/humming a song or asks to sing lyrics to find a song (Lyrics Studio has the dedicated multilingual Singing Ear & Genius/LRCLIB global lyrics library). Also use mode="news", "artist_radar", "discover", or "my_music" when they ask to open those studios.',
+  parameters: {
+    type: 'object',
+    properties: {
+      mode: { type: 'string', enum: ['lyrics', 'news', 'artist_radar', 'discover', 'my_music', 'auto'] },
+      auto_start_singing: { type: 'boolean' }
+    },
+    required: ['mode']
+  }
+};
+
 export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string {
   // Downsample 16 kHz+ audio 2:1 to 8 kHz for Gemini voice hearing — cuts upload payload & latency ~2-3x
   // while preserving full 4 kHz telephony speech bandwidth (crystal-clear accents, artist names, song titles).
@@ -103,7 +131,7 @@ export function encodePcm16AsWavBase64(pcm: Buffer, sampleRate: number): string 
 
 export const askTuneMindBrainTool = {
   name: 'lookup_tunemind_music',
-  description: 'Query TuneMind’s Gemini music assistant for any listener music request — local Phone Audio tracks and library, external music players (the listener’s chosen default player or any installed app like Spotify, YouTube Music, Boomplay, Audiomack, Deezer, Apple Music), TuneMind playlists, all-time and recent listening records, top songs and artists, current playback status, Fresh and Resting Vault songs and recovery progress, Song Cards, streaks, daily insights, archived Wraps, For You picks, global charts, lyrics lookup, music research, and local time/date.',
+  description: 'Query TuneMind’s Gemini music assistant for any listener music request — Artist Radar followed music idols news & drops, Breaking Music Wire & 60s Brief, switching to Lyrics Singing Studio when the user wants to sing lyrics, external music players (Spotify, YouTube Music, Boomplay, Audiomack, Deezer, Apple Music), local Phone Audio tracks, TuneMind playlists, listening records, top songs/artists, Fresh and Resting Vault, Song Cards, streaks, Wraps, For You picks, global charts, and local time/date.',
   execution: 'client' as const,
   parameters: {
     type: 'object',
@@ -229,7 +257,9 @@ export async function askTuneMindBrain(
             installedPlayers.length > 0
               ? `Detected music players installed on this phone: ${installedPlayers.join(', ')}.`
               : '',
-            'Choose and call whichever tools are needed: live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_local_song_card for any song’s live plays/minutes/state; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; manage_vault_song to rest or restore a song; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist, play_playlist for TuneMind playlists), synced For You, global catalog/charts/lyrics (search_global_songs_and_charts), archived Wraps, Now Playing, Phone Audio search/play/local mix/control/queue (search_phone_audio, play_phone_audio, play_local_mix, control_phone_audio, control_queue), or the listener’s music player (open_music_player).',
+            'Choose and call whichever tools are needed: Artist Radar & live Music News Desk (get_music_news_desk with kind="idol_pulse" for news/drops on the listener’s followed music idols, kind="breaking_wire" for music industry news, or kind="sixty_second_brief" for Today’s 60s Brief), switching into dedicated Chat Studio modes (open_chat_studio_mode — ALWAYS call mode="lyrics" with auto_start_singing=true if the user wants to sing lyrics or find a song by singing, or mode="artist_radar"/"news"/"discover"/"my_music" when asked to open those views), live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_local_song_card for any song’s live plays/minutes/state; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; manage_vault_song to rest or restore a song; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist, play_playlist for TuneMind playlists), synced For You, global catalog/charts/lyrics (search_global_songs_and_charts), archived Wraps, Now Playing, Phone Audio search/play/local mix/control/queue (search_phone_audio, play_phone_audio, play_local_mix, control_phone_audio, control_queue), or the listener’s music player (open_music_player).',
+            'ARTIST RADAR & MUSIC IDOLS: Check the listener’s followed music idols in knownMusicContext. Whenever they ask "any news on my music idols", "check my followed artists", or "what’s new with my artists", IMMEDIATELY call get_music_news_desk(kind="idol_pulse") and ALWAYS name their actual followed idols in your answer (never ignore their Artist Radar list!).',
+            'SINGING LYRICS HAND-OFF: If the listener says they want to sing a song, hum a song, or starts singing lyrics to identify a song in Voice Mode, IMMEDIATELY call open_chat_studio_mode(mode="lyrics", auto_start_singing=true) so TuneMind switches smoothly into Lyrics Studio where our multilingual Singing Ear & Genius/LRCLIB global lyrics engine can catch every word cleanly.',
             'MOOD, GENRE & ZERO HALLUCINATION: You understand every music genre and mood naturally (love songs, heartbreak/sad songs, chill, gospel, Afrobeats, Bongo Flava, Amapiano, Kikuyu/East African, R&B, Hip-Hop, Pop, Rock, Jazz, Focus, Workout). NEVER invent fake user stats, fake local files, or fake playback capabilities. When asked for mood/genre songs from local phone files (e.g. "sad songs or love songs in my phone files"), call search_phone_audio to inspect real files on the phone (or play_local_mix when the real local songs are already in recent session context).',
             'PLAYLISTS & MULTI-SONG REQUESTS (SINGLE ROUND): You only have ONE tool round per turn. Only use populate_from when the listener specifically asks for their own top songs or Fresh/Resting Vault. For curated mood/genre playlists that ask to save or play songs (like "craft 4 love songs and play them"), choose the real well-known songs directly from your music knowledge and immediately call BOTH create_playlist(name, tracks: [{title, artist}, ...]) WITHOUT populate_from AND open_music_player(query: "<Song 1 Title> <Song 1 Artist>") in parallel right now — do NOT spend the round calling search_global_songs_and_charts first! Never claim an external player queued all 4 automatically — TuneMind saves all 4 to the playlist and starts Song 1 in their chosen music player.',
             'PREFERRED MUSIC PLAYER (NO HARDCODING): NEVER default to Spotify when the listener has chosen another player in Playback Output! When calling open_music_player, ALWAYS populate query with the exact song title and/or artist name (including a track referenced from recent turns like "play it"). Leave player empty so Android automatically opens their chosen default player from Playback Output; ONLY pass player when the listener explicitly named a specific app (e.g. "play Drake on Boomplay" -> player: "Boomplay", "on YouTube Music" -> player: "YouTube Music", "on Spotify" -> player: "Spotify").',
@@ -321,6 +351,26 @@ export async function askTuneMindBrain(
           const pName = typeof facts.playlist_name === 'string' ? facts.playlist_name : 'your playlist';
           const count = typeof facts.track_count === 'number' ? facts.track_count : 0;
           actionMessages.push(`Added to ${pName}. It now has ${count} ${count === 1 ? 'song' : 'songs'}.`);
+        } else if (name === 'open_chat_studio_mode' && output.status === 'queued_after_speech') {
+          const targetMode = typeof output.mode === 'string' ? output.mode : 'auto';
+          const autoSing = output.auto_start_singing === true;
+          if (targetMode === 'lyrics') {
+            actionMessages.push(
+              autoSing
+                ? 'Opening Lyrics Studio for you — go ahead and sing the line you remember.'
+                : 'Opening Lyrics Studio for you now.'
+            );
+          } else if (targetMode === 'artist_radar') {
+            actionMessages.push('Opening Artist Radar so you can view or follow your music idols.');
+          } else if (targetMode === 'news') {
+            actionMessages.push('Opening TuneMind News Desk for live headlines, idols, and charts.');
+          } else if (targetMode === 'discover') {
+            actionMessages.push('Opening Discovery mode in Chat Studio.');
+          } else if (targetMode === 'my_music') {
+            actionMessages.push('Opening My Music in Chat Studio.');
+          } else {
+            actionMessages.push('Switching back to Chat Studio.');
+          }
         } else if (name === 'control_phone_audio' && output.status === 'applied') {
           const facts = (output.facts && typeof output.facts === 'object' ? output.facts : {}) as Record<string, unknown>;
           const act = typeof facts.action === 'string' ? facts.action : 'updated';

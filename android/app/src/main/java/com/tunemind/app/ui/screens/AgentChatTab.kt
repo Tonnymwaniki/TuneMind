@@ -204,6 +204,13 @@ fun AgentChatTabContent(
     var deletingMoment by remember(threadKey) { mutableStateOf<ChatMusicMoment?>(null) }
     var modeDrawerOpen by remember(threadKey) { mutableStateOf(false) }
     var autoStartVoiceLyrics by remember(threadKey) { mutableStateOf(false) }
+    val pendingAutoStartLyrics = chatManager?.pendingAutoStartLyricsSinging?.collectAsState()?.value ?: false
+    LaunchedEffect(pendingAutoStartLyrics) {
+        if (pendingAutoStartLyrics) {
+            autoStartVoiceLyrics = true
+            chatManager?.consumeAutoStartLyricsSinging()
+        }
+    }
     var activeSourcesSheet by remember(threadKey) { mutableStateOf<List<ChatVerifiedSource>?>(null) }
     val observedTrackKeys = remember(chatManager, savedTrackKeys, messages.size) {
         (chatManager?.getObservedTrackKeys().orEmpty()) + savedTrackKeys

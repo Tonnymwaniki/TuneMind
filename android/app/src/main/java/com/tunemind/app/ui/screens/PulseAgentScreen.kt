@@ -706,6 +706,13 @@ fun AgentCompanionOverlay(
     }
 
     var artistRadarOpen by remember { mutableStateOf(false) }
+    val pendingOpenRadar = chatManager?.pendingOpenArtistRadar?.collectAsState()?.value ?: false
+    LaunchedEffect(pendingOpenRadar) {
+        if (pendingOpenRadar) {
+            artistRadarOpen = true
+            chatManager?.consumeOpenArtistRadar()
+        }
+    }
     val currentChatMode = chatManager?.chatMode?.collectAsState()?.value ?: "auto"
     val activeSubMode = remember(currentChatMode) { ChatStudioMode.fromKey(currentChatMode) }
 
