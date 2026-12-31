@@ -1567,6 +1567,62 @@ router.get('/artist-radar', async (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/v1/music/news-wire?region=global|ke|ng|us|gb&q=...&limit=6
+ * Live Music News Desk RSS wire converted into structured TuneMind Breaking Wire Cards.
+ */
+router.get('/news-wire', async (req: Request, res: Response) => {
+  try {
+    const region = typeof req.query.region === 'string' ? req.query.region : 'global';
+    const query = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : undefined;
+    const limit = Math.min(8, Math.max(1, parseInt(String(req.query.limit || '5'), 10) || 5));
+    const artistsRaw = typeof req.query.artists === 'string' ? req.query.artists : '';
+    const artists = artistsRaw
+      .split(',')
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length >= 2 && s.length <= 60)
+      .slice(0, 5);
+    const { fetchBreakingMusicWire } = await import('../../domain/reasoning/MusicNewsDesk');
+    const cards = await fetchBreakingMusicWire({
+      region,
+      query,
+      artists,
+      limit,
+      hydrateTracks: false
+    });
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.json({ status: 'ok', updatedAt: new Date().toISOString(), cards });
+  } catch (err: any) {
+    console.error('[MusicProfiles] /news-wire error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to load music news wire' });
+  }
+});
+
+/**
+ * GET /api/v1/music/idol-pulse?artists=Bien,Burna%20Boy,SZA
+ * Structured Idol Pulse Cards combining Deezer latest drops, avatars, previews, and live RSS wire headlines.
+ */
+router.get('/idol-pulse', async (req: Request, res: Response) => {
+  try {
+    const raw = String(req.query.artists || '').trim();
+    const artists = raw
+      .split(',')
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length >= 2 && s.length <= 60)
+      .slice(0, 5);
+    if (artists.length === 0) {
+      return res.json({ status: 'ok', checkedAt: new Date().toISOString(), cards: [] });
+    }
+    const { buildIdolPulseCards } = await import('../../domain/reasoning/MusicNewsDesk');
+    const cards = await buildIdolPulseCards({ artists });
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.json({ status: 'ok', checkedAt: new Date().toISOString(), cards });
+  } catch (err: any) {
+    console.error('[MusicProfiles] /idol-pulse error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to load Idol Pulse' });
+  }
+});
+
+/**
  * GET /api/v1/music/resolve-playable?title=...&artist=...
  * Resolves exact playable endpoints for Hybrid Mode:
  * - audiusStreamUrl (full song in-app)

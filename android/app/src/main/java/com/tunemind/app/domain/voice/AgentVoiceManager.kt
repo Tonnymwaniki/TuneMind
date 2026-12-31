@@ -129,6 +129,44 @@ data class ChatListeningLifeCard(
     val localTracksCount: Int
 )
 
+data class ChatVerifiedSource(
+    val title: String,
+    val domain: String,
+    val url: String
+)
+
+data class ChatNewsWireCard(
+    val id: String,
+    val category: String,
+    val publishedDate: String,
+    val headline: String,
+    val takeaway: String,
+    val fullBrief: String? = null,
+    val sourceName: String,
+    val sourceUrl: String? = null,
+    val sourceCount: Int = 1,
+    val sources: List<ChatVerifiedSource> = emptyList(),
+    val relatedTrack: com.tunemind.app.domain.execution.PlaylistTrackInput? = null,
+    val personalHook: String? = null
+)
+
+data class ChatIdolPulseCard(
+    val artist: String,
+    val artistImageUrl: String? = null,
+    val statusBadge: String,
+    val headline: String,
+    val headlineDate: String? = null,
+    val latestDropTitle: String? = null,
+    val latestDropDate: String? = null,
+    val latestDropCoverUrl: String? = null,
+    val latestDropLink: String? = null,
+    val latestDropPreviewUrl: String? = null,
+    val personalPlays: Int = 0,
+    val personalHook: String? = null,
+    val sourceName: String? = null,
+    val sourceUrl: String? = null
+)
+
 data class AgentChatMessage(
     val id: String = java.util.UUID.randomUUID().toString(),
     val isUser: Boolean,
@@ -142,6 +180,9 @@ data class AgentChatMessage(
     val playlistName: String? = null,
     val playlistTracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
     val listeningLifeCard: ChatListeningLifeCard? = null,
+    val newsWireCards: List<ChatNewsWireCard> = emptyList(),
+    val idolPulseCards: List<ChatIdolPulseCard> = emptyList(),
+    val verifiedSources: List<ChatVerifiedSource> = emptyList(),
     val followUpSuggestions: List<String> = emptyList(),
     val graphQuestion: String? = null,
     val graphOptions: List<String> = emptyList(),
@@ -192,6 +233,50 @@ class AgentVoiceManager(
 
     private val _flowAnalysisFlow = MutableStateFlow("Studio Neural Engine calibrated to your circadian flow.")
     val flowAnalysisFlow: StateFlow<String> = _flowAnalysisFlow
+
+    fun getObservedTrackKeys(): Set<String> {
+        val keys = mutableSetOf<String>()
+        runCatching {
+            getRecentTracks?.invoke().orEmpty().forEach { entry ->
+                val title = entry.title.orEmpty().trim()
+                val artist = entry.artist.orEmpty().trim()
+                if (title.isNotBlank()) {
+                    keys += com.tunemind.app.domain.model.TrackIdentityResolver.buildNormalizedMatchKey(title, artist)
+                }
+            }
+            getCleanPlayHistory?.invoke().orEmpty().forEach { ev ->
+                val title = ev.title.trim()
+                val artist = ev.artist.trim()
+                if (title.isNotBlank()) {
+                    keys += com.tunemind.app.domain.model.TrackIdentityResolver.buildNormalizedMatchKey(title, artist)
+                }
+            }
+        }
+        return keys
+    }
+
+    fun getArtistPlayCounts(): Map<String, Int> {
+        val counts = mutableMapOf<String, Int>()
+        runCatching {
+            val recent = getRecentTracks?.invoke().orEmpty()
+            if (recent.isNotEmpty()) {
+                recent.forEach { entry ->
+                    val artist = entry.artist.orEmpty().trim().lowercase()
+                    if (artist.isNotBlank() && artist != "unknown artist") {
+                        counts[artist] = (counts[artist] ?: 0) + entry.distinctAppearanceCount.coerceAtLeast(1)
+                    }
+                }
+            } else {
+                getCleanPlayHistory?.invoke().orEmpty().forEach { ev ->
+                    val artist = ev.artist.trim().lowercase()
+                    if (artist.isNotBlank() && artist != "unknown artist") {
+                        counts[artist] = (counts[artist] ?: 0) + 1
+                    }
+                }
+            }
+        }
+        return counts
+    }
 
     private val _agentSatietyFlow = MutableStateFlow(22)
     val agentSatietyFlow: StateFlow<Int> = _agentSatietyFlow
@@ -4769,6 +4854,113 @@ class AgentVoiceManager(
             }
         }
 
+        val parsedResearch = ResearchAnswer.parse(json.optJSONObject("google_research"))
+        val isGenericLivePlaceholder = replyText.trim().let { raw ->
+            raw.equals("Here’s what I found from live sources.", ignoreCase = true) ||
+                raw.equals("Here's what I found from live sources.", ignoreCase = true) ||
+                raw.equals("Here’s the sourced result.", ignoreCase = true) ||
+                raw.equals("Here's the sourced result.", ignoreCase = true)
+        }
+        val finalReplyText = if (isGenericLivePlaceholder && !parsedResearch?.text.isNullOrBlank()) {
+            parsedResearch!!.text.trim()
+        } else {
+            replyText
+        }
+
+        val parsedVerifiedSources = buildList {
+            val srcArr = json.optJSONArray("verified_sources")
+            if (srcArr != null) {
+                for (i in 0 until srcArr.length()) {
+                    val o = srcArr.optJSONObject(i) ?: continue
+                    val url = o.optString("url", "").trim()
+                    if (url.isBlank()) continue
+                    val domain = o.optString("domain", "").ifBlank {
+                        com.tunemind.app.provider.RecordingLinks.safeHost(url) ?: "source"
+                    }
+                    val title = o.optString("title", "").ifBlank { domain }
+                    add(ChatVerifiedSource(title = title, domain = domain, url = url))
+                }
+            }
+            if (isEmpty() && parsedResearch != null) {
+                parsedResearch.links.forEach { url ->
+                    val host = com.tunemind.app.provider.RecordingLinks.safeHost(url) ?: return@forEach
+                    add(ChatVerifiedSource(title = host, domain = host, url = url))
+                }
+            }
+        }.distinctBy { it.url }.take(8)
+
+        val parsedNewsWireCards = buildList {
+            val wireArr = json.optJSONArray("news_wire_cards")
+            if (wireArr != null) {
+                for (i in 0 until wireArr.length()) {
+                    val o = wireArr.optJSONObject(i) ?: continue
+                    val headline = o.optString("headline", "").trim()
+                    if (headline.isBlank()) continue
+                    val cardSources = buildList {
+                        val sArr = o.optJSONArray("sources")
+                        if (sArr != null) {
+                            for (j in 0 until sArr.length()) {
+                                val so = sArr.optJSONObject(j) ?: continue
+                                val u = so.optString("url", "").trim()
+                                if (u.isBlank()) continue
+                                val d = so.optString("domain", "").ifBlank {
+                                    com.tunemind.app.provider.RecordingLinks.safeHost(u) ?: "source"
+                                }
+                                add(ChatVerifiedSource(so.optString("title", "").ifBlank { d }, d, u))
+                            }
+                        }
+                    }
+                    val relObj = o.optJSONObject("related_track")
+                    val relTrack = relObj?.let { parseRichTrackArray(org.json.JSONArray().put(it)).firstOrNull() }
+                    add(
+                        ChatNewsWireCard(
+                            id = o.optString("id", "wire_$i"),
+                            category = o.optString("category", "INDUSTRY").ifBlank { "INDUSTRY" },
+                            publishedDate = o.optString("published_date", "Recent").ifBlank { "Recent" },
+                            headline = headline,
+                            takeaway = o.optString("takeaway", "").trim(),
+                            fullBrief = o.optString("full_brief", "").takeIf { it.isNotBlank() && it != "null" },
+                            sourceName = o.optString("source_name", "Music Wire").ifBlank { "Music Wire" },
+                            sourceUrl = o.optString("source_url", "").takeIf { it.isNotBlank() && it != "null" },
+                            sourceCount = o.optInt("source_count", cardSources.size.coerceAtLeast(1)).coerceAtLeast(1),
+                            sources = cardSources,
+                            relatedTrack = relTrack,
+                            personalHook = o.optString("personal_hook", "").takeIf { it.isNotBlank() && it != "null" }
+                        )
+                    )
+                }
+            }
+        }
+
+        val parsedIdolPulseCards = buildList {
+            val idolArr = json.optJSONArray("idol_pulse_cards")
+            if (idolArr != null) {
+                for (i in 0 until idolArr.length()) {
+                    val o = idolArr.optJSONObject(i) ?: continue
+                    val artist = o.optString("artist", "").trim()
+                    if (artist.isBlank()) continue
+                    add(
+                        ChatIdolPulseCard(
+                            artist = artist,
+                            artistImageUrl = o.optString("artist_image_url", "").takeIf { it.isNotBlank() && it != "null" },
+                            statusBadge = o.optString("status_badge", "TRENDING").ifBlank { "TRENDING" },
+                            headline = o.optString("headline", "").trim(),
+                            headlineDate = o.optString("headline_date", "").takeIf { it.isNotBlank() && it != "null" },
+                            latestDropTitle = o.optString("latest_drop_title", "").takeIf { it.isNotBlank() && it != "null" },
+                            latestDropDate = o.optString("latest_drop_date", "").takeIf { it.isNotBlank() && it != "null" },
+                            latestDropCoverUrl = o.optString("latest_drop_cover_url", "").takeIf { it.isNotBlank() && it != "null" },
+                            latestDropLink = o.optString("latest_drop_link", "").takeIf { it.isNotBlank() && it != "null" },
+                            latestDropPreviewUrl = o.optString("latest_drop_preview_url", "").takeIf { it.isNotBlank() && it != "null" },
+                            personalPlays = o.optInt("personal_plays", 0),
+                            personalHook = o.optString("personal_hook", "").takeIf { it.isNotBlank() && it != "null" },
+                            sourceName = o.optString("source_name", "").takeIf { it.isNotBlank() && it != "null" },
+                            sourceUrl = o.optString("source_url", "").takeIf { it.isNotBlank() && it != "null" }
+                        )
+                    )
+                }
+            }
+        }
+
         _thinkingStepsFlow.value = emptyList()
         _agentState.value = AgentState.IDLE
         chatTurn = null
@@ -4776,7 +4968,7 @@ class AgentVoiceManager(
         _chatMessagesFlow.value = _chatMessagesFlow.value.filterNot { it.id == turn.messageId } + AgentChatMessage(
             id = turn.messageId,
             isUser = false,
-            text = replyText,
+            text = finalReplyText,
             reasoningSteps = stepsList,
             tracks = tracks,
             chartTitle = chartTitle,
@@ -4784,6 +4976,9 @@ class AgentVoiceManager(
             universalCard = universalCard,
             playlistName = playlistName,
             listeningLifeCard = listeningLifeCard,
+            newsWireCards = parsedNewsWireCards,
+            idolPulseCards = parsedIdolPulseCards,
+            verifiedSources = parsedVerifiedSources,
             playlistTracks = playlistTracks,
             followUpSuggestions = followUps,
             graphQuestion = graphQuestion,
@@ -4794,7 +4989,8 @@ class AgentVoiceManager(
             journeyTracks = parseRichTrackArray(json.optJSONArray("journey_tracks")),
             eras = ChatEraSnapshot.decode(json.optJSONArray("era_snapshots")),
             moments = ChatMusicMoment.decode(json.optJSONArray("life_timeline")),
-            researchAnswer = ResearchAnswer.parse(json.optJSONObject("google_research")),
+            researchAnswer = null,
+            hadResearch = false,
             approachSummary = json.optString("approach_summary").takeIf { it.isNotBlank() && it != "null" },
             isFromVoice = false
         )

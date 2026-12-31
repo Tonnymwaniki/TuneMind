@@ -889,7 +889,14 @@ internal fun InlineLyricsStudioPane(
                 }
 
                 if (confirmed == null) {
-                    activeAnswer.research?.let { ResearchAnswerView(it, colors.primaryText, colors.primaryAccent) }
+                    activeAnswer.research?.text?.takeIf { it.isNotBlank() }?.let { researchNote ->
+                        Text(
+                            text = researchNote,
+                            color = colors.secondaryText,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp
+                        )
+                    }
                     if (activeAnswer.tracks.firstOrNull()?.provenance_label != "Strong match") {
                         inlineLyricsClueDefs[activeAnswer.nextClue]?.let { promptPair ->
                             Text(

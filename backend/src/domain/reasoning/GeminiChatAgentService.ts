@@ -34,6 +34,15 @@ import {
   searchMusicSources,
   withRecordingLinks
 } from './MusicResearch';
+import {
+  buildIdolPulseCards,
+  buildSixtySecondMusicBrief,
+  ChatIdolPulseCard,
+  ChatNewsWireCard,
+  ChatVerifiedSource,
+  fetchBreakingMusicWire,
+  toVerifiedSourcesFromUrls
+} from './MusicNewsDesk';
 import { sameRecording } from './LyricMatch';
 import { discoverCatalog, discoveryTool, listeningSnapshot, listeningTool } from './DeepDiscovery';
 import { curateRecordings, mixTool } from './DiscoveryMix';
@@ -252,6 +261,9 @@ export interface ChatAgentResponse {
   playlist_name?: string | null;
   playlist_tracks: ChatRichTrackCard[];
   listening_life_card?: ChatListeningLifeCard | null;
+  news_wire_cards?: ChatNewsWireCard[];
+  idol_pulse_cards?: ChatIdolPulseCard[];
+  verified_sources?: ChatVerifiedSource[];
   follow_up_suggestions?: string[];
   graph_state?: GraphState;
   turns?: number;
@@ -298,6 +310,9 @@ interface TurnGroundingState {
   lastInspectedCardKey: string | null;
   lastCreatedPlaylist: { name: string; tracks: ChatRichTrackCard[] } | null;
   listeningLifeCard?: ChatListeningLifeCard | null;
+  newsWireCards: ChatNewsWireCard[];
+  idolPulseCards: ChatIdolPulseCard[];
+  verifiedSources: ChatVerifiedSource[];
   reasoningSteps: string[];
   graphCtx: GraphCtx;
   graphUi: {
@@ -546,6 +561,35 @@ export class GeminiChatAgentService {
         }
       },
       researchTool, discoveryTool, listeningTool, mixTool,
+      {
+        name: 'get_music_news_desk',
+        description:
+          'Fetches TuneMind native Music News Desk cards (live Breaking Wire headlines from music journalism RSS feeds, Idol Pulse cards with artist avatars & latest catalog drops, or Today\'s 60-Second Music Brief). Prefer this over research_music_web for breaking music news, industry updates, new drops, tours, and artist radar briefings so results render as sleek TuneMind News Cards instead of essays.',
+        input_schema: {
+          type: 'object',
+          properties: {
+            kind: {
+              type: 'string',
+              enum: ['breaking_wire', 'idol_pulse', 'sixty_second_brief'],
+              description: 'Type of news desk cards to build.'
+            },
+            region: {
+              type: 'string',
+              description: 'Optional region focus: global, ke, ng, us, gb.'
+            },
+            topic: {
+              type: 'string',
+              description: 'Optional music news topic or keyword filter.'
+            },
+            artists: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Optional list of up to 5 artist names for Idol Pulse or filtered Breaking Wire.'
+            }
+          },
+          required: ['kind']
+        }
+      },
       ...(isMusicGraphConfigured()
         ? musicGraphDeclarations.map((decl) => convertGraphDeclarationToTool(decl))
         : [])
@@ -662,6 +706,9 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       universalCardsByKey: new Map(),
       lastInspectedCardKey: null,
       lastCreatedPlaylist: null,
+      newsWireCards: [],
+      idolPulseCards: [],
+      verifiedSources: [],
       reasoningSteps: [],
       graphCtx: {
         state: {
@@ -691,7 +738,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       ['discover', 'Prioritize music discovery: hidden gems, deep cuts, artist origins, release radar, and verified playable song cards.'],
       ['discovery', 'Prioritize music discovery: hidden gems, deep cuts, artist origins, release radar, and verified playable song cards.'],
       ['explore', 'Prioritize song stories, deep cuts, and verified Music Graph relationships with playable song cards.'],
-      ['news', 'Prioritize live music news, dated charts, era snapshots, and claim verification using Google Search and catalog verification.'],
+      ['news', 'NEWS DESK MODE: Deliver crisp, scannable music news — NOT long prose stories or raw web link lists! Call get_music_news_desk first for breaking industry news, tours, drops, 60-second briefs, and Artist Radar / Idol Pulse updates. When structured news_wire_cards or idol_pulse_cards are returned, keep reply_text to ONE punchy newsroom intro sentence (max 20 words) so the TuneMind News Cards shine. Only use research_music_web for specific fact-checks or historical questions not covered by the live wire.'],
       ['time', 'Prioritize chart evidence. Distinguish current charts from historical coverage and say when a period has no evidence.'],
       ['my_music', 'Prioritize the listener’s TuneMind history, local phone files, Universal Song Cards, Dopamine Vault/Fresh pool, and saved music moments.'],
       ['personal', 'Prioritize the listener’s TuneMind history and distinguish observed listening from inference.'],
@@ -719,6 +766,13 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       : null;
     if (autoModeLabel) {
       emit({ type: 'status', label: autoModeLabel });
+    }
+
+    // Fast native News Desk path for 60s Music Brief, Idol Pulse, and Breaking Wire asks
+    // Delivers scannable TuneMind News Cards in ~2s with zero essay prose and zero raw web widget.
+    const fastNewsResult = await this.tryDirectNewsDeskTurn(req, userMessage, userId, grounding, supabaseOverride, emit);
+    if (fastNewsResult) {
+      return fastNewsResult;
     }
 
     for (let step = 0; step < 4; step++) {
@@ -830,11 +884,13 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         !hasNonEmptyEraSnapshots
       ) {
         emit({ type: 'status', label: 'Formatting response…' });
+        const cleanGroundedReply = grounding.answer.text.trim();
+        grounding.verifiedSources.push(...toVerifiedSourcesFromUrls(grounding.answer.links));
         finalDecision = {
-          reply_text: 'Here’s what I found from live sources.',
+          reply_text: cleanGroundedReply || 'Here is what verified music sources confirm.',
           display_mode: 'none',
           approach_summary:
-            req.show_summary === true ? 'Checked live public sources via Google Search.' : undefined,
+            req.show_summary === true ? 'Verified live music sources via Google Search.' : undefined,
           follow_up_suggestions: ['Tell me more about this', 'Find related tracks', 'Check my listening history']
         };
         break;
@@ -877,7 +933,13 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
   }
 
   private describeToolStart(toolName: string, input: Record<string, any>): string {
-    if (toolName === researchTool.name) return 'Checking Google Search sources…';
+    if (toolName === 'get_music_news_desk') {
+      const kind = String(input?.kind || 'breaking_wire');
+      if (kind === 'idol_pulse') return 'Scanning Artist Radar & latest drops…';
+      if (kind === 'sixty_second_brief') return 'Compiling Today’s 60s Music Brief…';
+      return 'Scanning live TuneMind Music Wire…';
+    }
+    if (toolName === researchTool.name) return 'Checking verified music sources…';
     if (toolName === mixTool.name) return 'Checking track lengths and listening overlap…';
     if (toolName === discoveryTool.name) return 'Comparing releases and recordings…';
     if (toolName === listeningTool.name) return 'Checking your listening history…';
@@ -955,7 +1017,14 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
 
   private describeToolDone(toolName: string, input: Record<string, any>, result: any): string {
     if (result?.error) return `Skipped step (${String(result.error).slice(0, 48)})`;
-    if (toolName === researchTool.name) return 'Google Search results ready';
+    if (toolName === 'get_music_news_desk') {
+      const wireCount = Number(result?.wire_count || 0);
+      const idolCount = Number(result?.idol_count || 0);
+      if (idolCount > 0 && wireCount > 0) return `Loaded ${wireCount} wire cards & ${idolCount} idol pulse updates`;
+      if (idolCount > 0) return `Loaded ${idolCount} Idol Pulse update${idolCount === 1 ? '' : 's'}`;
+      return `Loaded ${wireCount} Breaking Wire headline${wireCount === 1 ? '' : 's'}`;
+    }
+    if (toolName === researchTool.name) return 'Verified music sources ready';
     if (toolName === mixTool.name) return 'Checked listening overlap and sequence';
     if (toolName === discoveryTool.name) return 'Checked artist catalog';
     if (toolName === listeningTool.name) return 'Checked recent listening';
@@ -1109,6 +1178,9 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
   ): Promise<any> {
     try {
       switch (toolName) {
+        case 'get_music_news_desk': {
+          return await this.handleMusicNewsDeskTool(input, req, grounding);
+        }
         case 'research_music_web': {
           const query = publicQuery(input);
           const identifiers = [req.user_id, req.user_email, req.supabase_anon_key].filter((v): v is string => !!v && v.length >= 5);
@@ -1877,9 +1949,16 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     grounding: TurnGroundingState,
     supabaseOverride: { supabaseUrl: string; supabaseKey: string } | undefined
   ): Promise<ChatAgentResponse> {
+    const rawDecisionReply = String(decision?.reply_text || '').trim();
+    const isGenericLivePlaceholder = /^here['’]?s\s+(?:what i found from live sources|the sourced result)\.?$/i.test(rawDecisionReply);
     const replyText =
-      String(decision?.reply_text || '').trim() ||
-      (grounding.answer ? 'Here’s the sourced result.' : grounding.queries.size ? 'I couldn’t verify that with Google Search. Try again shortly.' : lastPlainText) ||
+      (!isGenericLivePlaceholder && rawDecisionReply) ||
+      (grounding.answer?.text?.trim()) ||
+      (grounding.newsWireCards.length > 0 || grounding.idolPulseCards.length > 0
+        ? 'Here is the latest from the TuneMind Music Desk.'
+        : grounding.queries.size
+          ? 'I couldn’t verify that from live sources right now. Try again shortly.'
+          : lastPlainText) ||
       (grounding.graphCtx.songStory
         ? 'Here is what the Music Graph has indexed for this song.'
         : 'I checked your TuneMind library, let me know what angle you want to explore next.');
@@ -2053,6 +2132,9 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       playlist_name: resolvedPlaylistName,
       playlist_tracks: await Promise.all(playlistTracks.map((track, index) => withRecordingLinks(track, index < 3))),
       listening_life_card: grounding.listeningLifeCard || null,
+      news_wire_cards: grounding.newsWireCards.length > 0 ? grounding.newsWireCards : undefined,
+      idol_pulse_cards: grounding.idolPulseCards.length > 0 ? grounding.idolPulseCards : undefined,
+      verified_sources: this.collectVerifiedSources(grounding),
       follow_up_suggestions: followUpSuggestions,
       graph_state: grounding.graphCtx.state,
       turns: grounding.graphCtx.turns,
@@ -2150,6 +2232,232 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       }
     }
     return unique;
+  }
+
+  private buildUserPlaysByArtistMap(req: ChatAgentRequest): Map<string, number> {
+    const map = new Map<string, number>();
+    const history = Array.isArray(req.rolling_history) ? req.rolling_history : [];
+    for (const row of history) {
+      const artist = String(row?.artist || '').trim().toLowerCase();
+      if (!artist || artist === 'unknown artist') continue;
+      const plays = Math.max(1, Number(row?.playCount || 0) || 1);
+      map.set(artist, (map.get(artist) || 0) + plays);
+    }
+    return map;
+  }
+
+  private collectVerifiedSources(grounding: TurnGroundingState): ChatVerifiedSource[] | undefined {
+    const all: ChatVerifiedSource[] = [...grounding.verifiedSources];
+    for (const card of grounding.newsWireCards) {
+      if (card.sources) all.push(...card.sources);
+    }
+    for (const idol of grounding.idolPulseCards) {
+      if (idol.source_url) {
+        all.push({
+          title: `${idol.artist} · ${idol.source_name || 'Source'}`,
+          domain: idol.source_url.replace(/^https?:\/\/(?:www\.)?/i, '').split('/')[0] || 'source',
+          url: idol.source_url
+        });
+      }
+    }
+    if (grounding.answer?.links?.length) {
+      all.push(...toVerifiedSourcesFromUrls(grounding.answer.links));
+    }
+    const seen = new Set<string>();
+    const deduped: ChatVerifiedSource[] = [];
+    for (const s of all) {
+      if (!s?.url || seen.has(s.url)) continue;
+      seen.add(s.url);
+      deduped.push(s);
+    }
+    return deduped.length > 0 ? deduped.slice(0, 8) : undefined;
+  }
+
+  private async handleMusicNewsDeskTool(
+    input: Record<string, any>,
+    req: ChatAgentRequest,
+    grounding: TurnGroundingState
+  ): Promise<Record<string, any>> {
+    const kind = String(input?.kind || 'breaking_wire');
+    const region = String(input?.region || req.region || 'global');
+    const topic = typeof input?.topic === 'string' ? input.topic.trim() : '';
+    const requestedArtists = Array.isArray(input?.artists)
+      ? input.artists.map((a: any) => String(a || '').trim()).filter(Boolean).slice(0, 5)
+      : [];
+    const followed = Array.isArray(req.followed_artists) ? req.followed_artists.slice(0, 5) : [];
+    const artists = requestedArtists.length > 0 ? requestedArtists : followed;
+    const playsMap = this.buildUserPlaysByArtistMap(req);
+
+    if (kind === 'sixty_second_brief') {
+      const brief = await buildSixtySecondMusicBrief({
+        region,
+        followedArtists: artists,
+        userPlaysByArtist: playsMap,
+        signal: grounding.signal
+      });
+      grounding.newsWireCards.push(...brief.wireCards);
+      grounding.idolPulseCards.push(...brief.idolCards);
+      grounding.verifiedSources.push(...brief.sources);
+      grounding.reasoningSteps.push('Compiled Today’s 60s Music Brief');
+      return {
+        wire_count: brief.wireCards.length,
+        idol_count: brief.idolCards.length,
+        headlines: brief.wireCards.map((c) => `[${c.category} · ${c.published_date}] ${c.headline}`),
+        idols: brief.idolCards.map((i) => `${i.artist} (${i.status_badge}): ${i.headline}`),
+        instruction: 'Native TuneMind Breaking Wire & Idol Pulse cards are already attached. Write ONLY ONE crisp newsroom intro sentence in reply_text — do not write a long story or repeat card copy.'
+      };
+    }
+
+    if (kind === 'idol_pulse') {
+      const topPersonal = [...playsMap.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([n]) => n.replace(/\b\w/g, (c) => c.toUpperCase()));
+      const targetArtists = artists.length > 0 ? artists : topPersonal;
+      const idols = await buildIdolPulseCards({
+        artists: targetArtists,
+        userPlaysByArtist: playsMap,
+        signal: grounding.signal
+      });
+      grounding.idolPulseCards.push(...idols);
+      grounding.reasoningSteps.push(`Checked Idol Pulse for ${idols.length} artist(s)`);
+      return {
+        idol_count: idols.length,
+        wire_count: 0,
+        idols: idols.map((i) => `${i.artist} (${i.status_badge}): ${i.headline}`),
+        instruction: 'Native TuneMind Idol Pulse cards are already attached. Write ONLY ONE concise newsroom intro sentence in reply_text.'
+      };
+    }
+
+    const cards = await fetchBreakingMusicWire({
+      region,
+      query: topic || undefined,
+      artists,
+      userPlaysByArtist: playsMap,
+      limit: 4,
+      hydrateTracks: true,
+      signal: grounding.signal
+    });
+    grounding.newsWireCards.push(...cards);
+    grounding.reasoningSteps.push(`Loaded ${cards.length} Breaking Wire headline(s)`);
+    return {
+      wire_count: cards.length,
+      idol_count: 0,
+      headlines: cards.map((c) => `[${c.category} · ${c.published_date}] ${c.headline}`),
+      instruction: cards.length > 0
+        ? 'Native TuneMind Breaking Wire cards are already attached. Write ONLY ONE concise newsroom intro sentence in reply_text — do not write long prose stories.'
+        : 'No matching headlines on the live RSS wire right now. You may call research_music_web for specific dated coverage.'
+    };
+  }
+
+  private async tryDirectNewsDeskTurn(
+    req: ChatAgentRequest,
+    userMessage: string,
+    userId: string,
+    grounding: TurnGroundingState,
+    supabaseOverride: { supabaseUrl: string; supabaseKey: string } | undefined,
+    emit: (ev: ChatProgressEvent) => void
+  ): Promise<ChatAgentResponse | null> {
+    if (process.env.JEST_WORKER_ID && !process.env.TUNEMIND_ALLOW_RSS_IN_TEST) return null;
+    const lower = userMessage.toLowerCase();
+    const isNewsMode = req.mode_hint === 'news';
+    const is60sBrief = /\b(60s|60-second|60 second)\s+music\s+brief\b|today['’]?s\s+60s\s+music\s+brief/i.test(lower);
+    const isIdolPulse = /\b(artist\s+radar\s+briefing|idol\s+pulse|my\s+idols\s+briefing|followed\s+artists?\s+briefing)\b/i.test(lower);
+    const isGeneralWire =
+      isNewsMode &&
+      /\b(what['’]?s\s+breaking|breaking\s+(?:in\s+)?music|latest\s+music\s+news|music\s+wire|music\s+industry\s+news|trending\s+music\s+news)\b/i.test(lower) &&
+      !/\b(19\d{2}|20[01]\d|202[0-4]|verify|fact[\s-]?check|true\s+that|rumor)\b/i.test(lower);
+
+    if (!is60sBrief && !isIdolPulse && !isGeneralWire) return null;
+
+    const playsMap = this.buildUserPlaysByArtistMap(req);
+    const followed = Array.isArray(req.followed_artists) ? req.followed_artists.slice(0, 5) : [];
+    const region = typeof req.region === 'string' && req.region.trim() ? req.region.trim() : 'global';
+
+    if (is60sBrief) {
+      emit({ type: 'tool_start', tool: 'get_music_news_desk', label: 'Compiling Today’s 60s Music Brief…' });
+      const brief = await buildSixtySecondMusicBrief({
+        region,
+        followedArtists: followed,
+        userPlaysByArtist: playsMap,
+        signal: grounding.signal
+      });
+      if (brief.wireCards.length === 0 && brief.idolCards.length === 0) return null;
+      grounding.newsWireCards.push(...brief.wireCards);
+      grounding.idolPulseCards.push(...brief.idolCards);
+      grounding.verifiedSources.push(...brief.sources);
+      emit({ type: 'tool_done', tool: 'get_music_news_desk', label: `Ready · ${brief.wireCards.length} headlines & ${brief.idolCards.length} idol updates` });
+      return this.finalizeResponse(
+        {
+          reply_text: '**Today’s 60-Second Music Brief** — top industry wire, #1 chart mover, and your idol pulse.',
+          display_mode: 'none',
+          follow_up_suggestions: ['Check Kenya Live Charts', 'Run Idol Pulse', 'Find fresh drops for me']
+        },
+        '',
+        'tunemind-news-desk',
+        req,
+        userId,
+        grounding,
+        supabaseOverride
+      );
+    }
+
+    if (isIdolPulse) {
+      const topPersonal = [...playsMap.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4)
+        .map(([n]) => n.replace(/\b\w/g, (c) => c.toUpperCase()));
+      const targetArtists = followed.length > 0 ? followed : topPersonal;
+      if (targetArtists.length === 0) return null;
+      emit({ type: 'tool_start', tool: 'get_music_news_desk', label: 'Scanning Artist Radar & latest drops…' });
+      const idols = await buildIdolPulseCards({
+        artists: targetArtists,
+        userPlaysByArtist: playsMap,
+        signal: grounding.signal
+      });
+      if (idols.length === 0) return null;
+      grounding.idolPulseCards.push(...idols);
+      emit({ type: 'tool_done', tool: 'get_music_news_desk', label: `Loaded ${idols.length} Idol Pulse cards` });
+      return this.finalizeResponse(
+        {
+          reply_text: `**Idol Pulse** — live drops and wire updates for ${idols.map((i) => i.artist).slice(0, 3).join(', ')}.`,
+          display_mode: 'none',
+          follow_up_suggestions: ['Today’s 60s Music Brief', 'Check Live Charts', 'Play their latest drop']
+        },
+        '',
+        'tunemind-news-desk',
+        req,
+        userId,
+        grounding,
+        supabaseOverride
+      );
+    }
+
+    emit({ type: 'tool_start', tool: 'get_music_news_desk', label: 'Scanning live TuneMind Music Wire…' });
+    const wire = await fetchBreakingMusicWire({
+      region,
+      artists: followed,
+      userPlaysByArtist: playsMap,
+      limit: 4,
+      hydrateTracks: true,
+      signal: grounding.signal
+    });
+    if (wire.length === 0) return null;
+    grounding.newsWireCards.push(...wire);
+    emit({ type: 'tool_done', tool: 'get_music_news_desk', label: `Loaded ${wire.length} Breaking Wire cards` });
+    return this.finalizeResponse(
+      {
+        reply_text: '**Breaking Music Wire** — live industry headlines distilled into TuneMind cards.',
+        display_mode: 'none',
+        follow_up_suggestions: ['Today’s 60s Music Brief', 'Run Idol Pulse', 'Show Kenya Live Charts']
+      },
+      '',
+      'tunemind-news-desk',
+      req,
+      userId,
+      grounding,
+      supabaseOverride
+    );
   }
 
   private inferAutoModeLabel(message: string): string {

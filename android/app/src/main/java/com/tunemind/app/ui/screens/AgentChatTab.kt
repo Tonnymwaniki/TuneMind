@@ -136,6 +136,8 @@ import com.tunemind.app.domain.voice.ChatEraSnapshot
 import com.tunemind.app.domain.voice.ChatMusicMoment
 import com.tunemind.app.domain.voice.ChatSongStory
 import com.tunemind.app.domain.voice.ChatUniversalSongCard
+import com.tunemind.app.domain.voice.ChatVerifiedSource
+import com.tunemind.app.provider.RecordingLinks
 import com.tunemind.app.provider.LocalFilesAudioProvider
 import com.tunemind.app.provider.MusicPlayerAutoLauncher
 import com.tunemind.app.provider.MusicProviderRegistry
@@ -202,6 +204,13 @@ fun AgentChatTabContent(
     var deletingMoment by remember(threadKey) { mutableStateOf<ChatMusicMoment?>(null) }
     var modeDrawerOpen by remember(threadKey) { mutableStateOf(false) }
     var autoStartVoiceLyrics by remember(threadKey) { mutableStateOf(false) }
+    var activeSourcesSheet by remember(threadKey) { mutableStateOf<List<ChatVerifiedSource>?>(null) }
+    val observedTrackKeys = remember(chatManager, savedTrackKeys, messages.size) {
+        (chatManager?.getObservedTrackKeys().orEmpty()) + savedTrackKeys
+    }
+    val artistPlayCounts = remember(chatManager, messages.size) {
+        chatManager?.getArtistPlayCounts().orEmpty()
+    }
     val mode = chatManager?.chatMode?.collectAsState()?.value ?: "auto"
     val activeStudioMode = remember(mode) { ChatStudioMode.fromKey(mode) }
     val boundChatOwner = chatManager?.chatOwnerFlow?.collectAsState()?.value
@@ -549,16 +558,22 @@ fun AgentChatTabContent(
                 if (activeStudioMode == ChatStudioMode.NEWS) {
                     NewsChartsRadarPanel(
                         onOpenArtistRadar = onOpenArtistRadar,
+                        onRunSixtySecondBrief = {
+                            sendMessage("Give me Today's 60s Music Brief")
+                        },
                         onRunIdolsBriefing = { artists ->
                             sendMessage(
-                                "Give me a dated Artist Radar briefing on ${artists.take(5).joinToString(", ")}: latest releases, breaking music news, tours, and trending songs with primary sources."
+                                "Run my Idol Pulse Artist Radar briefing for ${artists.take(5).joinToString(", ")}"
                             )
                         },
                         onPlayTrack = ::routeTrack,
                         onAskChartAnalysis = { countryLabel, genre ->
                             val scopeLabel = if (genre.isNotBlank()) "$genre in $countryLabel" else countryLabel
                             sendMessage("Break down what's driving the current top charts for $scopeLabel right now and highlight the standout tracks.")
-                        }
+                        },
+                        onAskAboutHeadline = { prompt -> sendMessage(prompt) },
+                        observedTrackKeys = observedTrackKeys,
+                        artistPlayCounts = artistPlayCounts
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                 }
@@ -710,15 +725,39 @@ fun AgentChatTabContent(
                             if (msg.isConfirmedMatch) {
                                 Text("Confirmed match", color = colors.success, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
-                            if (msg.text.isNotBlank()) {
-                                SelectionContainer {
-                                    MarkdownChatText(msg.text, textPrimary, textSecondary, primaryAccent)
+                            val displayBodyText = remember(msg.text, msg.researchAnswer) {
+                                val raw = msg.text.trim()
+                                val isLegacyPlaceholder = raw.equals("Here’s what I found from live sources.", ignoreCase = true) ||
+                                    raw.equals("Here's what I found from live sources.", ignoreCase = true) ||
+                                    raw.equals("Here’s the sourced result.", ignoreCase = true) ||
+                                    raw.equals("Here's the sourced result.", ignoreCase = true)
+                                if ((raw.isBlank() || isLegacyPlaceholder) && !msg.researchAnswer?.text.isNullOrBlank()) {
+                                    msg.researchAnswer!!.text.trim()
+                                } else if (isLegacyPlaceholder && msg.newsWireCards.isEmpty() && msg.idolPulseCards.isEmpty()) {
+                                    ""
+                                } else {
+                                    msg.text
                                 }
                             }
-                            if (msg.researchAnswer != null) {
-                                ResearchAnswerView(msg.researchAnswer, textPrimary, primaryAccent)
-                            } else if (msg.hadResearch) {
-                                Text("Web results were shown live. Ask again for current sources.", color = textSecondary, fontSize = 13.sp)
+                            if (displayBodyText.isNotBlank()) {
+                                SelectionContainer {
+                                    MarkdownChatText(displayBodyText, textPrimary, textSecondary, primaryAccent)
+                                }
+                            }
+                            if (msg.newsWireCards.isNotEmpty()) {
+                                ChatBreakingWireCardStack(
+                                    cards = msg.newsWireCards,
+                                    onPlayTrack = ::routeTrack,
+                                    onOpenSources = { activeSourcesSheet = it },
+                                    onAskFollowUp = { prompt -> if (!isThinking) sendMessage(prompt) }
+                                )
+                            }
+                            if (msg.idolPulseCards.isNotEmpty()) {
+                                ChatIdolPulseCardStack(
+                                    cards = msg.idolPulseCards,
+                                    onPlayTrack = ::routeTrack,
+                                    onOpenSources = { activeSourcesSheet = it }
+                                )
                             }
                             if (msg.chatStatus == "stopped" || msg.chatStatus == "error") {
                                 val isError = msg.chatStatus == "error"
@@ -783,8 +822,33 @@ fun AgentChatTabContent(
                             if (msg.chatStatus != "streaming") {
                                 var menuOpen by remember { mutableStateOf(false) }
                                 var summaryOpen by remember { mutableStateOf(false) }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                val msgSources = remember(msg.verifiedSources, msg.researchAnswer) {
+                                    msg.verifiedSources.ifEmpty {
+                                        msg.researchAnswer?.links.orEmpty().mapNotNull { url ->
+                                            val host = RecordingLinks.safeHost(url) ?: return@mapNotNull null
+                                            ChatVerifiedSource(host, host, url)
+                                        }
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (msg.text.isNotBlank()) ChatActionIcon(Icons.Rounded.ContentCopy, "Copy reply", { copyText(msg.text) })
+                                    if (msgSources.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.elevatedSurface.copy(alpha = 0.70f))
+                                                .border(0.75.dp, colors.border.copy(alpha = 0.35f), CircleShape)
+                                                .clickable { activeSourcesSheet = msgSources }
+                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "${msgSources.size} ${if (msgSources.size == 1) "source" else "sources"}",
+                                                color = textSecondary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
                                     if (chatManager != null) {
                                         Box {
                                             ChatActionIcon(Icons.Rounded.MoreHoriz, "Reply actions", { menuOpen = true })
@@ -1141,6 +1205,13 @@ fun AgentChatTabContent(
             },
             onSelectSubAction = handleSubAction,
             onOpenVoiceCompanion = onSwitchToVoice
+        )
+    }
+
+    activeSourcesSheet?.let { sources ->
+        VerifiedSourcesModalSheet(
+            sources = sources,
+            onDismiss = { activeSourcesSheet = null }
         )
     }
 

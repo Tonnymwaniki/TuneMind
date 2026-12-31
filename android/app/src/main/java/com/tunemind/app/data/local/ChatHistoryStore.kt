@@ -6,9 +6,15 @@ import com.tunemind.app.domain.voice.AgentChatMessage
 import com.tunemind.app.domain.voice.ChatChartEntry
 import com.tunemind.app.domain.voice.ChatConnections
 import com.tunemind.app.domain.voice.ChatEraSnapshot
+import com.tunemind.app.domain.voice.ChatIdolPulseCard
+import com.tunemind.app.domain.voice.ChatListeningLifeCard
+import com.tunemind.app.domain.voice.ChatNewsWireCard
 import com.tunemind.app.domain.voice.ChatSongStory
 import com.tunemind.app.domain.voice.ChatUniversalPlatformCount
 import com.tunemind.app.domain.voice.ChatUniversalSongCard
+import com.tunemind.app.domain.voice.ChatVerifiedSource
+import com.tunemind.app.domain.voice.ListeningLifeArtist
+import com.tunemind.app.domain.voice.ListeningLifeSource
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -246,6 +252,10 @@ object ChatHistoryStore {
                 if (m.eras.isNotEmpty()) put("era_snapshots", JSONArray(m.eras.map { it.toJson() }))
                 if (!m.playlistName.isNullOrBlank()) put("playlist_name", m.playlistName)
                 if (m.playlistTracks.isNotEmpty()) put("playlist_tracks", encodeTracks(m.playlistTracks))
+                m.listeningLifeCard?.let { put("listening_life_card", encodeListeningLifeCard(it)) }
+                if (m.newsWireCards.isNotEmpty()) put("news_wire_cards", encodeNewsWireCards(m.newsWireCards))
+                if (m.idolPulseCards.isNotEmpty()) put("idol_pulse_cards", encodeIdolPulseCards(m.idolPulseCards))
+                if (m.verifiedSources.isNotEmpty()) put("verified_sources", encodeVerifiedSources(m.verifiedSources))
                 if (m.followUpSuggestions.isNotEmpty()) put("follow_up_suggestions", JSONArray(m.followUpSuggestions))
                 if (!m.actionTag.isNullOrBlank()) put("action_tag", m.actionTag)
                 put("is_from_voice", m.isFromVoice)
@@ -287,6 +297,10 @@ object ChatHistoryStore {
                         eras = ChatEraSnapshot.decode(o.optJSONArray("era_snapshots")),
                         playlistName = o.optString("playlist_name", "").takeIf { it.isNotBlank() && it != "null" },
                         playlistTracks = decodeTracks(o.optJSONArray("playlist_tracks")),
+                        listeningLifeCard = decodeListeningLifeCard(o.optJSONObject("listening_life_card")),
+                        newsWireCards = decodeNewsWireCards(o.optJSONArray("news_wire_cards")),
+                        idolPulseCards = decodeIdolPulseCards(o.optJSONArray("idol_pulse_cards")),
+                        verifiedSources = decodeVerifiedSources(o.optJSONArray("verified_sources")),
                         followUpSuggestions = decodeStringList(o.optJSONArray("follow_up_suggestions")),
                         actionTag = o.optString("action_tag", "").takeIf { it.isNotBlank() && it != "null" },
                         isFromVoice = o.optBoolean("is_from_voice", false),
@@ -471,6 +485,191 @@ object ChatHistoryStore {
             isInLocalFiles = o.optBoolean("is_in_local_files", false),
             insight = o.optString("insight", "").takeIf { it.isNotBlank() && it != "null" }
         )
+    }
+
+    private fun encodeListeningLifeCard(card: ChatListeningLifeCard) = JSONObject().apply {
+        put("period_label", card.periodLabel)
+        put("total_hours", card.totalHours)
+        put("total_plays", card.totalPlays)
+        put("streak_days", card.streakDays)
+        put("peak_daypart", card.peakDaypart)
+        put("freshness_percent", card.freshnessPercent)
+        put("resting_count", card.restingCount)
+        put("local_tracks_count", card.localTracksCount)
+        put("top_artists", JSONArray().apply {
+            card.topArtists.forEach { a ->
+                put(JSONObject().apply {
+                    put("name", a.name)
+                    put("plays", a.plays)
+                    put("share_percent", a.sharePercent)
+                })
+            }
+        })
+        put("sources", JSONArray().apply {
+            card.sources.forEach { s ->
+                put(JSONObject().apply {
+                    put("name", s.name)
+                    put("percent", s.percent)
+                })
+            }
+        })
+    }
+
+    private fun decodeListeningLifeCard(o: JSONObject?): ChatListeningLifeCard? {
+        if (o == null) return null
+        val artists = buildList {
+            val arr = o.optJSONArray("top_artists")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    val name = a.optString("name").trim()
+                    if (name.isNotBlank()) add(ListeningLifeArtist(name, a.optInt("plays", 0), a.optInt("share_percent", 0)))
+                }
+            }
+        }
+        val sources = buildList {
+            val arr = o.optJSONArray("sources")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    val name = s.optString("name").trim()
+                    if (name.isNotBlank()) add(ListeningLifeSource(name, s.optInt("percent", 0)))
+                }
+            }
+        }
+        return ChatListeningLifeCard(
+            periodLabel = o.optString("period_label", "Your Listening Life"),
+            totalHours = o.optDouble("total_hours", 0.0),
+            totalPlays = o.optInt("total_plays", 0),
+            streakDays = o.optInt("streak_days", 0),
+            topArtists = artists,
+            peakDaypart = o.optString("peak_daypart", "Evening"),
+            sources = sources,
+            freshnessPercent = o.optInt("freshness_percent", 100),
+            restingCount = o.optInt("resting_count", 0),
+            localTracksCount = o.optInt("local_tracks_count", 0)
+        )
+    }
+
+    private fun encodeVerifiedSources(list: List<ChatVerifiedSource>) = JSONArray().apply {
+        list.forEach { s ->
+            put(JSONObject().apply {
+                put("title", s.title)
+                put("domain", s.domain)
+                put("url", s.url)
+            })
+        }
+    }
+
+    private fun decodeVerifiedSources(arr: JSONArray?): List<ChatVerifiedSource> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val url = o.optString("url", "").trim()
+                if (url.isBlank()) continue
+                val domain = o.optString("domain", "").ifBlank { "source" }
+                add(ChatVerifiedSource(o.optString("title", "").ifBlank { domain }, domain, url))
+            }
+        }
+    }
+
+    private fun encodeNewsWireCards(cards: List<ChatNewsWireCard>) = JSONArray().apply {
+        cards.forEach { c ->
+            put(JSONObject().apply {
+                put("id", c.id)
+                put("category", c.category)
+                put("published_date", c.publishedDate)
+                put("headline", c.headline)
+                put("takeaway", c.takeaway)
+                c.fullBrief?.let { put("full_brief", it) }
+                put("source_name", c.sourceName)
+                c.sourceUrl?.let { put("source_url", it) }
+                put("source_count", c.sourceCount)
+                if (c.sources.isNotEmpty()) put("sources", encodeVerifiedSources(c.sources))
+                c.relatedTrack?.let { put("related_track", encodeTracks(listOf(it)).optJSONObject(0)) }
+                c.personalHook?.let { put("personal_hook", it) }
+            })
+        }
+    }
+
+    private fun decodeNewsWireCards(arr: JSONArray?): List<ChatNewsWireCard> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val headline = o.optString("headline", "").trim()
+                if (headline.isBlank()) continue
+                val relObj = o.optJSONObject("related_track")
+                val relTrack = relObj?.let { decodeTracks(JSONArray().put(it)).firstOrNull() }
+                add(
+                    ChatNewsWireCard(
+                        id = o.optString("id", "wire_$i"),
+                        category = o.optString("category", "INDUSTRY"),
+                        publishedDate = o.optString("published_date", "Recent"),
+                        headline = headline,
+                        takeaway = o.optString("takeaway", ""),
+                        fullBrief = o.optString("full_brief", "").takeIf { it.isNotBlank() && it != "null" },
+                        sourceName = o.optString("source_name", "Music Wire"),
+                        sourceUrl = o.optString("source_url", "").takeIf { it.isNotBlank() && it != "null" },
+                        sourceCount = o.optInt("source_count", 1).coerceAtLeast(1),
+                        sources = decodeVerifiedSources(o.optJSONArray("sources")),
+                        relatedTrack = relTrack,
+                        personalHook = o.optString("personal_hook", "").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                )
+            }
+        }
+    }
+
+    private fun encodeIdolPulseCards(cards: List<ChatIdolPulseCard>) = JSONArray().apply {
+        cards.forEach { c ->
+            put(JSONObject().apply {
+                put("artist", c.artist)
+                c.artistImageUrl?.let { put("artist_image_url", it) }
+                put("status_badge", c.statusBadge)
+                put("headline", c.headline)
+                c.headlineDate?.let { put("headline_date", it) }
+                c.latestDropTitle?.let { put("latest_drop_title", it) }
+                c.latestDropDate?.let { put("latest_drop_date", it) }
+                c.latestDropCoverUrl?.let { put("latest_drop_cover_url", it) }
+                c.latestDropLink?.let { put("latest_drop_link", it) }
+                c.latestDropPreviewUrl?.let { put("latest_drop_preview_url", it) }
+                put("personal_plays", c.personalPlays)
+                c.personalHook?.let { put("personal_hook", it) }
+                c.sourceName?.let { put("source_name", it) }
+                c.sourceUrl?.let { put("source_url", it) }
+            })
+        }
+    }
+
+    private fun decodeIdolPulseCards(arr: JSONArray?): List<ChatIdolPulseCard> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val artist = o.optString("artist", "").trim()
+                if (artist.isBlank()) continue
+                add(
+                    ChatIdolPulseCard(
+                        artist = artist,
+                        artistImageUrl = o.optString("artist_image_url", "").takeIf { it.isNotBlank() && it != "null" },
+                        statusBadge = o.optString("status_badge", "TRENDING"),
+                        headline = o.optString("headline", ""),
+                        headlineDate = o.optString("headline_date", "").takeIf { it.isNotBlank() && it != "null" },
+                        latestDropTitle = o.optString("latest_drop_title", "").takeIf { it.isNotBlank() && it != "null" },
+                        latestDropDate = o.optString("latest_drop_date", "").takeIf { it.isNotBlank() && it != "null" },
+                        latestDropCoverUrl = o.optString("latest_drop_cover_url", "").takeIf { it.isNotBlank() && it != "null" },
+                        latestDropLink = o.optString("latest_drop_link", "").takeIf { it.isNotBlank() && it != "null" },
+                        latestDropPreviewUrl = o.optString("latest_drop_preview_url", "").takeIf { it.isNotBlank() && it != "null" },
+                        personalPlays = o.optInt("personal_plays", 0),
+                        personalHook = o.optString("personal_hook", "").takeIf { it.isNotBlank() && it != "null" },
+                        sourceName = o.optString("source_name", "").takeIf { it.isNotBlank() && it != "null" },
+                        sourceUrl = o.optString("source_url", "").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                )
+            }
+        }
     }
 
     private fun decodeStringList(arr: JSONArray?): List<String> {

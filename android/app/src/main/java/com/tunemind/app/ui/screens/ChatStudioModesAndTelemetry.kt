@@ -256,37 +256,34 @@ internal fun chatSubActionsForMode(mode: ChatStudioMode, artistSeed: String): Li
         ChatStudioMode.NEWS -> listOf(
             ChatModeSubAction(
                 mode = ChatStudioMode.NEWS,
-                title = "Today's music briefing",
-                subtitle = "Verified music news with dates and primary sources",
+                title = "Today's 60s Music Brief",
+                subtitle = "Top industry headline, #1 chart mover & your idols in cards",
                 icon = Icons.Rounded.Newspaper,
-                promptDraft = "What is happening in music today? Give a concise dated briefing with sources.",
+                promptDraft = "Give me Today's 60s Music Brief",
                 instantSend = true
             ),
             ChatModeSubAction(
                 mode = ChatStudioMode.NEWS,
-                title = "Historical charts & eras",
-                subtitle = "What was trending in any month, year, or country",
+                title = "Breaking Music Wire",
+                subtitle = "Headline-first drops, tours & industry shifts",
                 icon = Icons.Rounded.Public,
-                promptDraft = "Which songs were trending in "
+                promptDraft = "What's breaking in music right now?",
+                instantSend = true
+            ),
+            ChatModeSubAction(
+                mode = ChatStudioMode.NEWS,
+                title = "Idol Pulse Briefing",
+                subtitle = "Drops, tours & buzz for your followed artists",
+                icon = Icons.Rounded.AutoAwesome,
+                promptDraft = "Run my Idol Pulse Artist Radar briefing",
+                instantSend = true
             ),
             ChatModeSubAction(
                 mode = ChatStudioMode.NEWS,
                 title = "Verify a music claim",
                 subtitle = "Fact-check viral rumours, release dates, or chart stories",
                 icon = Icons.Rounded.Verified,
-                promptDraft = "Fact-check this music claim and cite primary sources: "
-            ),
-            ChatModeSubAction(
-                mode = ChatStudioMode.NEWS,
-                title = "Upcoming drops & shows",
-                subtitle = "Confirmed releases and concert dates for $artistPhrase",
-                icon = Icons.Rounded.History,
-                promptDraft = if (cleanArtist != null) {
-                    "Find confirmed upcoming releases and concerts for $cleanArtist."
-                } else {
-                    "Find confirmed upcoming releases and concerts for "
-                },
-                instantSend = cleanArtist != null
+                promptDraft = "Fact-check this music claim: "
             )
         )
 
