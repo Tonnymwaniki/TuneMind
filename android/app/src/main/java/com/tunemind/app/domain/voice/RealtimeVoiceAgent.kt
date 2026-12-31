@@ -15,6 +15,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -30,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -44,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -53,6 +56,7 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.TimeZone
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -103,6 +107,12 @@ class RealtimeVoiceAgent(context: Context) {
         private const val TAG = "RealtimeVoiceAgent"
         private const val INPUT_SAMPLE_RATE_HZ = 16_000
         private const val OUTPUT_SAMPLE_RATE_HZ = 24_000
+        // 600 ms hardware ring buffer + 120 ms jitter pre-buffer at 24 kHz mono PCM16 (48 bytes/ms)
+        private const val OUTPUT_BUFFER_BYTES_MIN = 24_000 * 2 * 600 / 1000 // 28,800 bytes
+        private const val OUTPUT_PREBUFFER_BYTES = 24_000 * 2 * 120 / 1000 // 5,760 bytes (120 ms)
+        private const val OUTPUT_PREBUFFER_MAX_WAIT_MS = 140L
+        private const val OUTPUT_FADE_IN_SAMPLES = 96 // 4 ms soft fade-in at 24 kHz to prevent clicks
+        private const val OUTPUT_QUEUE_CAPACITY = 256
         private const val MIC_FRAME_MS = 20L
         private const val MIC_FRAME_BYTES = 640 // 20 ms of 16 kHz mono PCM16 (official Android STT standard).
         private const val MIC_QUEUE_FRAMES = 75 // Brief scheduling delays; real-time paced capture starts on configured.
@@ -154,6 +164,9 @@ class RealtimeVoiceAgent(context: Context) {
     private var pendingTurnNewsWireCards: List<ChatNewsWireCard> = emptyList()
     private var pendingTurnIdolPulseCards: List<ChatIdolPulseCard> = emptyList()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val audioPlaybackDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "TuneMind-VoiceAudio").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private val wsClient: OkHttpClient by lazy {
@@ -197,7 +210,7 @@ class RealtimeVoiceAgent(context: Context) {
     private var micTiming: MicTiming? = null
     private var playbackJob: Job? = null
     private data class VoiceAudio(val pcm: ByteArray, val epoch: Long)
-    private var playbackChannel = Channel<VoiceAudio>(capacity = 64)
+    private var playbackChannel = Channel<VoiceAudio>(capacity = OUTPUT_QUEUE_CAPACITY)
     private val omniPlaybackLock = Any()
     private val omniPlaybackEpoch = AtomicLong(0L)
     private val playbackGen = AtomicLong(0L)
@@ -415,75 +428,79 @@ class RealtimeVoiceAgent(context: Context) {
                                     Log.i(TAG, "Voice reply received after ${timing.firstReplyMs}ms")
                                 }
                             }
-                            _uiState.value = _uiState.value.copy(phase = RealtimePhase.SPEAKING)
+                            if (_uiState.value.phase != RealtimePhase.SPEAKING) {
+                                _uiState.value = _uiState.value.copy(phase = RealtimePhase.SPEAKING)
+                            }
                             lastAudioChunkReceivedAtMs = SystemClock.elapsedRealtime()
                             val audio = VoiceAudio(bytes.substring(1).toByteArray(), omniPlaybackEpoch.get())
                             if (playbackChannel.trySend(audio).isFailure) {
                                 stopOmniWithError("Voice audio fell behind. Tap the orb to retry.")
                                 return
                             }
-                            settleOrDrainJob?.cancel()
-                            settleOrDrainJob = scope.launch {
-                                waitUntilAudioDrained()
-                                val studioHandoff = synchronized(this@RealtimeVoiceAgent) {
-                                    if (sock !== webSocket) return@launch
-                                    val h = pendingStudioModeHandoff
-                                    if (h != null) {
-                                        pendingStudioModeHandoff = null
-                                        deferredPlayerLaunchJob?.cancel()
-                                        deferredPlayerLaunchJob = null
-                                    }
-                                    h
-                                }
-                                if (studioHandoff != null) {
-                                    delay(140L)
-                                    synchronized(this@RealtimeVoiceAgent) {
-                                        if (sock === webSocket) {
-                                            stopSessionInternal(RealtimePhase.IDLE, "Switched to Chat Studio", null)
+                            // Keep a single drain watcher per speaking turn (avoid cancelling/spawning 50 coroutines/sec)
+                            if (settleOrDrainJob?.isActive != true) {
+                                settleOrDrainJob = scope.launch {
+                                    waitUntilAudioDrained()
+                                    val studioHandoff = synchronized(this@RealtimeVoiceAgent) {
+                                        if (sock !== webSocket) return@launch
+                                        val h = pendingStudioModeHandoff
+                                        if (h != null) {
+                                            pendingStudioModeHandoff = null
+                                            deferredPlayerLaunchJob?.cancel()
+                                            deferredPlayerLaunchJob = null
                                         }
+                                        h
                                     }
-                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                        onOpenStudioMode?.invoke(studioHandoff.first, studioHandoff.second)
-                                    }
-                                    return@launch
-                                }
-                                val playerLaunchArgs = synchronized(this@RealtimeVoiceAgent) {
-                                    if (sock !== webSocket) return@launch
-                                    val argsObj = pendingPlayerLaunchArgs
-                                    if (argsObj != null) {
-                                        pendingPlayerLaunchArgs = null
-                                        deferredPlayerLaunchJob?.cancel()
-                                        deferredPlayerLaunchJob = null
-                                    }
-                                    argsObj
-                                }
-                                if (playerLaunchArgs != null) {
-                                    delay(150L)
-                                    val res = runCatching {
-                                        deviceTools.execute("open_music_player", playerLaunchArgs)
-                                    }.getOrNull()
-                                    val openedName = res?.facts?.optString("player_name")?.takeIf { it.isNotBlank() }
-                                        ?: "your music player"
-                                    Log.i(TAG, "Deferred player launch after speech player=$openedName query='${playerLaunchArgs.optString("query").take(40)}' status=${res?.status}")
-                                    synchronized(this@RealtimeVoiceAgent) {
-                                        if (sock === webSocket) {
-                                            val doneMsg = if (openedName.equals("Phone Audio", ignoreCase = true)) {
-                                                "Playing in Phone Audio."
-                                            } else {
-                                                "Opened $openedName. Tap Play there."
+                                    if (studioHandoff != null) {
+                                        delay(140L)
+                                        synchronized(this@RealtimeVoiceAgent) {
+                                            if (sock === webSocket) {
+                                                stopSessionInternal(RealtimePhase.IDLE, "Switched to Chat Studio", null)
                                             }
-                                            stopSessionInternal(RealtimePhase.IDLE, doneMsg, null)
                                         }
+                                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                            onOpenStudioMode?.invoke(studioHandoff.first, studioHandoff.second)
+                                        }
+                                        return@launch
                                     }
-                                    return@launch
-                                }
-                                synchronized(this@RealtimeVoiceAgent) {
-                                    if (sock === webSocket && _uiState.value.phase == RealtimePhase.SPEAKING) {
-                                        if (phoneAudioStatus == null) {
-                                            _uiState.value = _uiState.value.copy(phase = RealtimePhase.LISTENING)
-                                            requestCompleted = micTiming?.firstAcceptedMs != null && !waitingForChoice
-                                            armSleep(if (requestCompleted) VoiceSessionPolicy.FOLLOW_UP_MS
-                                                else VoiceSessionPolicy.WAITING_FOR_USER_MS)
+                                    val playerLaunchArgs = synchronized(this@RealtimeVoiceAgent) {
+                                        if (sock !== webSocket) return@launch
+                                        val argsObj = pendingPlayerLaunchArgs
+                                        if (argsObj != null) {
+                                            pendingPlayerLaunchArgs = null
+                                            deferredPlayerLaunchJob?.cancel()
+                                            deferredPlayerLaunchJob = null
+                                        }
+                                        argsObj
+                                    }
+                                    if (playerLaunchArgs != null) {
+                                        delay(150L)
+                                        val res = runCatching {
+                                            deviceTools.execute("open_music_player", playerLaunchArgs)
+                                        }.getOrNull()
+                                        val openedName = res?.facts?.optString("player_name")?.takeIf { it.isNotBlank() }
+                                            ?: "your music player"
+                                        Log.i(TAG, "Deferred player launch after speech player=$openedName query='${playerLaunchArgs.optString("query").take(40)}' status=${res?.status}")
+                                        synchronized(this@RealtimeVoiceAgent) {
+                                            if (sock === webSocket) {
+                                                val doneMsg = if (openedName.equals("Phone Audio", ignoreCase = true)) {
+                                                    "Playing in Phone Audio."
+                                                } else {
+                                                    "Opened $openedName. Tap Play there."
+                                                }
+                                                stopSessionInternal(RealtimePhase.IDLE, doneMsg, null)
+                                            }
+                                        }
+                                        return@launch
+                                    }
+                                    synchronized(this@RealtimeVoiceAgent) {
+                                        if (sock === webSocket && _uiState.value.phase == RealtimePhase.SPEAKING) {
+                                            if (phoneAudioStatus == null) {
+                                                _uiState.value = _uiState.value.copy(phase = RealtimePhase.LISTENING)
+                                                requestCompleted = micTiming?.firstAcceptedMs != null && !waitingForChoice
+                                                armSleep(if (requestCompleted) VoiceSessionPolicy.FOLLOW_UP_MS
+                                                    else VoiceSessionPolicy.WAITING_FOR_USER_MS)
+                                            }
                                         }
                                     }
                                 }
@@ -1413,15 +1430,31 @@ class RealtimeVoiceAgent(context: Context) {
         }
     }
 
+    private fun applySoftFadeInPcm16(pcm: ByteArray, alignedLen: Int) {
+        val sampleCount = minOf(OUTPUT_FADE_IN_SAMPLES, alignedLen / 2)
+        if (sampleCount <= 1) return
+        for (i in 0 until sampleCount) {
+            val idx = i * 2
+            val lo = pcm[idx].toInt() and 0xFF
+            val hi = pcm[idx + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val scaled = ((sample * i) / sampleCount).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            pcm[idx] = (scaled and 0xFF).toByte()
+            pcm[idx + 1] = ((scaled ushr 8) and 0xFF).toByte()
+        }
+    }
+
     private fun startAudioOutputTrack() {
         stopAudioOutputTrack()
-        val minBuf = AudioTrack.getMinBufferSize(
+        val sysMinBuf = AudioTrack.getMinBufferSize(
             OUTPUT_SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(960 * 12)
+        ).coerceAtLeast(4_096)
+        // 600 ms hardware buffer absorbs mobile/Wi-Fi jitter and avoids AudioFlinger underrun cracks
+        val bufferBytes = maxOf(sysMinBuf * 3, OUTPUT_BUFFER_BYTES_MIN).let { it and 1.inv() }
 
-        val track = AudioTrack.Builder()
+        val builder = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -1435,33 +1468,105 @@ class RealtimeVoiceAgent(context: Context) {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf)
+            .setBufferSizeInBytes(bufferBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
+        }
+        val track = builder.build()
 
         audioTrack = track
         totalFramesWritten.set(0L)
-        val queue = Channel<VoiceAudio>(capacity = 64)
+        val queue = Channel<VoiceAudio>(capacity = OUTPUT_QUEUE_CAPACITY)
         playbackChannel = queue
         val gen = playbackGen.incrementAndGet()
 
-        playbackJob = scope.launch {
-            for (audio in queue) {
+        // Dedicated THREAD_PRIORITY_AUDIO thread isolated from Compose UI & Dispatchers.IO GC jitter
+        playbackJob = scope.launch(audioPlaybackDispatcher) {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+            var prebufferedBytes = 0
+            var activeEpoch = -1L
+            var needsFadeIn = true
+            var lastWriteCompletedAtMs = 0L
+
+            fun startPlaybackIfReady() {
+                if (prebufferedBytes <= 0) return
+                synchronized(omniPlaybackLock) {
+                    if (gen == playbackGen.get() && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        runCatching {
+                            track.setVolume(1f)
+                            track.play()
+                        }
+                    }
+                }
+                prebufferedBytes = 0
+            }
+
+            while (isActive && gen == playbackGen.get()) {
+                val received = if (prebufferedBytes > 0 && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    // Flush short 1-word bursts promptly even if no further chunks arrive
+                    val timed = withTimeoutOrNull(OUTPUT_PREBUFFER_MAX_WAIT_MS) { queue.receiveCatching() }
+                    if (timed == null) {
+                        startPlaybackIfReady()
+                        continue
+                    }
+                    timed
+                } else {
+                    queue.receiveCatching()
+                }
+                val audio = received.getOrNull() ?: break
                 if (!isActive || gen != playbackGen.get()) break
-                val chunk = audio.pcm
-                var offset = 0
-                while (isActive && offset < chunk.size) {
-                    val written = synchronized(omniPlaybackLock) {
-                        if (audio.epoch != omniPlaybackEpoch.get() || gen != playbackGen.get()) -1
-                        else track.write(chunk, offset, chunk.size - offset, AudioTrack.WRITE_NON_BLOCKING).also {
-                            if (it > 0) {
-                                totalFramesWritten.addAndGet((it / 2).toLong())
-                                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+                if (audio.epoch != omniPlaybackEpoch.get()) {
+                    prebufferedBytes = 0
+                    needsFadeIn = true
+                    continue
+                }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val isNewBurstAfterIdle = lastWriteCompletedAtMs > 0L && (nowElapsed - lastWriteCompletedAtMs) >= 350L
+                if (audio.epoch != activeEpoch || isNewBurstAfterIdle) {
+                    activeEpoch = audio.epoch
+                    prebufferedBytes = 0
+                    needsFadeIn = true
+                    if (isNewBurstAfterIdle && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        synchronized(omniPlaybackLock) {
+                            runCatching {
+                                track.setVolume(0f)
+                                track.pause()
+                                track.flush()
+                                val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                                totalFramesWritten.set(head)
                             }
                         }
                     }
-                    if (written < 0) break
-                    if (written == 0) delay(8) else offset += written
+                }
+
+                val chunk = audio.pcm
+                // Strictly enforce 2-byte PCM16 frame alignment so odd packets can never cause static
+                val alignedSize = chunk.size and 1.inv()
+                if (alignedSize <= 0) continue
+
+                if (needsFadeIn) {
+                    applySoftFadeInPcm16(chunk, alignedSize)
+                    needsFadeIn = false
+                }
+
+                var offset = 0
+                while (isActive && offset < alignedSize) {
+                    if (audio.epoch != omniPlaybackEpoch.get() || gen != playbackGen.get()) break
+                    val toWrite = minOf(alignedSize - offset, 3_840) // <= 80 ms slices so interrupts stay instant
+                    val written = runCatching {
+                        track.write(chunk, offset, toWrite, AudioTrack.WRITE_BLOCKING)
+                    }.getOrElse { -1 }
+                    if (written <= 0) break
+                    totalFramesWritten.addAndGet((written / 2).toLong())
+                    offset += written
+                    lastWriteCompletedAtMs = SystemClock.elapsedRealtime()
+                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        prebufferedBytes += written
+                        if (prebufferedBytes >= OUTPUT_PREBUFFER_BYTES || !assistantReplyGenerating) {
+                            startPlaybackIfReady()
+                        }
+                    }
                 }
             }
         }
@@ -1470,7 +1575,7 @@ class RealtimeVoiceAgent(context: Context) {
     private suspend fun waitUntilAudioDrained(maxWaitMs: Long = 18_000L) {
         val startMs = System.currentTimeMillis()
         // Wait for queued PCM chunks + AudioTrack hardware playback head to finish speaking every word
-        delay(120L)
+        delay(180L)
         while (isConnectingOrActive.get() && (System.currentTimeMillis() - startMs) < maxWaitMs) {
             val tr = audioTrack ?: break
             val headFrames = runCatching { tr.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
@@ -1478,12 +1583,12 @@ class RealtimeVoiceAgent(context: Context) {
             val remainingFrames = writtenFrames - headFrames
             val audioQuietMs = SystemClock.elapsedRealtime() - lastAudioChunkReceivedAtMs
             val generationFinished = !assistantReplyGenerating || (lastAudioChunkReceivedAtMs > 0L && audioQuietMs >= 850L)
-            if (generationFinished && playbackChannel.isEmpty && remainingFrames <= 480L) {
+            if (generationFinished && playbackChannel.isEmpty && remainingFrames <= 480L && audioQuietMs >= 260L) {
                 break
             }
             delay(60L)
         }
-        delay(220L)
+        delay(180L)
     }
 
     private fun flushAudioOutputBuffer() {
@@ -1492,6 +1597,8 @@ class RealtimeVoiceAgent(context: Context) {
         }
         runCatching {
             audioTrack?.let { tr ->
+                // Mute before pause/flush to eliminate DC-step speaker pops on barge-in interrupts
+                tr.setVolume(0f)
                 tr.pause()
                 tr.flush()
                 val head = tr.playbackHeadPosition.toLong() and 0xFFFFFFFFL
