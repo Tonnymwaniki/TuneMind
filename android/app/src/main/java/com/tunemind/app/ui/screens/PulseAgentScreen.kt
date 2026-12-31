@@ -182,6 +182,7 @@ fun PulseAgentScreen(
     hasExternalMiniVideoDock: Boolean = false,
     isOrbActive: Boolean = true,
     onOpenPlaylists: () -> Unit = {},
+    onOpenPlaybackOutput: () -> Unit = {},
     realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
     isRealtimeMicCapturing: Boolean = false,
     activeToolStatus: String = "",
@@ -653,6 +654,7 @@ fun AgentCompanionOverlay(
     onStopVoice: () -> Unit,
     isOrbActive: Boolean = true,
     onOpenPlaylists: () -> Unit = {},
+    onOpenPlaybackOutput: () -> Unit = {},
     realtimePhase: com.tunemind.app.domain.voice.RealtimePhase? = null,
     isRealtimeMicCapturing: Boolean = false,
     activeToolStatus: String = "",
@@ -704,9 +706,33 @@ fun AgentCompanionOverlay(
     }
 
     var artistRadarOpen by remember { mutableStateOf(false) }
+    val currentChatMode = chatManager?.chatMode?.collectAsState()?.value ?: "auto"
+    val activeSubMode = remember(currentChatMode) { ChatStudioMode.fromKey(currentChatMode) }
 
-    BackHandler(enabled = drawerState.isOpen) {
-        drawerScope.launch { drawerState.close() }
+    // Unified real-world back navigation:
+    // Drawer -> Artist Radar -> Voice back to Chat -> Sub-mode (Lyrics/News/Discovery/My Music) back to Chat -> Home
+    val handleBackNavigation: () -> Unit = {
+        when {
+            drawerState.isOpen -> drawerScope.launch { drawerState.close() }
+            artistRadarOpen -> artistRadarOpen = false
+            selectedModeTab == AgentModeTab.VOICE -> {
+                onStopVoice()
+                onSelectModeTab(AgentModeTab.CHAT)
+            }
+            activeSubMode != ChatStudioMode.AUTO -> {
+                chatManager?.selectChatMode(ChatStudioMode.AUTO.key)
+            }
+            else -> onDismiss()
+        }
+    }
+
+    BackHandler(
+        enabled = drawerState.isOpen ||
+            artistRadarOpen ||
+            selectedModeTab == AgentModeTab.VOICE ||
+            activeSubMode != ChatStudioMode.AUTO
+    ) {
+        handleBackNavigation()
     }
 
     ModalNavigationDrawer(
@@ -719,10 +745,12 @@ fun AgentCompanionOverlay(
                 accountLabel = chatAccountLabel,
                 activeThreadId = activeThreadId,
                 onStartNewChat = {
+                    chatManager?.selectChatMode(ChatStudioMode.AUTO.key)
                     onClearChat()
                     drawerScope.launch { drawerState.close() }
                 },
                 onSelectThread = { id ->
+                    chatManager?.selectChatMode(ChatStudioMode.AUTO.key)
                     onSelectThread(id)
                     drawerScope.launch { drawerState.close() }
                 },
@@ -732,6 +760,10 @@ fun AgentCompanionOverlay(
                 },
                 onOpenArtistRadar = {
                     artistRadarOpen = true
+                },
+                onOpenPlaybackOutput = {
+                    drawerScope.launch { drawerState.close() }
+                    onOpenPlaybackOutput()
                 },
                 onOpenMusicTimeline = {
                     chatManager?.selectChatMode("my_music")
@@ -772,19 +804,12 @@ fun AgentCompanionOverlay(
                                 .clip(CircleShape)
                                 .background(glassFill)
                                 .border(1.dp, glassBorder, CircleShape)
-                                .clickable {
-                                    if (selectedModeTab == AgentModeTab.VOICE) {
-                                        onStopVoice()
-                                        onSelectModeTab(AgentModeTab.CHAT)
-                                    } else {
-                                        onDismiss()
-                                    }
-                                },
+                                .clickable { handleBackNavigation() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.ChevronLeft,
-                                contentDescription = "Back",
+                                contentDescription = if (activeSubMode != ChatStudioMode.AUTO || selectedModeTab == AgentModeTab.VOICE) "Back to Chat" else "Back",
                                 tint = colors.primaryText,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -804,7 +829,7 @@ fun AgentCompanionOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "TuneMind AI",
+                                text = if (activeSubMode == ChatStudioMode.AUTO) "TuneMind AI" else activeSubMode.label,
                                 color = colors.primaryText,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -818,7 +843,8 @@ fun AgentCompanionOverlay(
                             )
                         }
                         Text(
-                            text = "${colors.activePalette.name} · ${colors.musicMood.label}",
+                            text = if (activeSubMode == ChatStudioMode.AUTO) "${colors.activePalette.name} · ${colors.musicMood.label}"
+                            else "Tap ‹ to return to Chat",
                             color = colors.textMuted,
                             fontSize = 10.5.sp,
                             maxLines = 1,
@@ -846,7 +872,10 @@ fun AgentCompanionOverlay(
                 }
 
                 if (selectedModeTab == AgentModeTab.CHAT) {
-                    ChatActionIcon(Icons.Rounded.Edit, "New chat", onClearChat)
+                    ChatActionIcon(Icons.Rounded.Edit, "New chat", {
+                        chatManager?.selectChatMode(ChatStudioMode.AUTO.key)
+                        onClearChat()
+                    })
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -855,7 +884,10 @@ fun AgentCompanionOverlay(
                             .clip(CircleShape)
                             .background(glassFill)
                             .border(1.dp, glassBorder, CircleShape)
-                            .clickable { onSelectModeTab(AgentModeTab.CHAT) }
+                            .clickable {
+                                onStopVoice()
+                                onSelectModeTab(AgentModeTab.CHAT)
+                            }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Icon(
@@ -911,6 +943,9 @@ fun AgentCompanionOverlay(
                         defaultPlayerName = defaultPlayerName,
                         onSendMessage = onSendChatMessage,
                         onSwitchToVoice = {
+                            if (activeSubMode == ChatStudioMode.LYRICS) {
+                                chatManager?.selectChatMode(ChatStudioMode.AUTO.key)
+                            }
                             onSelectModeTab(AgentModeTab.VOICE)
                         },
                         onPlayTrack = onPlayChatTrack,

@@ -118,7 +118,7 @@ fun LegalAboutScreen(
                         )
                         LegalParagraph(
                             title = "5. Device Permissions",
-                            body = "• Music Detection (Notification Listener): Reads currently playing track metadata across installed music players (Spotify, YouTube Music, Boomplay, Audiomack, Apple Music, and local phone audio).\n• Microphone: Activated strictly while a Voice Companion session is open.\n• Local Audio Storage (Optional): Allows TuneMind's built-in player to find and play audio files saved on your phone."
+                            body = "• Music Detection (Notification Listener): Reads currently playing track metadata across installed music players (Spotify, YouTube Music, Boomplay, Audiomack, Apple Music, and local phone audio).\n• Microphone: Activated strictly while a Voice Companion or Lyrics singing session is open.\n• Local Audio Storage (Optional): Lets TuneMind recognize audio files saved on your phone."
                         )
                         LegalParagraph(
                             title = "6. Third-Party Services",

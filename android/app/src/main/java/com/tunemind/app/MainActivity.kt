@@ -356,7 +356,14 @@ open class MainActivity : ComponentActivity() {
         }
         var selectedTargetPlayer by remember {
             mutableStateOf(
-                playerPrefs.getString("target_player_pkg", "") ?: ""
+                (playerPrefs.getString("target_player_pkg", "") ?: "").let { saved ->
+                    if (saved.equals("tunemind_inapp", ignoreCase = true) || saved.equals(context.packageName, ignoreCase = true)) {
+                        playerPrefs.edit().remove("target_player_pkg").apply()
+                        ""
+                    } else {
+                        saved
+                    }
+                }
             )
         }
 
@@ -518,7 +525,7 @@ open class MainActivity : ComponentActivity() {
                 resolvedPkg.contains("audiomack", ignoreCase = true) -> "audiomack"
                 resolvedPkg.contains("spotify", ignoreCase = true) -> "spotify"
                 resolvedPkg.contains("local", ignoreCase = true) -> "local_files"
-                else -> "tunemind_inapp"
+                else -> "spotify"
             }
             selectedTargetPlayer = resolvedPkg
             if (rememberDefault) {
@@ -846,7 +853,7 @@ open class MainActivity : ComponentActivity() {
                     } ?: vm.tuneMindPlaylists.value.firstOrNull()
                     if (match != null) {
                         val chosenPkg = tool.target_player?.takeIf { it.isNotBlank() }
-                            ?: playerPrefs.getString("target_player_pkg", "tunemind_inapp")
+                            ?: playerPrefs.getString("target_player_pkg", "spotify")
                             ?: "tunemind_inapp"
                         vm.playTuneMindPlaylist(match, chosenPkg) { title, artist, uri, pkg ->
                             coroutineScope.launch {
@@ -2501,6 +2508,10 @@ open class MainActivity : ComponentActivity() {
                             selectedPlaylistNavName = null
                             showPlaylistsScreen = true
                         },
+                        onOpenPlaybackOutput = {
+                            showAgentCompanionScreen = false
+                            flowDestination = FlowOverviewDestination.PLAYBACK_OUTPUT
+                        },
                         realtimePhase = if (useRealtimeUi) realtimeState.phase else null,
                         isRealtimeMicCapturing = realtimeState.isMicCapturing,
                         activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
@@ -2526,7 +2537,10 @@ open class MainActivity : ComponentActivity() {
                         },
                         defaultPlayerName = run {
                             val reg = com.tunemind.app.provider.MusicProviderRegistry.getInstance(context)
-                            val pref = reg.getProvider(selectedTargetPlayer.ifBlank { reg.getPreferredProviderId() })
+                            val rawId = selectedTargetPlayer.takeUnless {
+                                it.isBlank() || it.equals("tunemind_inapp", ignoreCase = true)
+                            } ?: reg.getPreferredProviderId()
+                            val pref = reg.getProvider(rawId)
                             com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(pref)
                         },
                         onSendChatMessage = { msg ->

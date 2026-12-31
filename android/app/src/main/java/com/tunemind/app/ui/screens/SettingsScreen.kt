@@ -312,9 +312,9 @@ fun SettingsScreen(
             SettingsPermissionRow(
                 title = "Local Audio Library",
                 description = if (hasAudioPermission) {
-                    "Built-in player can play songs saved on your phone."
+                    "TuneMind can index songs saved on your phone."
                 } else {
-                    "Lets the built-in player find local audio files."
+                    "Optional: lets TuneMind recognize audio files saved on your phone."
                 },
                 isEnabled = hasAudioPermission,
                 colors = colors,

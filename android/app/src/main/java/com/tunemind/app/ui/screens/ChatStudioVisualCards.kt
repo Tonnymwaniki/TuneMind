@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
@@ -95,6 +96,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -1665,6 +1667,13 @@ internal fun VerifiedSourcesModalSheet(
     }
 }
 
+private data class LiveArtistSearchHit(
+    val id: String,
+    val name: String,
+    val imageUrl: String?,
+    val albumsCount: Int
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ArtistRadarModalSheet(
@@ -1676,8 +1685,12 @@ internal fun ArtistRadarModalSheet(
     val colors = LocalAdaptiveTheme.current
     val scope = rememberCoroutineScope()
     val radarState by ArtistRadarStore.state.collectAsState()
+
     var artistDraft by remember { mutableStateOf("") }
-    var loadingUpdates by remember { mutableStateOf(false) }
+    var searchingArtists by remember { mutableStateOf(false) }
+    var searchHits by remember { mutableStateOf<List<LiveArtistSearchHit>>(emptyList()) }
+    var idolProfiles by remember { mutableStateOf<List<ChatIdolPulseCard>>(emptyList()) }
+    var loadingProfiles by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -1685,12 +1698,113 @@ internal fun ArtistRadarModalSheet(
         ArtistRadarStore.setAlertsEnabled(context, granted)
     }
 
+    suspend fun refreshIdolProfiles(artists: List<String>) {
+        if (artists.isEmpty()) {
+            idolProfiles = emptyList()
+            return
+        }
+        loadingProfiles = true
+        val fetched = withContext(Dispatchers.IO) {
+            runCatching {
+                val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
+                val q = URLEncoder.encode(artists.take(5).joinToString(","), "UTF-8")
+                val req = Request.Builder()
+                    .url("$baseUrl/api/v1/music/idol-pulse?artists=$q")
+                    .get()
+                    .build()
+                liveChartHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching emptyList<ChatIdolPulseCard>()
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val arr = root.optJSONArray("cards") ?: return@runCatching emptyList<ChatIdolPulseCard>()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val name = o.optString("artist", "").trim()
+                            if (name.isBlank()) continue
+                            add(
+                                ChatIdolPulseCard(
+                                    artist = name,
+                                    artistImageUrl = o.optString("artist_image_url", "").takeIf { it.isNotBlank() && it != "null" },
+                                    statusBadge = o.optString("status_badge", "TRENDING").ifBlank { "TRENDING" },
+                                    headline = o.optString("headline", "").trim(),
+                                    headlineDate = o.optString("headline_date", "").takeIf { it.isNotBlank() && it != "null" },
+                                    latestDropTitle = o.optString("latest_drop_title", "").takeIf { it.isNotBlank() && it != "null" },
+                                    latestDropDate = o.optString("latest_drop_date", "").takeIf { it.isNotBlank() && it != "null" },
+                                    latestDropCoverUrl = o.optString("latest_drop_cover_url", "").takeIf { it.isNotBlank() && it != "null" },
+                                    latestDropLink = o.optString("latest_drop_link", "").takeIf { it.isNotBlank() && it != "null" },
+                                    sourceName = o.optString("source_name", "").takeIf { it.isNotBlank() && it != "null" }
+                                )
+                            )
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        loadingProfiles = false
+        idolProfiles = fetched
+    }
+
     LaunchedEffect(Unit) {
         val loaded = ArtistRadarStore.load(context)
         if (loaded.followedArtists.isNotEmpty()) {
-            loadingUpdates = true
+            refreshIdolProfiles(loaded.followedArtists)
             ArtistRadarStore.fetchUpdates(context, loaded.followedArtists)
-            loadingUpdates = false
+        }
+    }
+
+    // Live 280ms debounced typeahead artist search
+    LaunchedEffect(artistDraft) {
+        val q = artistDraft.trim()
+        if (q.length < 2) {
+            searchHits = emptyList()
+            searchingArtists = false
+            return@LaunchedEffect
+        }
+        searchingArtists = true
+        delay(280L)
+        val hits = withContext(Dispatchers.IO) {
+            runCatching {
+                val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(context).trimEnd('/')
+                val req = Request.Builder()
+                    .url("$baseUrl/api/v1/music/artist-search?q=${URLEncoder.encode(q, "UTF-8")}")
+                    .get()
+                    .build()
+                liveChartHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching emptyList<LiveArtistSearchHit>()
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val arr = root.optJSONArray("artists") ?: return@runCatching emptyList<LiveArtistSearchHit>()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val name = o.optString("name", "").trim()
+                            if (name.isBlank()) continue
+                            add(
+                                LiveArtistSearchHit(
+                                    id = o.optString("id", name),
+                                    name = name,
+                                    imageUrl = o.optString("imageUrl", "").takeIf { it.isNotBlank() && it != "null" },
+                                    albumsCount = o.optInt("albumsCount", 0)
+                                )
+                            )
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        searchingArtists = false
+        searchHits = hits
+    }
+
+    fun followAndRefresh(name: String) {
+        val clean = name.trim()
+        if (clean.length < 2) return
+        ArtistRadarStore.followArtist(context, clean)
+        artistDraft = ""
+        searchHits = emptyList()
+        scope.launch {
+            val updatedList = ArtistRadarStore.state.value.followedArtists
+            refreshIdolProfiles(updatedList)
+            ArtistRadarStore.fetchUpdates(context, updatedList)
         }
     }
 
@@ -1710,122 +1824,357 @@ internal fun ArtistRadarModalSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("Artist Radar", color = colors.primaryText, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "Follow your music idols for dated news, new drops, and opt-in release notifications.",
-                    color = colors.secondaryText,
-                    fontSize = 12.5.sp
-                )
-            }
-
-            // Add artist row
+            // Compact Music-Profile Header with inline Alerts toggle pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = artistDraft,
-                    onValueChange = { artistDraft = it.take(60) },
-                    placeholder = { Text("Add an artist (e.g. Burna Boy, Sauti Sol…)", color = colors.secondaryText, fontSize = 13.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = colors.primaryText,
-                        unfocusedTextColor = colors.primaryText,
-                        focusedBorderColor = colors.primaryAccent,
-                        unfocusedBorderColor = colors.border
-                    )
-                )
-                Button(
-                    onClick = {
-                        val clean = artistDraft.trim()
-                        if (clean.length >= 2) {
-                            ArtistRadarStore.followArtist(context, clean)
-                            artistDraft = ""
-                            scope.launch {
-                                loadingUpdates = true
-                                ArtistRadarStore.fetchUpdates(context, ArtistRadarStore.state.value.followedArtists)
-                                loadingUpdates = false
-                            }
-                        }
-                    },
-                    enabled = artistDraft.trim().length >= 2,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primaryAccent,
-                        contentColor = adaptiveOnAccentColor(colors.primaryAccent)
-                    )
-                ) {
-                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            // Opt-in notification toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.cardSurface.copy(alpha = 0.80f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Release & drop notifications", color = colors.primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Notify me when a followed artist drops new music", color = colors.secondaryText, fontSize = 11.5.sp)
-                }
-                Switch(
-                    checked = radarState.alertsEnabled,
-                    onCheckedChange = { wantOn ->
-                        if (wantOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                                PackageManager.PERMISSION_GRANTED
-                            if (granted) ArtistRadarStore.setAlertsEnabled(context, true)
-                            else notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            ArtistRadarStore.setAlertsEnabled(context, wantOn)
+                Text("Artist Radar", color = colors.primaryText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (radarState.alertsEnabled) colors.primaryAccent.copy(alpha = 0.16f)
+                            else colors.cardSurface
+                        )
+                        .border(
+                            0.8.dp,
+                            if (radarState.alertsEnabled) colors.primaryAccent.copy(alpha = 0.55f)
+                            else colors.border.copy(alpha = 0.4f),
+                            CircleShape
+                        )
+                        .clickable {
+                            val wantOn = !radarState.alertsEnabled
+                            if (wantOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                if (granted) ArtistRadarStore.setAlertsEnabled(context, true)
+                                else notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                ArtistRadarStore.setAlertsEnabled(context, wantOn)
+                            }
                         }
-                    },
-                    colors = SwitchDefaults.colors(checkedTrackColor = colors.primaryAccent)
-                )
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (radarState.alertsEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                        contentDescription = "Alerts",
+                        tint = if (radarState.alertsEnabled) colors.primaryAccent else colors.secondaryText,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (radarState.alertsEnabled) "Alerts ON" else "Alerts",
+                        color = if (radarState.alertsEnabled) colors.primaryAccent else colors.secondaryText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
-            // Followed artists chips
-            if (radarState.followedArtists.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("FOLLOWING (${radarState.followedArtists.size})", color = colors.textMuted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        radarState.followedArtists.forEach { artist ->
+            // Live Typeahead Search Input
+            OutlinedTextField(
+                value = artistDraft,
+                onValueChange = { artistDraft = it.take(60) },
+                placeholder = { Text("Search artists to follow (e.g. Bien, Burna Boy…)", color = colors.textMuted, fontSize = 13.sp) },
+                leadingIcon = {
+                    if (searchingArtists) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Search, null, tint = colors.secondaryText, modifier = Modifier.size(18.dp))
+                    }
+                },
+                trailingIcon = {
+                    if (artistDraft.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear",
+                            tint = colors.textMuted,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { artistDraft = "" }
+                        )
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = colors.primaryText,
+                    unfocusedTextColor = colors.primaryText,
+                    focusedBorderColor = colors.primaryAccent,
+                    unfocusedBorderColor = colors.border.copy(alpha = 0.5f),
+                    focusedContainerColor = colors.cardSurface.copy(alpha = 0.85f),
+                    unfocusedContainerColor = colors.cardSurface.copy(alpha = 0.72f)
+                )
+            )
+
+            // Instant Live Artist Search Results (with portraits + album count + 1-tap Follow)
+            if (artistDraft.trim().length >= 2) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.cardSurface.copy(alpha = 0.92f))
+                        .border(0.8.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(18.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (searchingArtists && searchHits.isEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
+                            Text("Finding artists…", color = colors.secondaryText, fontSize = 12.sp)
+                        }
+                    } else if (searchHits.isEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { followAndRefresh(artistDraft) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Follow “${artistDraft.trim()}”", color = colors.primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.Add, null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                        }
+                    } else {
+                        searchHits.forEach { hit ->
+                            val isFollowed = radarState.followedArtists.any { it.equals(hit.name, ignoreCase = true) }
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.primaryAccent.copy(alpha = 0.16f))
-                                    .border(1.dp, colors.primaryAccent.copy(alpha = 0.45f), CircleShape)
-                                    .clickable { ArtistRadarStore.unfollowArtist(context, artist) }
-                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.elevatedSurface.copy(alpha = 0.65f))
+                                    .clickable {
+                                        if (isFollowed) {
+                                            ArtistRadarStore.unfollowArtist(context, hit.name)
+                                            scope.launch { refreshIdolProfiles(ArtistRadarStore.state.value.followedArtists) }
+                                        } else {
+                                            followAndRefresh(hit.name)
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(artist, color = colors.primaryText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                                Icon(Icons.Rounded.Close, "Unfollow $artist", tint = colors.secondaryText, modifier = Modifier.size(14.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.cardSurface),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (hit.imageUrl.isNullOrBlank()) {
+                                        Icon(Icons.Rounded.Person, null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                                    } else {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context).data(hit.imageUrl).size(120).build(),
+                                            contentDescription = hit.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(hit.name, color = colors.primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (hit.albumsCount > 0) "${hit.albumsCount} releases · Drops & wire news" else "Drops & wire news",
+                                        color = colors.textMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (isFollowed) colors.cardSurface else colors.primaryAccent)
+                                        .border(0.75.dp, if (isFollowed) colors.border else colors.primaryAccent, CircleShape)
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = if (isFollowed) "Following" else "+ Follow",
+                                        color = if (isFollowed) colors.secondaryText else adaptiveOnAccentColor(colors.primaryAccent),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Suggested from your TuneMind listening
+            // Music-Profile Cards for Followed Idols (visual portraits + latest drop/news, zero word walls!)
+            if (radarState.followedArtists.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "YOUR IDOLS (${radarState.followedArtists.size})",
+                            color = colors.textMuted,
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (loadingProfiles) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), color = colors.primaryAccent, strokeWidth = 1.8.dp)
+                        }
+                    }
+
+                    val profilesByName = idolProfiles.associateBy { it.artist.lowercase() }
+                    radarState.followedArtists.forEach { artistName ->
+                        val profile = profilesByName[artistName.lowercase()]
+                        val badgeColor = newsCategoryAccent(profile?.statusBadge ?: "ACTIVE", colors.primaryAccent, colors.secondaryAccent)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(colors.cardSurface.copy(alpha = 0.90f))
+                                .border(0.85.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(18.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.elevatedSurface)
+                                        .border(1.2.dp, badgeColor.copy(alpha = 0.55f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (profile?.artistImageUrl.isNullOrBlank()) {
+                                        Icon(Icons.Rounded.Person, null, tint = colors.primaryAccent, modifier = Modifier.size(22.dp))
+                                    } else {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context).data(profile!!.artistImageUrl).size(138).build(),
+                                            contentDescription = artistName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = profile?.artist ?: artistName,
+                                        color = colors.primaryText,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(badgeColor.copy(alpha = 0.16f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = profile?.statusBadge ?: "TRACKING",
+                                                color = badgeColor,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        profile?.latestDropDate?.let { d ->
+                                            Text(d, color = colors.textMuted, fontSize = 10.5.sp)
+                                        }
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Unfollow $artistName",
+                                    tint = colors.textMuted,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clickable {
+                                            ArtistRadarStore.unfollowArtist(context, artistName)
+                                            scope.launch { refreshIdolProfiles(ArtistRadarStore.state.value.followedArtists) }
+                                        }
+                                )
+                            }
+
+                            // Compact visual Latest Drop / News Preview strip
+                            if (!profile?.latestDropTitle.isNullOrBlank() || !profile?.headline.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.elevatedSurface.copy(alpha = 0.72f))
+                                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.cardSurface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (profile?.latestDropCoverUrl.isNullOrBlank()) {
+                                            Icon(Icons.Rounded.MusicNote, null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            AsyncImage(
+                                                model = ImageRequest.Builder(context).data(profile!!.latestDropCoverUrl).size(102).build(),
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = profile?.latestDropTitle ?: profile?.headline.orEmpty(),
+                                            color = colors.primaryText,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val sub = profile?.headline?.takeIf { it != profile.latestDropTitle }
+                                            ?: profile?.sourceName
+                                            ?: "Release & news radar active"
+                                        Text(
+                                            text = sub,
+                                            color = colors.secondaryText,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick suggestions from listening history (compact pills)
             val unfollowedSuggestions = suggestedArtists
                 .filter { s -> s.isNotBlank() && radarState.followedArtists.none { it.equals(s, ignoreCase = true) } }
-                .take(6)
-            if (unfollowedSuggestions.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                .take(5)
+            if (unfollowedSuggestions.isNotEmpty() && artistDraft.isBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("FROM YOUR LISTENING", color = colors.textMuted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1839,67 +2188,11 @@ internal fun ArtistRadarModalSheet(
                                     .clip(CircleShape)
                                     .background(colors.cardSurface)
                                     .border(0.75.dp, colors.border.copy(alpha = 0.45f), CircleShape)
-                                    .clickable {
-                                        ArtistRadarStore.followArtist(context, artist)
-                                        scope.launch {
-                                            loadingUpdates = true
-                                            ArtistRadarStore.fetchUpdates(context, ArtistRadarStore.state.value.followedArtists)
-                                            loadingUpdates = false
-                                        }
-                                    }
+                                    .clickable { followAndRefresh(artist) }
                                     .padding(horizontal = 11.dp, vertical = 6.dp)
                             ) {
                                 Icon(Icons.Rounded.Add, null, tint = colors.primaryAccent, modifier = Modifier.size(14.dp))
                                 Text(artist, color = colors.primaryText, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Latest Verified Releases from followed artists
-            if (loadingUpdates) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(15.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
-                    Text("Checking latest releases…", color = colors.secondaryText, fontSize = 12.sp)
-                }
-            } else if (radarState.updates.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("LATEST CATALOG RELEASES", color = colors.textMuted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-                    radarState.updates.forEach { upd ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.cardSurface.copy(alpha = 0.80f))
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.elevatedSurface),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (upd.coverUrl.isNullOrBlank()) {
-                                    Icon(Icons.Rounded.MusicNote, null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                                } else {
-                                    AsyncImage(
-                                        model = upd.coverUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(upd.latestTitle, color = colors.primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${upd.artist} · ${upd.releaseDate}", color = colors.secondaryText, fontSize = 11.5.sp)
-                            }
-                            if (upd.isRecentDrop) {
-                                Text("NEW", color = colors.success, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1921,7 +2214,7 @@ internal fun ArtistRadarModalSheet(
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Run Full Idols News & Drops Briefing", fontWeight = FontWeight.SemiBold)
+                    Text("Open Idol Pulse Briefing", fontWeight = FontWeight.Bold)
                 }
             }
         }

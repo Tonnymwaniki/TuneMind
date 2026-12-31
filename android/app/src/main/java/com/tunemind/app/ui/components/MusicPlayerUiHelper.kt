@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import com.tunemind.app.provider.BoomplayMusicProvider
 import com.tunemind.app.provider.MusicProvider
 import com.tunemind.app.provider.ProviderCapability
+import com.tunemind.app.provider.SpotifyMusicProvider
+import com.tunemind.app.provider.TuneMindInAppProvider
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import java.util.Locale
 
@@ -113,8 +115,15 @@ object MusicPlayerUiHelper {
     }
 
     fun isGenuineMusicPlayer(provider: MusicProvider): Boolean {
+        // TuneMind is a music intelligence app, not a music player — never list TuneMind Built-In as a player
+        if (provider.providerId == TuneMindInAppProvider.PROVIDER_ID || provider.providerId == "tunemind_inapp") {
+            return false
+        }
         val pkg = provider.packageName.lowercase(Locale.ROOT)
         val label = provider.displayName.lowercase(Locale.ROOT).trim()
+        if (label.contains("tunemind")) {
+            return false
+        }
 
         // Always keep YouTube Music even though pkg contains "youtube"
         if (pkg == "com.google.android.apps.youtube.music" || provider.providerId == "youtube_music") {
@@ -151,14 +160,16 @@ object MusicPlayerUiHelper {
         if (!hasBoomplay || filtered.none { it.providerId == BoomplayMusicProvider.PROVIDER_ID }) {
             filtered.add(BoomplayMusicProvider())
         }
+        if (filtered.none { it.providerId == SpotifyMusicProvider.PROVIDER_ID }) {
+            filtered.add(0, SpotifyMusicProvider())
+        }
 
         val priorityOrder = mapOf(
-            "tunemind_inapp" to 0,
-            "boomplay" to 1,
-            "youtube_music" to 2,
+            "spotify" to 0,
+            "youtube_music" to 1,
+            "boomplay" to 2,
             "audiomack" to 3,
-            "spotify" to 4,
-            "local_files" to 5
+            "local_files" to 4
         )
 
         return filtered

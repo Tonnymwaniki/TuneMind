@@ -128,6 +128,7 @@ internal fun ChatStudioSidebarDrawer(
     onSelectThread: (String) -> Unit,
     onDeleteThread: (String) -> Unit,
     onOpenArtistRadar: () -> Unit,
+    onOpenPlaybackOutput: () -> Unit = {},
     onOpenMusicTimeline: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -141,12 +142,13 @@ internal fun ChatStudioSidebarDrawer(
     val settings = chatManager?.chatPreferences?.collectAsState()?.value
     val radarState by ArtistRadarStore.state.collectAsState()
     val billingState by remember(context) { TuneMindBillingManager.getInstance(context).state }.collectAsState()
-    val installedProviders = remember(context) {
-        MusicProviderRegistry.getInstance(context).getInstalledProviders()
-    }
-
     var search by remember { mutableStateOf("") }
     var connectorsExpanded by remember { mutableStateOf(false) }
+    val defaultPlayerName = remember(context, connectorsExpanded) {
+        val reg = MusicProviderRegistry.getInstance(context)
+        val pref = reg.getProvider(reg.getPreferredProviderId())
+        com.tunemind.app.ui.components.MusicPlayerUiHelper.shortDisplayName(pref)
+    }
     var importing by remember(accountLabel) { mutableStateOf(false) }
     var selected by remember(accountLabel) { mutableStateOf(emptySet<String>()) }
     var deleting by remember { mutableStateOf<ChatThreadRecord?>(null) }
@@ -378,7 +380,7 @@ internal fun ChatStudioSidebarDrawer(
                 SidebarHubRow(
                     icon = Icons.Rounded.Hub,
                     title = "Music Connectors",
-                    badge = "${installedProviders.size + 1} active",
+                    badge = defaultPlayerName,
                     trailingIcon = if (connectorsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     accent = colors.success,
                     onClick = { connectorsExpanded = !connectorsExpanded }
@@ -387,20 +389,26 @@ internal fun ChatStudioSidebarDrawer(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 34.dp, top = 4.dp, bottom = 6.dp, end = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(start = 34.dp, top = 4.dp, bottom = 8.dp, end = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        ConnectorStatusRow("Phone Audio Library", "Local", colors.success)
-                        installedProviders.take(5).forEach { provider ->
-                            ConnectorStatusRow(provider.displayName, "Observing", primaryAccent)
-                        }
-                        if (installedProviders.isEmpty()) {
-                            Text(
-                                text = "TuneMind observes supported Android music apps automatically.",
-                                color = colors.textMuted,
-                                fontSize = 11.sp
-                            )
-                        }
+                        ConnectorStatusRow(defaultPlayerName, "Default", colors.success)
+                        Text(
+                            text = "Change in Playback Output",
+                            color = primaryAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onOpenPlaybackOutput() }
+                                .padding(vertical = 2.dp)
+                        )
+                        Text(
+                            text = "Music Connectors will keep upgrading with deeper controls as TuneMind partners with streaming platforms.",
+                            color = colors.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.5.sp
+                        )
                     }
                 }
                 SidebarHubRow(

@@ -1496,6 +1496,50 @@ router.get('/charts', async (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/v1/music/artist-search?q=burna
+ * Live autocomplete artist lookup for Artist Radar (portrait photo, album count, verified name).
+ */
+router.get('/artist-search', async (req: Request, res: Response) => {
+  try {
+    const q = String(req.query.q || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (q.length < 2) {
+      return res.json({ status: 'ok', artists: [] });
+    }
+    const resp = await fetch(
+      `https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=6`,
+      { signal: AbortSignal.timeout(3500), redirect: 'error' }
+    );
+    if (!resp.ok) {
+      return res.json({ status: 'ok', artists: [] });
+    }
+    const json: any = await resp.json();
+    const raw: any[] = Array.isArray(json?.data) ? json.data : [];
+    const seen = new Set<string>();
+    const artists = raw
+      .map((a: any) => {
+        const name = String(a?.name || '').trim();
+        if (!name || seen.has(name.toLowerCase())) return null;
+        seen.add(name.toLowerCase());
+        return {
+          id: String(a?.id || name),
+          name,
+          imageUrl: typeof a?.picture_medium === 'string' ? a.picture_medium : null,
+          albumsCount: Number(a?.nb_album || 0) || 0,
+          fansCount: Number(a?.nb_fan || 0) || 0
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 6);
+
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.json({ status: 'ok', artists });
+  } catch (err: any) {
+    console.error('[MusicProfiles] /artist-search error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to search artists' });
+  }
+});
+
+/**
  * GET /api/v1/music/artist-radar?artists=Burna%20Boy,Sauti%20Sol
  * Checks latest public catalog releases for up to 5 followed artists in parallel.
  * Used by Artist Radar in News Mode and opt-in release notifications.

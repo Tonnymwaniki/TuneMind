@@ -3216,15 +3216,14 @@ class TuneMindViewModel : ViewModel() {
         if (snapPkg != null) return snapPkg
         val nowPkg = _homeState.value.nowPlaying?.sourcePackage?.takeIf { it.isNotBlank() }
         if (nowPkg != null) return nowPkg
-        val ctx = AppHolder.context ?: return "tunemind_inapp"
+        val ctx = AppHolder.context ?: return "com.spotify.music"
         val registry = com.tunemind.app.provider.MusicProviderRegistry.getInstance(ctx)
         val prefId = registry.getPreferredProviderId()
-        if (prefId == "tunemind_inapp") return ctx.packageName
         return registry.getProvider(prefId)
             .packageName
             .takeIf { it.isNotBlank() && it != "*" }
             ?: _detectedPlayerTabs.value.firstOrNull()?.packageName
-            ?: ctx.packageName
+            ?: "com.spotify.music"
     }
 
     private fun canonicallyCollapseLibraryTracks(tracks: List<CrossAppTrackEntity>): List<CrossAppTrackEntity> {

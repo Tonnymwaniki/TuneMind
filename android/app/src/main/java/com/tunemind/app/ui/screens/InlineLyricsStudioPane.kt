@@ -836,7 +836,7 @@ internal fun InlineLyricsStudioPane(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -861,14 +861,23 @@ internal fun InlineLyricsStudioPane(
                                 Text("Re-sing", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "New hunt",
-                            tint = colors.textMuted,
+                        Box(
                             modifier = Modifier
-                                .size(18.dp)
-                                .clickable { resetSession() }
-                        )
+                                .clip(CircleShape)
+                                .background(colors.primaryAccent)
+                                .clickable(enabled = !isHunting) {
+                                    resetSession()
+                                    triggerMic(MicCaptureMode.SINGING)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "New",
+                                color = adaptiveOnAccentColor(colors.primaryAccent),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
@@ -1480,36 +1489,60 @@ internal fun InlineLyricsStudioPane(
                     }
                 }
             } else {
-                // Confirmed match footer: Ask AI about this song OR Hunt another song
-                Row(
+                // Confirmed match footer: Ask AI about this song
+                Button(
+                    onClick = {
+                        val chosen = confirmed ?: return@Button
+                        onExitLyricsMode()
+                        onAskAboutTrack(chosen)
+                    },
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.cardSurface,
+                        contentColor = colors.primaryText
+                    )
                 ) {
-                    Button(
-                        onClick = {
-                            val chosen = confirmed ?: return@Button
-                            onExitLyricsMode()
-                            onAskAboutTrack(chosen)
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(13.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.cardSurface,
-                            contentColor = colors.primaryText
-                        )
-                    ) {
-                        Text("Ask TuneMind about it", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Button(
-                        onClick = { resetSession() },
-                        shape = RoundedCornerShape(13.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primaryAccent.copy(alpha = 0.16f),
-                            contentColor = colors.primaryAccent
-                        )
-                    ) {
-                        Text("Find another", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    }
+                    Text("Ask TuneMind about this song", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // Always-ready "New Recording" / "Start Fresh" action bar so the user can hunt a new song anytime in 1 tap
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    enabled = !isHunting,
+                    onClick = {
+                        resetSession()
+                        triggerMic(MicCaptureMode.SINGING)
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(15.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primaryAccent.copy(alpha = 0.16f),
+                        contentColor = colors.primaryAccent
+                    )
+                ) {
+                    Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Recording", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    enabled = !isHunting,
+                    onClick = { resetSession() },
+                    shape = RoundedCornerShape(15.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.elevatedSurface,
+                        contentColor = colors.secondaryText
+                    )
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Reset", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

@@ -21,11 +21,10 @@ class MusicProviderRegistry(
         return prefs ?: com.tunemind.app.data.auth.TuneMindAccountStorage.getUserPrefs(context, PREFS_NAME)
     }
     private val staticProviders: List<MusicProvider> = listOf(
-        TuneMindInAppProvider(),
-        BoomplayMusicProvider(),
-        YouTubeMusicProvider(),
-        AudiomackMusicProvider(),
         SpotifyMusicProvider(),
+        YouTubeMusicProvider(),
+        BoomplayMusicProvider(),
+        AudiomackMusicProvider(),
         LocalFilesAudioProvider(),
         GenericMusicProvider()
     )
@@ -41,10 +40,11 @@ class MusicProviderRegistry(
         val result = mutableListOf<MusicProvider>()
         val seenPackages = mutableSetOf<String>()
 
-        // 1. Add known installed streaming services
+        // 1. Add known installed streaming services (TuneMind is not a music player — never expose tunemind_inapp)
         for (provider in staticProviders) {
             if (provider.providerId != GenericMusicProvider.PROVIDER_ID &&
                 provider.providerId != LocalFilesAudioProvider.PROVIDER_ID &&
+                provider.providerId != TuneMindInAppProvider.PROVIDER_ID &&
                 provider.isInstalled(context)
             ) {
                 result.add(provider)
@@ -52,6 +52,10 @@ class MusicProviderRegistry(
                     seenPackages.add(provider.packageName)
                 }
             }
+        }
+        // Always include Spotify so every user finds Spotify as the default unless changed in Playback Output
+        if (result.none { it.providerId == SpotifyMusicProvider.PROVIDER_ID }) {
+            result.add(0, SpotifyMusicProvider())
         }
 
         // 2. Discover ANY unpopular, regional, or OEM player installed on the phone
@@ -94,18 +98,21 @@ class MusicProviderRegistry(
             result.add(LocalFilesAudioProvider())
         }
 
-        return if (result.isEmpty()) listOf(GenericMusicProvider()) else result
+        return if (result.isEmpty()) listOf(SpotifyMusicProvider()) else result
     }
 
     /** True if the user has explicitly selected a default player. */
-    fun hasExplicitDefault(): Boolean = activePrefs().contains(KEY_PREFERRED_PROVIDER)
+    fun hasExplicitDefault(): Boolean {
+        val saved = activePrefs().getString(KEY_PREFERRED_PROVIDER, null)
+        return !saved.isNullOrBlank() && saved != TuneMindInAppProvider.PROVIDER_ID
+    }
 
     /**
      * True if TuneMind should prompt the user to choose their music player before playing.
-     * Defaults to true if the user hasn't explicitly set a default player.
+     * Defaults to false because Spotify is the clean default unless changed in Playback Output.
      */
     fun isAlwaysAskEnabled(): Boolean {
-        return activePrefs().getBoolean(KEY_ALWAYS_ASK, !hasExplicitDefault())
+        return activePrefs().getBoolean(KEY_ALWAYS_ASK, false)
     }
 
     /** Toggles the 'Always ask before playing' preference. */
@@ -113,16 +120,17 @@ class MusicProviderRegistry(
         activePrefs().edit().putBoolean(KEY_ALWAYS_ASK, enabled).apply()
     }
 
-    /** Returns the user's preferred music provider ID. */
+    /** Returns the user's preferred music provider ID — always defaults to Spotify unless changed in Playback Output. */
     fun getPreferredProviderId(): String {
         val saved = activePrefs().getString(KEY_PREFERRED_PROVIDER, null)
-        if (saved != null) {
+        if (!saved.isNullOrBlank() && saved != TuneMindInAppProvider.PROVIDER_ID) {
             val p = getProvider(saved)
-            if (p.isInstalled(context)) return saved
+            if (p.providerId == SpotifyMusicProvider.PROVIDER_ID || p.isInstalled(context)) return saved
         }
-
-        // Auto-detect installed streaming players in priority order
-        return getInstalledProviders().firstOrNull()?.providerId ?: LocalFilesAudioProvider.PROVIDER_ID
+        if (saved == TuneMindInAppProvider.PROVIDER_ID) {
+            activePrefs().edit().putString(KEY_PREFERRED_PROVIDER, SpotifyMusicProvider.PROVIDER_ID).apply()
+        }
+        return SpotifyMusicProvider.PROVIDER_ID
     }
 
     /** Updates the user's preferred music provider ID. */
