@@ -557,10 +557,6 @@ fun RhythmDnaScreen(
                             item(key = "overview_explore") {
                                 Column(Modifier.fillMaxWidth()) {
                                     StudioSectionHeader("Explore")
-                                    StudioDestinationRow(
-                                        title = "Song Detective", subtitle = "Find a song from lyrics or a memory",
-                                        icon = Icons.Rounded.GraphicEq, onClick = onOpenSongDetective
-                                    )
                                     if (timeMachineEnabled) StudioDestinationRow(
                                         title = "Time Machine", subtitle = "Revisit your listening history",
                                         icon = Icons.Rounded.History,

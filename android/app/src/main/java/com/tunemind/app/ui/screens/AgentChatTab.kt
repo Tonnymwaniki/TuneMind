@@ -199,7 +199,11 @@ fun AgentChatTabContent(
     var momentTitle by remember(threadKey) { mutableStateOf<String?>(null) }
     var communityTitle by remember(threadKey) { mutableStateOf<String?>(null) }
     var deletingMoment by remember(threadKey) { mutableStateOf<ChatMusicMoment?>(null) }
+    var modeDrawerOpen by remember(threadKey) { mutableStateOf(false) }
+    var autoStartVoiceLyrics by remember(threadKey) { mutableStateOf(false) }
     val mode = chatManager?.chatMode?.collectAsState()?.value ?: "auto"
+    val activeStudioMode = remember(mode) { ChatStudioMode.fromKey(mode) }
+    val boundChatOwner = chatManager?.chatOwnerFlow?.collectAsState()?.value
     val showActivity = chatManager?.chatPreferences?.collectAsState()?.value?.showActivity ?: true
     val showSummary = chatManager?.chatPreferences?.collectAsState()?.value?.showSummary ?: false
     val responding = chatManager?.chatResponding?.collectAsState()?.value ?: false
@@ -343,12 +347,67 @@ fun AgentChatTabContent(
         )
     }
 
-    Column(
+    val handleSubAction: (ChatModeSubAction) -> Unit = { sub ->
+        chatManager?.selectChatMode(sub.mode.key)
+        when {
+            sub.mode == ChatStudioMode.LYRICS -> {
+                autoStartVoiceLyrics = sub.startVoiceLyrics
+            }
+            sub.instantSend && !sub.promptDraft.isNullOrBlank() -> {
+                sendMessage(sub.promptDraft)
+            }
+            !sub.promptDraft.isNullOrBlank() -> {
+                composerText = sub.promptDraft
+            }
+        }
+    }
+
+    AdaptiveChatBackdrop(
+        activeMode = activeStudioMode,
+        isActivePulse = isThinking || activeStudioMode == ChatStudioMode.LYRICS,
         modifier = modifier
+    ) {
+    Column(
+        modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
     ) {
+        if (activeStudioMode == ChatStudioMode.LYRICS && chatManager != null && !boundChatOwner.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                InlineLyricsStudioPane(
+                    manager = chatManager,
+                    owner = boundChatOwner,
+                    defaultPlayerName = defaultPlayerName,
+                    savedTrackKeys = savedTrackKeys,
+                    autoStartVoice = autoStartVoiceLyrics,
+                    onConsumeAutoStartVoice = { autoStartVoiceLyrics = false },
+                    onPlayTrack = ::routeTrack,
+                    onChoosePlayer = { chooserTrack = it },
+                    onSaveTrack = onSaveTrack,
+                    onAskAboutTrack = { track ->
+                        val by = track.artist.takeIf { it.isNotBlank() }?.let { " by $it" }.orEmpty()
+                        chatManager.selectChatMode(ChatStudioMode.DISCOVERY.key)
+                        sendMessage("Tell me the story of \"${track.title}\"$by and find 3 similar tracks.")
+                    },
+                    onExitLyricsMode = { chatManager.selectChatMode(ChatStudioMode.AUTO.key) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            ChatModeRail(
+                activeMode = activeStudioMode,
+                enabled = !isThinking,
+                onSelectMode = { chosen ->
+                    chatManager.selectChatMode(chosen.key)
+                }
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        } else {
         if (messages.isEmpty() && !isThinking) {
             Column(
                 modifier = Modifier
@@ -401,26 +460,31 @@ fun AgentChatTabContent(
                 Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "What’s on your mind?",
+                    text = when (activeStudioMode) {
+                        ChatStudioMode.DISCOVERY -> "Discover beyond the hits"
+                        ChatStudioMode.NEWS -> "Music news & dated charts"
+                        ChatStudioMode.MY_MUSIC -> "Your unified music life"
+                        else -> "What’s on your mind?"
+                    },
                     fontFamily = FontFamily.Default,
-                    fontSize = 26.sp,
+                    fontSize = 25.sp,
                     fontWeight = FontWeight.Bold,
-                    lineHeight = 32.sp,
+                    lineHeight = 31.sp,
                     letterSpacing = (-0.15).sp,
                     color = textPrimary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 310.dp)
+                    modifier = Modifier.widthIn(max = 320.dp)
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Trace an artist’s roots or find something you missed.",
+                    text = activeStudioMode.subtitle,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                     color = textSecondary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 300.dp)
+                    modifier = Modifier.widthIn(max = 310.dp)
                 )
 
                 // Live Subtle Now-Playing Awareness Pill
@@ -479,105 +543,59 @@ fun AgentChatTabContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(26.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Discover", "News", "My music").forEach { page ->
-                            val selected = discoveryPage == page
-                            Text(page, fontSize = 13.sp, color = if (selected) primaryAccent else textSecondary,
-                                modifier = Modifier.clip(CircleShape)
-                                    .background(if (selected) glassFill else Color.Transparent)
-                                    .clickable { discoveryPage = page }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp))
-                        }
+                    val starterSubActions = remember(activeStudioMode, artistName) {
+                        chatSubActionsForMode(activeStudioMode, artistName.orEmpty())
                     }
-                    val seed = artistName?.takeUnless { it.isBlank() || it.equals("Unknown Artist", true) }.orEmpty()
-                    val starterItems: List<Triple<ImageVector, Color, Pair<String, () -> Unit>>> = when (discoveryPage) {
-                        "Discover" -> listOf(
-                            Triple(Icons.Rounded.History, primaryAccent, "Before they were famous" to {
-                                composerText = "What was the first documented release by $seed"
-                            }),
-                            Triple(Icons.Rounded.AutoAwesome, secondaryAccent, "Hidden gems beyond the hits" to {
-                                composerText = "Find five lesser-known recordings I might have missed by $seed"
-                            }),
-                            Triple(Icons.Rounded.MusicNote, primaryAccent, "Song Detective · Lyrics" to onOpenSongDetective),
-                            Triple(Icons.Rounded.GraphicEq, accentLight, "Travel back to a music scene" to {
-                                composerText = "What was popular in "
-                            })
-                        )
-                        "News" -> listOf(
-                            Triple(Icons.Rounded.AutoAwesome, primaryAccent, "Today's music briefing" to {
-                                composerText = "What’s new in music today? Verify the dates and sources."
-                            }),
-                            Triple(Icons.Rounded.MusicNote, secondaryAccent, "New releases from my top artists" to {
-                                composerText = "Which of my most played artists released music in the last seven days?"
-                            }),
-                            Triple(Icons.Rounded.History, primaryAccent, "Upcoming releases and concerts" to {
-                                composerText = "Find confirmed upcoming releases and concerts for $seed"
-                            }),
-                            Triple(Icons.Rounded.GraphicEq, accentLight, "Artists on the rise" to {
-                                composerText = "Which emerging artists are gaining attention in "
-                            })
-                        )
-                        else -> listOf(
-                        Triple(
-                            Icons.Rounded.MusicNote,
-                            primaryAccent,
-                            "Find a song from a few remembered words…" to {
-                                composerText = "Find the song that goes: "
-                            }
-                        ),
-                        Triple(
-                            Icons.Rounded.Psychology,
-                            secondaryAccent,
-                            "Why am I getting bored of my rotation?" to {
-                                sendMessage("Why am I getting bored of my rotation, and what fresh tracks should I switch to?")
-                            }
-                        ),
-                        Triple(
-                            Icons.Rounded.Bedtime,
-                            primaryAccent,
-                            "Build a late-night focus arc from fresh songs" to {
-                                sendMessage("Build a 5-song late-night focus arc from fresh songs I haven't burned out.")
-                            }
-                        ),
-                        Triple(
-                            Icons.Rounded.History,
-                            accentLight,
-                            "What did I repeat past midnight last week?" to {
-                                sendMessage("What songs have I repeated most lately across my listening history?")
-                            }
-                        )
-                        )
-                    }
-                    starterItems.forEach { (icon, tint, labelAndAction) ->
+                    starterSubActions.forEach { sub ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .heightIn(min = 48.dp)
-                                .clickable { labelAndAction.second() }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(glassFill)
+                                .border(0.85.dp, glassBorder, RoundedCornerShape(14.dp))
+                                .heightIn(min = 52.dp)
+                                .clickable { handleSubAction(sub) }
+                                .padding(horizontal = 13.dp, vertical = 10.dp)
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = tint,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = labelAndAction.first,
-                                color = textPrimary,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(primaryAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = sub.icon,
+                                    contentDescription = null,
+                                    tint = primaryAccent,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = sub.title,
+                                    color = textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = sub.subtitle,
+                                    color = textSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -786,7 +804,7 @@ fun AgentChatTabContent(
                                     Text("A summary written by the model.", color = outlineMuted, fontSize = 11.sp)
                                 }
                                 if (showActivity && msg.reasoningSteps.isNotEmpty()) {
-                                    CompletedReasoningTracePill(steps = msg.reasoningSteps)
+                                    StudioCompletedTelemetryPill(steps = msg.reasoningSteps)
                                 }
                             }
 
@@ -890,14 +908,14 @@ fun AgentChatTabContent(
                             if (msg.tracks.isNotEmpty()) {
                                 val detective = !msg.graphQuestion.isNullOrBlank() || msg.graphOptions.isNotEmpty()
                                 val results = if (detective) msg.tracks.take(3) else msg.tracks
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     results.forEach { track ->
                                         val trackKey = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
                                         val by = track.artist.takeIf { it.isNotBlank() }?.let { " by $it" }.orEmpty()
                                         val latest = msg.id == messages.lastOrNull()?.id
                                         val preview = track.preview_url?.takeIf { it.startsWith("https://", ignoreCase = true) }
                                         val id = "${msg.id}:$trackKey"
-                                        ChatTrackResultRow(
+                                        UpgradedPlayableSongCard(
                                             track = track,
                                             defaultPlayerName = defaultPlayerName,
                                             isSaved = trackKey in savedTrackKeys,
@@ -1038,7 +1056,7 @@ fun AgentChatTabContent(
 
                 if (activityVisible) {
                     item(key = "live_retrieval_stream") {
-                        LiveReasoningStream(steps = thinkingSteps)
+                        KineticToolTelemetryCard(steps = thinkingSteps)
                     }
                 }
                 // Scroll past the last reply even when it is taller than the viewport.
@@ -1059,21 +1077,48 @@ fun AgentChatTabContent(
                 }
             }
         }
+        ChatModeRail(
+            activeMode = activeStudioMode,
+            enabled = !isThinking,
+            onSelectMode = { chosen ->
+                if (chosen == ChatStudioMode.LYRICS && (chatManager == null || boundChatOwner.isNullOrBlank())) {
+                    onOpenSongDetective()
+                } else {
+                    chatManager?.selectChatMode(chosen.key)
+                }
+            }
+        )
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             AgentChatComposer(
                 draft = composerText,
                 onDraftChange = { composerText = it.take(1000) },
-                prompt = if (messages.isEmpty()) "Ask about music" else "Ask a follow-up",
+                prompt = if (messages.isEmpty()) activeStudioMode.placeholder else "Ask a follow-up…",
                 mode = mode,
                 onModeChange = chatManager?.let { manager ->
-                    { value -> if (value == "lyrics") onOpenSongDetective() else manager.selectChatMode(value) }
+                    { value -> manager.selectChatMode(value) }
                 },
+                onOpenModeDrawer = { modeDrawerOpen = true },
                 onVoice = onSwitchToVoice,
                 busy = isThinking,
                 onSend = sendCurrentDraft,
                 onStop = if (responding) chatManager?.let { it::stopChatResponse } else null
             )
         }
+        }
+    }
+    }
+
+    if (modeDrawerOpen) {
+        ChatModeDrawerSheet(
+            activeMode = activeStudioMode,
+            artistSeed = artistName.orEmpty(),
+            onDismiss = { modeDrawerOpen = false },
+            onSelectMode = { chosen ->
+                chatManager?.selectChatMode(chosen.key)
+            },
+            onSelectSubAction = handleSubAction,
+            onOpenVoiceCompanion = onSwitchToVoice
+        )
     }
 
     shareTrack?.let { track ->

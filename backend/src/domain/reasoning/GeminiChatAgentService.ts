@@ -25,7 +25,16 @@ import type { EraSnapshot, LifeMoment } from '../../musicGraph/tools/chatContext
 import { stripDisallowedLyricFields } from '../../musicGraph/lib/lyricSafety';
 import { investigate, type DetectiveInput } from './SongDetective';
 import { isMusicGraphConfigured } from '../../musicGraph/lib/env';
-import { researchTool, publicQuery, researchDate, ResearchAnswer, searchMusicSources, withRecordingLinks } from './MusicResearch';
+import {
+  extractSongMentionsFromText,
+  researchTool,
+  publicQuery,
+  researchDate,
+  ResearchAnswer,
+  searchMusicSources,
+  withRecordingLinks
+} from './MusicResearch';
+import { sameRecording } from './LyricMatch';
 import { discoverCatalog, discoveryTool, listeningSnapshot, listeningTool } from './DeepDiscovery';
 import { curateRecordings, mixTool } from './DiscoveryMix';
 
@@ -657,8 +666,13 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       (canGround || tool.name !== researchTool.name) && (!readOnly || !writeTools.has(tool.name)));
     const modes = new Map([
       ['find', 'Prioritize identifying the song and refining the shortlist.'],
-      ['explore', 'Prioritize song stories and verified Music Graph relationships.'],
+      ['lyrics', 'Prioritize identifying the song from remembered words, vocals, or clues and returning verified playable song cards.'],
+      ['discover', 'Prioritize music discovery: hidden gems, deep cuts, artist origins, release radar, and verified playable song cards.'],
+      ['discovery', 'Prioritize music discovery: hidden gems, deep cuts, artist origins, release radar, and verified playable song cards.'],
+      ['explore', 'Prioritize song stories, deep cuts, and verified Music Graph relationships with playable song cards.'],
+      ['news', 'Prioritize live music news, dated charts, era snapshots, and claim verification using Google Search and catalog verification.'],
       ['time', 'Prioritize chart evidence. Distinguish current charts from historical coverage and say when a period has no evidence.'],
+      ['my_music', 'Prioritize the listener’s TuneMind history, local phone files, Universal Song Cards, Dopamine Vault/Fresh pool, and saved music moments.'],
       ['personal', 'Prioritize the listener’s TuneMind history and distinguish observed listening from inference.'],
     ]);
     const region = typeof req.region === 'string' && /^[A-Z]{2}$/.test(req.region) ? req.region : '';
@@ -1898,6 +1912,32 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       }
     }
 
+    // Auto-hydrate playable Song Cards when a music answer mentions real tracks
+    // (e.g. from Google Search or editorial text) so listeners get one-tap Play buttons
+    // automatically without having to ask for song cards in a follow-up turn.
+    if (
+      candidateTracks.length === 0 &&
+      chartEntries.length === 0 &&
+      !grounding.lastCreatedPlaylist &&
+      !grounding.draft &&
+      !grounding.graphUi
+    ) {
+      const sourceText = grounding.answer?.text || (displayMode === 'none' ? replyText : '');
+      const mentions = extractSongMentionsFromText(sourceText, 4);
+      if (mentions.length > 0 && !grounding.signal?.aborted) {
+        const autoHydrated = await this.hydrateMentionedRecordings(mentions, req, grounding);
+        if (autoHydrated.length > 0) {
+          candidateTracks.push(...autoHydrated);
+          if (displayMode === 'none') {
+            displayMode = 'track_cards';
+          }
+          grounding.reasoningSteps.push(
+            `Matched ${autoHydrated.length} playable song card${autoHydrated.length === 1 ? '' : 's'}`
+          );
+        }
+      }
+    }
+
     const actionRaw = req.regenerate === true || grounding.queries.size ? 'NONE' : String(decision?.action || 'NONE').toUpperCase();
     const isPlaylistAction =
       actionRaw === 'CREATE_TUNEMIND_PLAYLIST' || actionRaw === 'ADD_TO_TUNEMIND_PLAYLIST';
@@ -1989,6 +2029,89 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       trace: grounding.graphCtx.trace,
       agent_tool_call: agentToolCall
     });
+  }
+
+  private async hydrateMentionedRecordings(
+    mentions: Array<{ title: string; artist: string }>,
+    req: ChatAgentRequest,
+    grounding: TurnGroundingState
+  ): Promise<ChatRichTrackCard[]> {
+    const budget = AbortSignal.timeout(2_500);
+    const signal = grounding.signal ? AbortSignal.any([grounding.signal, budget]) : budget;
+    const localFiles = Array.isArray(req.local_audio_files) ? req.local_audio_files : [];
+    const results = await Promise.all(
+      mentions.slice(0, 4).map(async (mention): Promise<ChatRichTrackCard | null> => {
+        if (signal.aborted) return null;
+        try {
+          const localHit = localFiles.find(
+            (lf) =>
+              lf?.title &&
+              lf?.artist &&
+              sameRecording(mention, { title: lf.title, artist: lf.artist })
+          );
+          if (localHit) {
+            return {
+              title: localHit.title,
+              artist: localHit.artist || mention.artist,
+              album: localHit.album || undefined,
+              duration_ms: localHit.duration_ms || undefined,
+              track_id: localHit.track_id || undefined,
+              is_local_file: true,
+              reason: 'Saved on your phone'
+            };
+          }
+          const catalog = await Promise.race([
+            searchOpenMusicCatalog(
+              mention.title,
+              'track',
+              mention.artist,
+              5,
+              Boolean(req.kids_mode_enabled),
+              0,
+              true
+            ),
+            new Promise<null>((resolve) => {
+              const t = setTimeout(() => resolve(null), 2_200);
+              t.unref?.();
+            })
+          ]);
+          const matched = catalog?.tracks?.find(
+            (hit) =>
+              sameRecording(mention, { title: hit.title, artist: hit.artist }) &&
+              (!req.kids_mode_enabled || !hit.explicit)
+          );
+          if (!matched) return null;
+          const providerLinks = [matched.deezerUrl, matched.itunesUrl, matched.spotifyUrl].filter(
+            (u): u is string => Boolean(u)
+          );
+          return {
+            title: matched.title,
+            artist: matched.artist,
+            album: matched.album || undefined,
+            album_art_url: matched.albumArtUrl || undefined,
+            genre: matched.genre || undefined,
+            track_id: matched.trackId || undefined,
+            spotify_uri: matched.spotifyUri || undefined,
+            ytm_video_id: matched.ytmVideoId || undefined,
+            preview_url: matched.previewUrl || undefined,
+            duration_ms: matched.durationMs || undefined,
+            provider_links: providerLinks,
+            reason: matched.album ? `${matched.album}` : 'Verified catalog match'
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    const unique: ChatRichTrackCard[] = [];
+    for (const card of results) {
+      if (!card) continue;
+      if (!unique.some((u) => sameRecording(u, card))) {
+        unique.push(card);
+      }
+    }
+    return unique;
   }
 }
 

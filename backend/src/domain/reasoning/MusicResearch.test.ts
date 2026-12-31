@@ -115,4 +115,55 @@ describe('Research Chat', () => {
     expect(result.google_research?.suggestions).toEqual(['<div>suggestions</div>']);
     expect(result.approach_summary).toContain('Google Search');
   });
+
+  it('automatically hydrates verified playable song cards when Google Search names specific tracks', async () => {
+    process.env.GEMINI_API_KEY = 'fixture';
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      status: 'completed',
+      steps: [
+        { type: 'google_search_result', result: [{ search_suggestions: '<div>suggestions</div>' }] },
+        {
+          type: 'model_output',
+          content: [{
+            type: 'text',
+            text: 'In December 2016, "Black Beatles" by Rae Sremmurd topped the Billboard Hot 100, alongside "Starboy" by The Weeknd.',
+            annotations: [{ type: 'url_citation', url: 'https://example.org/charts-2016' }]
+          }]
+        }
+      ]
+    })));
+    jest.spyOn(catalog, 'searchOpenMusicCatalog').mockImplementation(async (title, _type, artist) => ({
+      search_type: 'track',
+      tracks: [{
+        title,
+        artist: artist || 'Unknown',
+        trackId: `id-${title}`,
+        album: 'Verified Album',
+        deezerUrl: `https://www.deezer.com/track/${title.length}`
+      }]
+    }) as any);
+    jest.spyOn(adapter, 'callGeminiMessagesWithTools').mockResolvedValueOnce({
+      model: 'gemini-3.8-flash',
+      content: [{
+        type: 'tool_use',
+        name: 'research_music_web',
+        id: 'r2',
+        input: { purpose: 'historical_charts', topic: 'trending song December 2016', period: '2016-12' }
+      }]
+    } as any);
+
+    const result = await new GeminiChatAgentService().runChatTurn({
+      message: 'Which song was trending in December 2016?',
+      grounding_ui: true,
+      user_id: 'fixture'
+    });
+
+    expect(result.display_mode).toBe('track_cards');
+    expect(result.candidate_tracks.map((t) => [t.title, t.artist])).toEqual([
+      ['Black Beatles', 'Rae Sremmurd'],
+      ['Starboy', 'The Weeknd']
+    ]);
+    expect(result.candidate_tracks[0].provider_links?.length).toBeGreaterThan(0);
+    expect(result.reasoning_steps.some((s) => s.includes('playable song card'))).toBe(true);
+  });
 });

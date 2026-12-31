@@ -60,6 +60,85 @@ export function sourceUrl(raw: string) {
 
 export type ResearchAnswer = { text: string; links: string[]; suggestions: string[] };
 
+export interface ExtractedSongMention {
+  title: string;
+  artist: string;
+}
+
+const cleanSongFragment = (raw: string): string =>
+  raw
+    .replace(/[*_`~]/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\([^)]*\b(?:19|20)\d{2}[^)]*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—•·.,:;!?()]+|[\s\-–—•·.,:;!?()]+$/g, '')
+    .trim();
+
+const looksValidSongPair = (title: string, artist: string): boolean => {
+  if (!title || !artist) return false;
+  if (title.length < 2 || title.length > 64 || artist.length < 2 || artist.length > 56) return false;
+  if (/https?:\/\/|www\.|@|chart|billboard|spotify|youtube|apple music|wikipedia/i.test(title)) return false;
+  if (/^(?:the|a|an|this|that|these|those|which|what|when|where|some|many|more|most|top|song|track|album|single|music)$/i.test(title)) return false;
+  if (/^(?:the|a|an|this|that|their|his|her|its|our|your|various|multiple|different|unknown)$/i.test(artist)) return false;
+  if (title.split(/\s+/).length > 9 || artist.split(/\s+/).length > 7) return false;
+  return true;
+};
+
+/**
+ * Deterministically extracts public "Title" by Artist / **Title** – Artist song mentions
+ * from grounded search or editorial answers so TuneMind can verify and render playable
+ * Song Cards automatically without requiring a second user prompt.
+ */
+export function extractSongMentionsFromText(text: string, maxItems = 4): ExtractedSongMention[] {
+  if (!text || text.length < 6) return [];
+  const found: ExtractedSongMention[] = [];
+  const seen = new Set<string>();
+  const push = (rawTitle: string, rawArtist: string) => {
+    if (found.length >= maxItems) return;
+    const title = cleanSongFragment(rawTitle);
+    const artist = cleanSongFragment(rawArtist)
+      .split(/\s*(?:,|;|\.|(?:\s+which\b|\s+that\b|\s+from\b|\s+released\b|\s+spent\b|\s+topped\b|\s+dominated\b|\s+went\b|\s+was\b|\s+is\b|\s+on\b|\s+in\s+(?:19|20)\d{2}\b))/i)[0]
+      .trim();
+    if (!looksValidSongPair(title, artist)) return;
+    const key = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ title, artist });
+  };
+
+  // Pattern 1: "Title" by Artist / “Title” by Artist
+  const quotedBy = /[“"]([^“"\n]{2,64})[”"]\s+by\s+([^\n.;!?()“",]{2,64})/gi;
+  for (const m of text.matchAll(quotedBy)) push(m[1], m[2]);
+
+  // Pattern 2: **Title** by **Artist** or **Title** by Artist
+  const boldBy = /\*\*([^*\n]{2,64})\*\*\s+by\s+\*{0,2}([^*\n.;!?()“",]{2,64})\*{0,2}/gi;
+  for (const m of text.matchAll(boldBy)) push(m[1], m[2]);
+
+  // Pattern 3: Bullet or numbered list with Artist - "Title" or "Title" - Artist or **Title** – Artist
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    if (found.length >= maxItems) break;
+    const trimmed = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim();
+    if (!trimmed) continue;
+    const quotedDash = /^[“"]([^“"]{2,64})[”"]\s*(?:–|—|-)\s*([^.;!?()]{2,60})/.exec(trimmed);
+    if (quotedDash) {
+      push(quotedDash[1], quotedDash[2]);
+      continue;
+    }
+    const artistQuotedDash = /^([^*“"–—-]{2,48}?)\s*(?:–|—|-)\s*[“"]([^“"]{2,64})[”"]/.exec(trimmed);
+    if (artistQuotedDash) {
+      push(artistQuotedDash[2], artistQuotedDash[1]);
+      continue;
+    }
+    const boldDash = /^\*\*([^*]{2,64})\*\*\s*(?:–|—|-)\s*\*{0,2}([^*.;!?()]{2,56})\*{0,2}/.exec(trimmed);
+    if (boldDash) {
+      push(boldDash[1], boldDash[2]);
+    }
+  }
+
+  return found;
+}
+
 export function parseResearch(data: any): ResearchAnswer | undefined {
   if (!Array.isArray(data?.steps) || (data.status && data.status !== 'completed')) return;
   const suggestions: string[] = [];

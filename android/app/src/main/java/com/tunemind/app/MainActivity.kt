@@ -1921,7 +1921,11 @@ open class MainActivity : ComponentActivity() {
                         2 -> {
                             RhythmDnaScreen(
                                 onOpenSongDetective = {
-                                    if (requireAiFeatureAccess()) detectiveOpen = true
+                                    if (requireAiFeatureAccess()) {
+                                        agentVoiceManager.selectChatMode("lyrics")
+                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                                        showAgentCompanionScreen = true
+                                    }
                                 },
                                 recentTracks = combinedRecentTracks,
                                 hearingInsights = hearingInsights,
@@ -2467,7 +2471,12 @@ open class MainActivity : ComponentActivity() {
                         mutableStateOf<com.tunemind.app.domain.voice.ChatUniversalSongCard?>(null)
                     }
                     com.tunemind.app.ui.screens.AgentCompanionOverlay(
-                        onOpenSongDetective = { if (requireAiFeatureAccess()) detectiveOpen = true },
+                        onOpenSongDetective = {
+                            if (requireAiFeatureAccess()) {
+                                agentVoiceManager.selectChatMode("lyrics")
+                                updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                            }
+                        },
                         agentState = if (useRealtimeUi) realtimeState.toLegacyAgentState() else agentState,
                         currentTrackName = effectiveGlobalTitle,
                         artistName = effectiveGlobalArtist,
