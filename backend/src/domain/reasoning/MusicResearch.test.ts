@@ -108,7 +108,8 @@ describe('Research Chat', () => {
     expect(geminiSpy).toHaveBeenCalledTimes(1);
     expect(search).toHaveBeenCalledTimes(1);
     const searchBody = JSON.parse(String(search.mock.calls[0][1]?.body));
-    expect(searchBody.generation_config).toEqual({ thinking_level: 'low', max_output_tokens: 900 });
+    expect(searchBody.model).toBe('gemini-3.5-flash-lite');
+    expect(searchBody.generation_config).toEqual({ thinking_level: 'low', max_output_tokens: 750 });
     expect(result.google_research?.text).toContain('Feb 23, 2021');
     expect(result.google_research?.links).toEqual(['https://example.org/launch']);
     expect(result.google_research?.suggestions).toEqual(['<div>suggestions</div>']);

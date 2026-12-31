@@ -331,6 +331,7 @@ router.post('/chat-stream', requireAuth, requirePremium, chatPerIpRateLimiter, a
       return;
     }
 
+    const turnStartedAt = Date.now();
     const result = await chatAgent.runChatTurn(
       {
         ...payload,
@@ -344,6 +345,12 @@ router.post('/chat-stream', requireAuth, requirePremium, chatPerIpRateLimiter, a
       req.authUser?.id,
       abort.signal
     );
+    console.info('[Chat] Stream completed', {
+      model: result.model_used,
+      totalMs: Date.now() - turnStartedAt,
+      steps: result.reasoning_steps.length,
+      hasSearch: Boolean(result.google_research)
+    });
 
     if (abort.signal.aborted) return;
     // Only the completed reply is eligible for display. Tool-loop drafts stay server-side.

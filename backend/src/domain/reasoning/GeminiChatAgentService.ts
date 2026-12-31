@@ -691,11 +691,11 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         systemPrompt,
         messages,
         tools,
-        step === 0 ? 1800 : 2400,
+        step === 0 ? 1500 : 2200,
         {
           signal,
           preferredModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
-          thinkingBudget: step === 0 ? 0 : 256,
+          thinkingBudget: 0,
           thinkingLevel: 'low'
         }
       )
@@ -768,17 +768,25 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
 
       messages.push({ role: 'user', content: toolResults });
 
-      // Fast path: when Google Search was the sole tool called and succeeded cleanly,
-      // Google already presents the full sourced answer + citations separately — skip
-      // the redundant 2nd full Gemini round-trip just to write a 1-sentence intro.
+      // Fast path: when Google Search succeeded and no structured cards/charts/playlists/stories
+      // were produced by companion tools, Google already presents the full sourced answer + citations
+      // separately — skip the redundant 2nd full Gemini round-trip just to write a 1-sentence intro.
+      const hasNonEmptyEraSnapshots = Boolean(
+        grounding.graphCtx.eraSnapshots?.some((snap) => Array.isArray(snap?.charts) && snap.charts.length > 0)
+      );
       if (
-        toolUseBlocks.length === 1 &&
-        toolUseBlocks[0].name === researchTool.name &&
+        toolUseBlocks.some((b: any) => b.name === researchTool.name) &&
         grounding.answer &&
-        !grounding.lastChart &&
+        !grounding.lastChart?.entries?.length &&
         !grounding.lastCreatedPlaylist &&
+        !grounding.draft &&
         grounding.verifiedTracksByKey.size === 0 &&
-        !grounding.graphUi
+        grounding.universalCardsByKey.size === 0 &&
+        !grounding.graphUi &&
+        !grounding.graphCtx.songStory &&
+        !grounding.graphCtx.journey?.length &&
+        !grounding.graphCtx.timeline?.length &&
+        !hasNonEmptyEraSnapshots
       ) {
         emit({ type: 'status', label: 'Formatting response…' });
         finalDecision = {

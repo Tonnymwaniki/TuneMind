@@ -29,11 +29,14 @@ const thinkingModeByModel = new Map<string, ThinkingConfigMode>();
 
 function defaultThinkingModeForModel(modelId: string): ThinkingConfigMode {
   const lower = modelId.toLowerCase();
-  if (/^gemini-3\.[6-9]/.test(lower) || /^gemini-3-/.test(lower) || /^gemini-4/.test(lower)) {
-    return 'level';
+  if (lower.includes('flash-lite')) {
+    return 'none';
   }
-  if (lower.includes('flash') || lower.includes('2.5') || lower.includes('3.5')) {
+  if (lower.includes('flash') || lower.includes('2.5') || lower.includes('3.5') || lower.includes('3.8')) {
     return 'budget';
+  }
+  if (/^gemini-4/.test(lower)) {
+    return 'level';
   }
   return 'none';
 }
@@ -261,10 +264,10 @@ export async function callGeminiMessagesWithTools(
     const url = `${GEMINI_BASE_URL}/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const initialThinkingMode = thinkingModeByModel.get(modelId) ?? defaultThinkingModeForModel(modelId);
     const thinkingModesToTry: ThinkingConfigMode[] =
-      initialThinkingMode === 'level'
+      initialThinkingMode === 'budget'
+        ? ['budget', 'level', 'none']
+        : initialThinkingMode === 'level'
         ? ['level', 'budget', 'none']
-        : initialThinkingMode === 'budget'
-        ? ['budget', 'none']
         : ['none'];
 
     for (const thinkingMode of thinkingModesToTry) {
