@@ -177,6 +177,7 @@ fun AgentChatTabContent(
     activeThread: ChatThreadRecord? = null,
     threadKey: String = "",
     onOpenSongDetective: () -> Unit,
+    onOpenArtistRadar: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -543,7 +544,24 @@ fun AgentChatTabContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(22.dp))
+                Spacer(modifier = Modifier.height(18.dp))
+
+                if (activeStudioMode == ChatStudioMode.NEWS) {
+                    NewsChartsRadarPanel(
+                        onOpenArtistRadar = onOpenArtistRadar,
+                        onRunIdolsBriefing = { artists ->
+                            sendMessage(
+                                "Give me a dated Artist Radar briefing on ${artists.take(5).joinToString(", ")}: latest releases, breaking music news, tours, and trending songs with primary sources."
+                            )
+                        },
+                        onPlayTrack = ::routeTrack,
+                        onAskChartAnalysis = { countryLabel, genre ->
+                            val scopeLabel = if (genre.isNotBlank()) "$genre in $countryLabel" else countryLabel
+                            sendMessage("Break down what's driving the current top charts for $scopeLabel right now and highlight the standout tracks.")
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -851,6 +869,11 @@ fun AgentChatTabContent(
                             }
                             if (msg.moments.isNotEmpty()) {
                                 ChatTimelineCard(msg.moments, onDelete = { deletingMoment = it })
+                            }
+
+                            // Inline Shareable "Listening Life" Visual Intelligence Card
+                            msg.listeningLifeCard?.let { lifeCard ->
+                                ListeningLifeVisualCard(card = lifeCard)
                             }
 
                             // Inline Universal Song Card (rendered selectively when inspecting a track's memory/life)

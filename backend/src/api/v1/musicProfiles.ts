@@ -1496,6 +1496,77 @@ router.get('/charts', async (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/v1/music/artist-radar?artists=Burna%20Boy,Sauti%20Sol
+ * Checks latest public catalog releases for up to 5 followed artists in parallel.
+ * Used by Artist Radar in News Mode and opt-in release notifications.
+ */
+router.get('/artist-radar', async (req: Request, res: Response) => {
+  try {
+    const raw = String(req.query.artists || '').trim();
+    const names = raw
+      .split(',')
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length >= 2 && s.length <= 60)
+      .slice(0, 5);
+    if (names.length === 0) {
+      return res.json({ status: 'ok', updates: [] });
+    }
+    const nowMs = Date.now();
+    const updates = (
+      await Promise.all(
+        names.map(async (name) => {
+          try {
+            const lookupResp = await fetch(
+              `https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=5`,
+              { signal: AbortSignal.timeout(4500), redirect: 'error' }
+            );
+            if (!lookupResp.ok) return null;
+            const lookupJson: any = await lookupResp.json();
+            const candidates: any[] = Array.isArray(lookupJson?.data) ? lookupJson.data : [];
+            const exact =
+              candidates.find((c) => String(c?.name || '').trim().toLowerCase() === name.toLowerCase()) ||
+              candidates[0];
+            if (!exact?.id) return null;
+            const albumsResp = await fetch(
+              `https://api.deezer.com/artist/${encodeURIComponent(String(exact.id))}/albums?limit=12`,
+              { signal: AbortSignal.timeout(4500), redirect: 'error' }
+            );
+            if (!albumsResp.ok) return null;
+            const albumsJson: any = await albumsResp.json();
+            const albums: any[] = (Array.isArray(albumsJson?.data) ? albumsJson.data : [])
+              .filter((a: any) => typeof a?.release_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.release_date))
+              .sort((a: any, b: any) => String(b.release_date).localeCompare(String(a.release_date)));
+            const latest = albums[0];
+            if (!latest) return null;
+            const relMs = Date.parse(latest.release_date);
+            const daysAgo = Number.isFinite(relMs) ? Math.max(0, Math.floor((nowMs - relMs) / 86_400_000)) : 999;
+            return {
+              artist: String(exact.name || name),
+              artistImageUrl: typeof exact.picture_medium === 'string' ? exact.picture_medium : null,
+              latestTitle: String(latest.title || ''),
+              releaseDate: String(latest.release_date),
+              recordType: String(latest.record_type || 'release'),
+              coverUrl: typeof latest.cover_medium === 'string' ? latest.cover_medium : null,
+              link: typeof latest.link === 'string' ? latest.link : null,
+              isRecentDrop: daysAgo <= 30,
+              daysAgo
+            };
+          } catch {
+            return null;
+          }
+        })
+      )
+    ).filter(Boolean);
+
+    res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=1200');
+    return res.json({ status: 'ok', checkedAt: new Date().toISOString(), updates });
+  } catch (err: any) {
+    console.error('[MusicProfiles] /artist-radar error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to check Artist Radar' });
+  }
+});
+
+/**
  * GET /api/v1/music/resolve-playable?title=...&artist=...
  * Resolves exact playable endpoints for Hybrid Mode:
  * - audiusStreamUrl (full song in-app)

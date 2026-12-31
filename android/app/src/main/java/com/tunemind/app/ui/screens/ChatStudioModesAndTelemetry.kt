@@ -208,6 +208,21 @@ internal fun chatSubActionsForMode(mode: ChatStudioMode, artistSeed: String): Li
             ),
             ChatModeSubAction(
                 mode = ChatStudioMode.DISCOVERY,
+                title = "Time-Machine Era Explorer",
+                subtitle = "See what was trending in any month, year, or city (e.g. Nov 2006)",
+                icon = Icons.Rounded.Public,
+                promptDraft = "Which songs were trending in November 2006? Give playable picks and context."
+            ),
+            ChatModeSubAction(
+                mode = ChatStudioMode.DISCOVERY,
+                title = "Musical Bridge Journey",
+                subtitle = "Step smoothly from one artist or genre to another in 5 songs",
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                promptDraft = "Build a 5-song musical bridge journey from Fadhili William to Burna Boy explaining each step.",
+                instantSend = true
+            ),
+            ChatModeSubAction(
+                mode = ChatStudioMode.DISCOVERY,
                 title = "Build a curated mix",
                 subtitle = "Sequence playable tracks around a mood or target length",
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -276,6 +291,14 @@ internal fun chatSubActionsForMode(mode: ChatStudioMode, artistSeed: String): Li
         )
 
         ChatStudioMode.MY_MUSIC -> listOf(
+            ChatModeSubAction(
+                mode = ChatStudioMode.MY_MUSIC,
+                title = "How is my listening life?",
+                subtitle = "Visual Listening Life card: hours, top artists, apps & Vault freshness",
+                icon = Icons.Rounded.AutoAwesome,
+                promptDraft = "How is my listening life looking across all my music apps? Summarize my top artists, listening habits, and Vault freshness.",
+                instantSend = true
+            ),
             ChatModeSubAction(
                 mode = ChatStudioMode.MY_MUSIC,
                 title = "Dopamine Vault & Fresh pool",

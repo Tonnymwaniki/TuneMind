@@ -64,6 +64,19 @@ export interface ChatProgressEvent {
   label: string;
 }
 
+export interface ChatListeningLifeCard {
+  period_label: string;
+  total_hours: number;
+  total_plays: number;
+  streak_days: number;
+  top_artists: Array<{ name: string; plays: number; share_percent: number }>;
+  peak_daypart: string;
+  sources: Array<{ name: string; percent: number }>;
+  freshness_percent: number;
+  resting_count: number;
+  local_tracks_count: number;
+}
+
 export interface ChatAgentRequest {
   detective?: DetectiveInput;
   grounding_ui?: boolean;
@@ -77,6 +90,7 @@ export interface ChatAgentRequest {
   user_email?: string;
   user_name?: string;
   message: string;
+  followed_artists?: string[];
   chat_history?: ChatTurnHistoryItem[];
   has_local_audio_permission?: boolean;
   local_audio_files?: LocalAudioFileSnapshot[];
@@ -237,6 +251,7 @@ export interface ChatAgentResponse {
   universal_card?: ChatUniversalCardSummary | null;
   playlist_name?: string | null;
   playlist_tracks: ChatRichTrackCard[];
+  listening_life_card?: ChatListeningLifeCard | null;
   follow_up_suggestions?: string[];
   graph_state?: GraphState;
   turns?: number;
@@ -282,6 +297,7 @@ interface TurnGroundingState {
   universalCardsByKey: Map<string, ChatUniversalCardSummary>;
   lastInspectedCardKey: string | null;
   lastCreatedPlaylist: { name: string; tracks: ChatRichTrackCard[] } | null;
+  listeningLifeCard?: ChatListeningLifeCard | null;
   reasoningSteps: string[];
   graphCtx: GraphCtx;
   graphUi: {
@@ -698,6 +714,12 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
     let modelUsed = DEFAULT_GEMINI_FLASH_MODEL;
     let lastPlainText = '';
     const turnStartedMs = Date.now();
+    const autoModeLabel = !req.mode_hint || req.mode_hint === 'auto'
+      ? this.inferAutoModeLabel(userMessage)
+      : null;
+    if (autoModeLabel) {
+      emit({ type: 'status', label: autoModeLabel });
+    }
 
     for (let step = 0; step < 4; step++) {
       signal?.throwIfAborted();
@@ -998,6 +1020,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       kids_mode_enabled: Boolean(req.kids_mode_enabled),
       player_preferences: req.player_preferences || {},
       current_track: req.current_track || null,
+      followed_artists: Array.isArray(req.followed_artists) ? req.followed_artists.slice(0, 12) : undefined,
       counts: {
         has_local_audio_permission: Boolean(req.has_local_audio_permission),
         local_audio_files_count: localCount,
@@ -1510,6 +1533,15 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         hearing_telemetry: req.hearing_telemetry || null,
         top_verified_track_cards: topCards
       };
+      const builtLifeCard = this.buildListeningLifeCard(
+        req,
+        topCards,
+        Array.isArray(result.vault_resting) ? result.vault_resting.length : (req.vault_tracks?.length || 0),
+        Array.isArray(result.fresh_pool) ? result.fresh_pool.length : (req.fresh_tracks?.length || 0)
+      );
+      if (builtLifeCard) {
+        grounding.listeningLifeCard = builtLifeCard;
+      }
     }
 
     if (need('playlists')) {
@@ -2020,6 +2052,7 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       universal_card: universalCard,
       playlist_name: resolvedPlaylistName,
       playlist_tracks: await Promise.all(playlistTracks.map((track, index) => withRecordingLinks(track, index < 3))),
+      listening_life_card: grounding.listeningLifeCard || null,
       follow_up_suggestions: followUpSuggestions,
       graph_state: grounding.graphCtx.state,
       turns: grounding.graphCtx.turns,
@@ -2117,6 +2150,119 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       }
     }
     return unique;
+  }
+
+  private inferAutoModeLabel(message: string): string {
+    const lower = message.toLowerCase();
+    const isPersonal = /\b(my\s+(?:music|listening|history|stats|vault|playlist|phone|top|songs|rotation|taste|streak|week|month)|downloaded|offline|resting|fresh|roast my)\b/.test(lower);
+    const isNewsOrCharts = /\b(news|chart|charts|trending|billboard|top\s+\d+|release|concert|tour|verify|fact[\s-]?check|breaking|20\d{2}|19\d{2})\b/.test(lower);
+    const isLyrics = /\b(lyrics?|what song goes|stuck in my head|remember the words|singing)\b/.test(lower);
+    const isDiscovery = /\b(discover|hidden gem|overlooked|deep cut|similar|recommend|before they were|origins|mix|playlist|journey|bridge|sample)\b/.test(lower);
+    if (isPersonal && isDiscovery) return 'Auto → Discovery · My Music';
+    if (isPersonal) return 'Auto → My Music';
+    if (isLyrics) return 'Auto → Lyrics Detective';
+    if (isNewsOrCharts) return 'Auto → News & Charts';
+    if (isDiscovery) return 'Auto → Discovery';
+    return 'Auto → Music Intelligence';
+  }
+
+  private buildListeningLifeCard(
+    req: ChatAgentRequest,
+    topCards: Array<{ title: string; artist: string; verified_play_count: number; source?: string }>,
+    restingCount: number,
+    freshCount: number
+  ): ChatListeningLifeCard | null {
+    const stats = req.listening_stats || {};
+    const history = Array.isArray(req.rolling_history) ? req.rolling_history : [];
+    const artistTotals = new Map<string, number>();
+    const sourceTotals = new Map<string, number>();
+    let observedPlays = 0;
+
+    const cleanSourceName = (raw?: string): string => {
+      const s = String(raw || '').toLowerCase();
+      if (!s || s === 'unknown_player') return 'Other';
+      if (s.includes('spotify')) return 'Spotify';
+      if (s.includes('youtube')) return 'YouTube Music';
+      if (s.includes('boomplay')) return 'Boomplay';
+      if (s.includes('audiomack')) return 'Audiomack';
+      if (s.includes('apple') || s.includes('music.apple')) return 'Apple Music';
+      if (s.includes('deezer')) return 'Deezer';
+      if (s.includes('local') || s.includes('tunemind')) return 'Phone Audio';
+      return 'Other';
+    };
+
+    for (const row of history) {
+      const plays = Math.max(1, Number(row.playCount || 0) || 1);
+      observedPlays += plays;
+      const artist = String(row.artist || '').trim();
+      if (artist && !/^unknown artist$/i.test(artist)) {
+        artistTotals.set(artist, (artistTotals.get(artist) || 0) + plays);
+      }
+      const src = cleanSourceName(row.source_player);
+      sourceTotals.set(src, (sourceTotals.get(src) || 0) + plays);
+    }
+
+    if (artistTotals.size === 0) {
+      for (const c of topCards) {
+        const plays = Math.max(1, Number(c.verified_play_count || 0) || 1);
+        observedPlays += plays;
+        if (c.artist && !/^unknown artist$/i.test(c.artist)) {
+          artistTotals.set(c.artist, (artistTotals.get(c.artist) || 0) + plays);
+        }
+        const src = cleanSourceName(c.source);
+        sourceTotals.set(src, (sourceTotals.get(src) || 0) + plays);
+      }
+    }
+
+    const totalPlays = Math.max(
+      Number(stats.totalPlays || stats.total_plays || stats.verifiedPlays || 0) || 0,
+      observedPlays
+    );
+    const totalMinutes = Number(stats.totalMinutes || stats.total_minutes || 0) || 0;
+    const totalHoursRaw = Number(stats.totalHours || stats.total_hours || 0) || (totalMinutes > 0 ? totalMinutes / 60 : 0);
+    const totalHours = Math.round(totalHoursRaw * 10) / 10;
+    const streakDays = Math.max(0, Number(stats.streakDays || stats.streak_days || stats.currentStreakDays || 0) || 0);
+    const localCount = Array.isArray(req.local_audio_files) ? req.local_audio_files.length : 0;
+
+    if (totalPlays === 0 && artistTotals.size === 0 && restingCount === 0 && localCount === 0) {
+      return null;
+    }
+
+    const sortedArtists = [...artistTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const topArtistSum = sortedArtists.reduce((acc, [, p]) => acc + p, 0) || 1;
+    const topArtists = sortedArtists.map(([name, plays]) => ({
+      name,
+      plays,
+      share_percent: Math.min(100, Math.max(8, Math.round((plays / topArtistSum) * 100)))
+    }));
+
+    const sourceSum = [...sourceTotals.values()].reduce((acc, v) => acc + v, 0) || 1;
+    const sources = [...sourceTotals.entries()]
+      .filter(([name]) => name !== 'Other' || sourceTotals.size === 1)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([name, count]) => ({
+        name,
+        percent: Math.max(5, Math.round((count / sourceSum) * 100))
+      }));
+
+    const vaultPoolTotal = restingCount + freshCount;
+    const freshnessPercent = vaultPoolTotal > 0
+      ? Math.round((freshCount / vaultPoolTotal) * 100)
+      : 100;
+
+    return {
+      period_label: 'Your Listening Life',
+      total_hours: totalHours,
+      total_plays: totalPlays,
+      streak_days: streakDays,
+      top_artists: topArtists,
+      peak_daypart: String(req.circadian_daypart || 'Evening'),
+      sources,
+      freshness_percent: freshnessPercent,
+      resting_count: restingCount,
+      local_tracks_count: localCount
+    };
   }
 }
 

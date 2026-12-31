@@ -414,25 +414,28 @@ open class MainActivity : ComponentActivity() {
         val reviewer = billingState.reviewer
         LaunchedEffect(reviewer?.id, authSession.userId, lifecycleOwner) {
             if (reviewer == null || reviewer.owner != authSession.userId) return@LaunchedEffect
-            var first = true
             lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
                 val manager = com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
-                if (first) {
-                    first = false
-                    kotlinx.coroutines.delay(60_000L)
-                }
                 while (manager.state.value.reviewer?.id == reviewer.id) {
+                    val currentRefreshBy = manager.state.value.reviewer?.refreshByMs ?: 0L
+                    val waitMs = (currentRefreshBy - System.currentTimeMillis() - 18_000L).coerceIn(5_000L, 40_000L)
+                    kotlinx.coroutines.delay(waitMs)
                     manager.refreshEntitlementFromBackend()
-                    kotlinx.coroutines.delay(60_000L)
                 }
             }
         }
         val accessUntil = maxOf(billingState.premiumAccessUntilMs, reviewer?.refreshByMs ?: 0L)
         var premiumExpired by remember(accessUntil) { mutableStateOf(false) }
         LaunchedEffect(accessUntil) {
+            if (accessUntil <= 0L) return@LaunchedEffect
             val remaining = accessUntil - System.currentTimeMillis()
-            if (remaining > 0) kotlinx.coroutines.delay(remaining)
-            premiumExpired = true
+            if (remaining > 0L) kotlinx.coroutines.delay(remaining)
+            val refreshed = com.tunemind.app.billing.TuneMindBillingManager.getInstance(context)
+                .refreshEntitlementFromBackend()
+            val refreshedUntil = maxOf(refreshed.premiumAccessUntilMs, refreshed.reviewer?.refreshByMs ?: 0L)
+            if (refreshedUntil <= System.currentTimeMillis()) {
+                premiumExpired = true
+            }
         }
         val hasAiFeatureAccess = authSession.isSupabaseAuthenticated &&
             billingState.hasAiFeatureAccess && (billingState.aiOpenAccess || !premiumExpired || !billingState.paywallEnforced)

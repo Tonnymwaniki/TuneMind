@@ -105,6 +105,30 @@ data class ChatUniversalSongCard(
     val insight: String? = null
 )
 
+data class ListeningLifeArtist(
+    val name: String,
+    val plays: Int,
+    val sharePercent: Int
+)
+
+data class ListeningLifeSource(
+    val name: String,
+    val percent: Int
+)
+
+data class ChatListeningLifeCard(
+    val periodLabel: String,
+    val totalHours: Double,
+    val totalPlays: Int,
+    val streakDays: Int,
+    val topArtists: List<ListeningLifeArtist>,
+    val peakDaypart: String,
+    val sources: List<ListeningLifeSource>,
+    val freshnessPercent: Int,
+    val restingCount: Int,
+    val localTracksCount: Int
+)
+
 data class AgentChatMessage(
     val id: String = java.util.UUID.randomUUID().toString(),
     val isUser: Boolean,
@@ -117,6 +141,7 @@ data class AgentChatMessage(
     val universalCard: ChatUniversalSongCard? = null,
     val playlistName: String? = null,
     val playlistTracks: List<com.tunemind.app.domain.execution.PlaylistTrackInput> = emptyList(),
+    val listeningLifeCard: ChatListeningLifeCard? = null,
     val followUpSuggestions: List<String> = emptyList(),
     val graphQuestion: String? = null,
     val graphOptions: List<String> = emptyList(),
@@ -4340,6 +4365,13 @@ class AgentVoiceManager(
                         }
                     })
 
+                    val followedArtists = ArtistRadarStore.load(context).followedArtists
+                    if (followedArtists.isNotEmpty()) {
+                        put("followed_artists", org.json.JSONArray().apply {
+                            followedArtists.take(12).forEach { put(it) }
+                        })
+                    }
+
                     appendHearingTelemetryJson(hearing)
                     appendStudioContextJson()
                 }
@@ -4654,6 +4686,44 @@ class AgentVoiceManager(
             )
         }
 
+        val lifeObj = json.optJSONObject("listening_life_card")
+        val listeningLifeCard = lifeObj?.let { lc ->
+            val topArr = lc.optJSONArray("top_artists")
+            val topArtists = buildList {
+                if (topArr != null) {
+                    for (i in 0 until topArr.length()) {
+                        val a = topArr.optJSONObject(i) ?: continue
+                        val name = a.optString("name").trim()
+                        if (name.isBlank()) continue
+                        add(ListeningLifeArtist(name, a.optInt("plays", 0), a.optInt("share_percent", 0)))
+                    }
+                }
+            }
+            val srcArr = lc.optJSONArray("sources")
+            val sources = buildList {
+                if (srcArr != null) {
+                    for (i in 0 until srcArr.length()) {
+                        val s = srcArr.optJSONObject(i) ?: continue
+                        val name = s.optString("name").trim()
+                        if (name.isBlank()) continue
+                        add(ListeningLifeSource(name, s.optInt("percent", 0)))
+                    }
+                }
+            }
+            ChatListeningLifeCard(
+                periodLabel = lc.optString("period_label", "Your Listening Life"),
+                totalHours = lc.optDouble("total_hours", 0.0),
+                totalPlays = lc.optInt("total_plays", 0),
+                streakDays = lc.optInt("streak_days", 0),
+                topArtists = topArtists,
+                peakDaypart = lc.optString("peak_daypart", "Evening"),
+                sources = sources,
+                freshnessPercent = lc.optInt("freshness_percent", 100),
+                restingCount = lc.optInt("resting_count", 0),
+                localTracksCount = lc.optInt("local_tracks_count", 0)
+            )
+        }
+
         val followUpArr = json.optJSONArray("follow_up_suggestions")
         val followUps = buildList {
             if (followUpArr != null) {
@@ -4713,6 +4783,7 @@ class AgentVoiceManager(
             chartEntries = chartEntries,
             universalCard = universalCard,
             playlistName = playlistName,
+            listeningLifeCard = listeningLifeCard,
             playlistTracks = playlistTracks,
             followUpSuggestions = followUps,
             graphQuestion = graphQuestion,

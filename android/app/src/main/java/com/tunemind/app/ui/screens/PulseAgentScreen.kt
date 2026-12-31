@@ -703,6 +703,8 @@ fun AgentCompanionOverlay(
         if (drawerState.isOpen) chatManager?.refreshChatHistory()
     }
 
+    var artistRadarOpen by remember { mutableStateOf(false) }
+
     BackHandler(enabled = drawerState.isOpen) {
         drawerScope.launch { drawerState.close() }
     }
@@ -711,7 +713,7 @@ fun AgentCompanionOverlay(
         drawerState = drawerState,
         gesturesEnabled = selectedModeTab == AgentModeTab.CHAT,
         drawerContent = {
-            ChatHistoryDrawerSheet(
+            ChatStudioSidebarDrawer(
                 savedThreads = savedThreads,
                 chatManager = chatManager,
                 accountLabel = chatAccountLabel,
@@ -727,6 +729,13 @@ fun AgentCompanionOverlay(
                 onDeleteThread = { id ->
                     chatScreenState.removeState(id)
                     onDeleteThread(id)
+                },
+                onOpenArtistRadar = {
+                    artistRadarOpen = true
+                },
+                onOpenMusicTimeline = {
+                    chatManager?.selectChatMode("my_music")
+                    onSendChatMessage("Show my saved music timeline and moments.")
                 },
                 onClose = {
                     drawerScope.launch { drawerState.close() }
@@ -892,6 +901,7 @@ fun AgentCompanionOverlay(
                 chatScreenState.SaveableStateProvider(activeThreadId) {
                     AgentChatTabContent(
                         onOpenSongDetective = onOpenSongDetective,
+                        onOpenArtistRadar = { artistRadarOpen = true },
                         messages = chatMessages,
                         thinkingSteps = thinkingSteps,
                         agentState = agentState,
@@ -1268,6 +1278,30 @@ fun AgentCompanionOverlay(
             }
         }
         }
+    }
+
+    if (artistRadarOpen) {
+        val suggested = remember(artistName, chatMessages) {
+            buildList {
+                artistName?.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }?.let { add(it) }
+                chatMessages.asReversed().flatMap { it.tracks }.map { it.artist }
+                    .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+                    .forEach { if (none { ex -> ex.equals(it, ignoreCase = true) }) add(it) }
+                listOf("Burna Boy", "Sauti Sol", "Nyashinski", "Tyla", "Diamond Platnumz", "Drake")
+                    .forEach { if (none { ex -> ex.equals(it, ignoreCase = true) }) add(it) }
+            }.take(8)
+        }
+        ArtistRadarModalSheet(
+            suggestedArtists = suggested,
+            onDismiss = { artistRadarOpen = false },
+            onRunIdolsBriefing = { artists ->
+                chatManager?.selectChatMode("news")
+                onSelectModeTab(AgentModeTab.CHAT)
+                onSendChatMessage(
+                    "Give me a dated Artist Radar briefing on ${artists.take(5).joinToString(", ")}: latest releases, breaking music news, tours, and trending songs with primary sources."
+                )
+            }
+        )
     }
 }
 
