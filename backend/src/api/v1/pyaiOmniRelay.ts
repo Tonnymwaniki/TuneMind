@@ -173,6 +173,25 @@ function extractVoiceTurnCards(
   };
 }
 
+function sanitizeVoiceWireData(rawData: Record<string, unknown>): Record<string, unknown> {
+  // Strip UI-only rich card arrays (image/preview/source URLs, full_brief HTML/text) before sending
+  // tool_result to PyAI Omni so PyAI's voice LLM only sees compact, verified spoken facts.
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rawData)) {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) {
+      out[key] = val;
+      continue;
+    }
+    const cleaned: Record<string, unknown> = {};
+    for (const [subKey, subVal] of Object.entries(val as Record<string, unknown>)) {
+      if (subKey === 'idol_pulse_cards' || subKey === 'news_wire_cards') continue;
+      cleaned[subKey] = subVal;
+    }
+    out[key] = cleaned;
+  }
+  return out;
+}
+
 function cleanText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
 }
@@ -347,6 +366,8 @@ function relay(
   let configured = false;
   let outputFormat: string | undefined;
   let ended = false;
+  let assistantSpeaking = false;
+  let lastDownstreamAudioAt = 0;
   const toolAbort = new AbortController();
 
   let sessionFacts: Awaited<ReturnType<typeof readPyAiVoiceContext>> | undefined;
@@ -496,15 +517,17 @@ function relay(
       ? [
           'OPERATING RULES:',
           '1. You are TuneMind, the voice interface for TuneMind’s Gemini music assistant.',
-          '2. For EVERY TuneMind or music request — songs, artists, Artist Radar followed music idols & their news/drops, breaking music industry news, singing/finding lyrics (which hands off to Lyrics Studio), mood or genre mixes (love songs, sad songs, chill, Afrobeats, Bongo, Gospel, R&B, Hip-Hop, etc.), playing or searching on Spotify or other players, playlists, what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault, streaks, daily insights, Wraps, For You picks, charts, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
-          '3. NEVER say you cannot play a song on Spotify, cannot craft a mood mix, cannot create or play a playlist, or cannot access recovery progress or TuneMind records — lookup_tunemind_music handles ALL of those for you. Always call lookup_tunemind_music first, even on follow-up questions, and never invent personal stats or local songs not returned by lookup_tunemind_music.',
-          '4. Wait for lookup_tunemind_music to return, then speak its returned answer or facts warmly, clearly, and concisely in one or two short sentences (mention exact percentages/counts when asked).',
-          '5. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
+          '2. For EVERY TuneMind or music request — songs, artists, Artist Radar followed music idols & their news/drops, breaking music industry news, mood or genre mixes (love songs, sad songs, chill, Afrobeats, Bongo, Gospel, R&B, Hip-Hop, etc.), playing or searching on Spotify, Phone Audio, or other music players, playing local mixes or playlists, pausing/skipping/shuffling, playlists (viewing, creating, saving, naming, or adding songs), what is currently playing, listening history, top artists/songs, Song Cards, Fresh/Resting Vault (recovery progress, resting or restoring songs), streaks, daily insights, Wraps, For You picks, charts, lyrics, singing/finding lyrics, music advice or research, or local time/date — IMMEDIATELY call lookup_tunemind_music without speaking a filler phrase first.',
+          '3. NEVER say you cannot play a song on Spotify, cannot craft a mood mix, cannot create or play a playlist, or cannot access recovery progress or TuneMind records — lookup_tunemind_music handles ALL of those for you. Always call lookup_tunemind_music first, even on follow-up questions.',
+          '4. STRICT ZERO-HALLUCINATION GROUNDING: Speak ONLY facts, songs, artists, counts, dates, and headlines explicitly returned by lookup_tunemind_music. NEVER invent, guess, or embellish play counts, songs, lyrics, chart ranks, or artist news. If lookup_tunemind_music returns brain_unavailable, no_followed_artists, no_match, or an error, state that honestly in one short sentence (using spoken_fallback if provided) and ask how to help next.',
+          '5. Wait for lookup_tunemind_music to return, then speak its returned answer or facts warmly, clearly, and concisely in one or two short sentences (mention exact percentages/counts when asked).',
+          '6. Only reply directly without calling lookup_tunemind_music for simple greetings or casual small talk.'
         ].join('\n')
       : [
           'OPERATING RULES:',
           '1. You are TuneMind, an independent music intelligence companion.',
-          '2. Use your available tools whenever the listener asks for playback, Spotify, device status, or listening facts.'
+          '2. Use your available tools whenever the listener asks for playback, Spotify, device status, or listening facts.',
+          '3. Never invent personal listening stats, songs, or news not returned by a tool.'
         ].join('\n');
     upstream.send(control({
       type: 'configure',
@@ -604,15 +627,15 @@ function relay(
   function buildRecentSessionContext(): string {
     const sections: string[] = [];
     if (priorChatContext.length > 0) {
-      sections.push(`Prior TuneMind Chat thread:\n${priorChatContext.slice(-6).join('\n')}`);
+      sections.push(`Prior TuneMind Chat thread:\n${priorChatContext.slice(-4).join('\n')}`);
     }
     if (recentTurns.length > 0) {
-      sections.push(recentTurns.slice(-4).map(t => `Listener turn ${t.turn}: ${t.text}`).join('\n'));
+      sections.push(recentTurns.slice(-3).map(t => `Listener turn ${t.turn}: ${t.text}`).join('\n'));
     }
     if (recentBrainNotes.length > 0) {
-      sections.push(recentBrainNotes.slice(-3).join('\n'));
+      sections.push(recentBrainNotes.slice(-2).join('\n'));
     }
-    return sections.join('\n').slice(0, 1400);
+    return sections.join('\n').slice(0, 1100);
   }
 
   function recordBrainNote(turn: number, note: string) {
@@ -622,9 +645,17 @@ function relay(
     if (recentBrainNotes.length > 4) recentBrainNotes.shift();
   }
 
+  function clearRecentAudioBuffer() {
+    recentAudioChunks.length = 0;
+    recentAudioBytes = 0;
+  }
+
   function getRecentWavBase64(): string | undefined {
     if (!runTool || recentAudioBytes < inputSampleRate) return undefined; // Need at least 0.5s of audio.
-    return encodePcm16AsWavBase64(Buffer.concat(recentAudioChunks, recentAudioBytes), inputSampleRate);
+    const wav = encodePcm16AsWavBase64(Buffer.concat(recentAudioChunks, recentAudioBytes), inputSampleRate);
+    // Consume the rolling clip so Turn N's audio never bleeds into Turn N+1!
+    clearRecentAudioBuffer();
+    return wav;
   }
 
   async function executeBrainSubTool(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<object> {
@@ -921,8 +952,12 @@ function relay(
         const wireResult = result.status === 'answered'
           ? { success: true, answer: result.answer }
           : result.status === 'data_ready'
-            ? { success: true, ...result.data }
-            : { success: false, status: result.status };
+            ? { success: true, ...sanitizeVoiceWireData(result.data) }
+            : {
+                success: false,
+                status: result.status,
+                spoken_fallback: 'I had trouble reaching TuneMind just now — please ask me that again.'
+              };
         reply({ result: wireResult });
         console.info('[PyAI Omni] Gemini unified brain', {
           status: result.status,
@@ -990,7 +1025,11 @@ function relay(
         for (let i = 1; i + 1 < frame.length; i += 8) {
           peakMicSample = Math.max(peakMicSample, Math.abs(frame.readInt16LE(i)));
         }
-        if (runTool) {
+        const isEchoWindow = assistantSpeaking && (lastDownstreamAudioAt === 0 || performance.now() - lastDownstreamAudioAt < 600);
+        if (!isEchoWindow && assistantSpeaking && lastDownstreamAudioAt > 0) {
+          assistantSpeaking = false;
+        }
+        if (runTool && !isEchoWindow) {
           const pcmChunk = frame.subarray(1);
           recentAudioChunks.push(Buffer.from(pcmChunk));
           recentAudioBytes += pcmChunk.length;
@@ -1149,7 +1188,17 @@ function relay(
         void onToolCall(event);
         return;
       }
-      if (event?.event === 'caller_transcript' || (event?.event === 'turn' && event.role === 'user')) resetIdle();
+      if (event?.event === 'turn_begin') {
+        assistantSpeaking = true;
+        clearRecentAudioBuffer();
+      }
+      if (event?.event === 'reply_generation_done' || event?.event === 'audio_segment_done' || event?.event === 'flush') {
+        assistantSpeaking = false;
+      }
+      if (event?.event === 'caller_transcript' || (event?.event === 'turn' && event.role === 'user')) {
+        assistantSpeaking = false;
+        resetIdle();
+      }
       if (event?.event === 'caller_transcript' && typeof event.turn === 'number' && Number.isSafeInteger(event.turn)) {
         if (event.final === true) firstCallerTurnMs ??= Math.round(performance.now() - start);
         const text = cleanText(event.text, 600);
@@ -1169,6 +1218,8 @@ function relay(
         return;
       }
       if (event?.event === 'reply_interrupted') {
+        assistantSpeaking = false;
+        clearRecentAudioBuffer();
         console.info('[PyAI Omni] reply_interrupted', { turn: callerTurn });
         if (client.readyState === WebSocket.OPEN) client.send(control({ event: 'flush' }), { binary: true });
         return;
@@ -1189,6 +1240,8 @@ function relay(
       if (!configured || ![AUDIO, TRANSCRIPT].includes(frame[0])) return;
       if (frame[0] === AUDIO) {
         if (frame.length <= 1 || frame.length % 2 !== 1) return;
+        assistantSpeaking = true;
+        lastDownstreamAudioAt = performance.now();
         firstAudioMs ??= Math.round(performance.now() - start);
         for (const pending of awaitingSpeech.values()) {
           console.info('[PyAI Omni] tool audio', {

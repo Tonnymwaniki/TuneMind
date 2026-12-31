@@ -340,6 +340,32 @@ test('relays PyAI Omni with zero-hardcoding tools, Gemini 3.8 Flash brain, direc
     const [firstUrl, firstOptions] = flashRequest.mock.calls[0];
     expect(firstUrl).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent');
     expect(firstOptions.headers['x-goog-api-key']).toBe('flash-fixture-key');
+    const firstBody = JSON.parse(String(firstOptions.body));
+    expect(firstBody.generationConfig.temperature).toBe(0.1);
+    const firstUserText = firstBody.contents[0].parts.find((p: { text?: string }) => typeof p.text === 'string')?.text ?? '';
+    expect(firstUserText.startsWith('Current listener request: What did I listen to today?')).toBe(true);
+
+    // Brain unavailability returns an explicit grounded spoken_fallback so PyAI never hallucinates
+    flashRequest.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    flashRequest.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    flashRequest.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    const unavailableResult = once(hostedProvider, 'message');
+    hostedProvider.send(control({
+      event: 'tool_call',
+      call_id: 'brain-unavailable',
+      name: 'lookup_tunemind_music',
+      arguments: { question: 'Any news on my idols?' }
+    }));
+    const [unavailableFrame] = await unavailableResult as [Buffer];
+    expect(JSON.parse(unavailableFrame.toString('utf8', 1))).toEqual({
+      type: 'tool_result',
+      call_id: 'brain-unavailable',
+      result: {
+        success: false,
+        status: 'brain_unavailable',
+        spoken_fallback: 'I had trouble reaching TuneMind just now — please ask me that again.'
+      }
+    });
 
     // Single-Driver Deferred Preferred Music Player: Gemini calls open_music_player -> backend sends
     // deferred_device_action using listener's chosen Playback Output player (Boomplay, not hardcoded Spotify).
