@@ -113,8 +113,8 @@ android {
         val projectToken = System.getenv("POSTHOG_PROJECT_TOKEN") ?: dotEnvProps.getProperty("POSTHOG_PROJECT_TOKEN", "")
         require(projectToken.isBlank() || projectToken.matches(Regex("phc_[A-Za-z0-9_-]+")))
         buildConfigField("String", "POSTHOG_PROJECT_TOKEN", "\"$projectToken\"")
-        versionCode = 16
-        versionName = "1.0.9"
+        versionCode = 17
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
