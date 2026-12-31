@@ -1,6 +1,25 @@
 import { fetchOpenMusicCharts, searchOpenMusicCatalog } from '../../api/v1/musicProfiles';
+import { normalizeCacheKey, TtlCache } from '../../lib/ttlCache';
 import type { ChatRichTrackCard } from './GeminiChatAgentService';
 import { extractSongMentionsFromText, sourceUrl } from './MusicResearch';
+
+interface CachedIdolCatalogSnapshot {
+  artistName: string;
+  artistImageUrl: string | null;
+  latestTitle: string | null;
+  latestDate: string | null;
+  latestCover: string | null;
+  latestLink: string | null;
+  latestPreview: string | null;
+  recordType: string;
+}
+
+// Public-only Deezer artist avatar + latest release cache (never stores personal plays/hooks!)
+const idolCatalogCache = new TtlCache<CachedIdolCatalogSnapshot | null>(
+  'idol-catalog',
+  45 * 60 * 1000, // 45 min
+  500
+);
 
 export interface ChatVerifiedSource {
   title: string;
@@ -431,7 +450,8 @@ export async function buildIdolPulseCards(params: {
         `${item.title} ${item.summary}`.toLowerCase().includes(lowerName)
       );
 
-      // Fetch artist avatar + latest Deezer release
+      // Fetch artist avatar + latest Deezer release (public catalog cached 45m with stampede protection;
+      // user-specific personalPlays & personalHook stay 100% live and uncached)
       let artistName = name;
       let artistImageUrl: string | null = null;
       let latestTitle: string | null = null;
@@ -443,20 +463,28 @@ export async function buildIdolPulseCards(params: {
       let daysAgo = 999;
 
       if (!process.env.JEST_WORKER_ID || process.env.TUNEMIND_ALLOW_RSS_IN_TEST) {
-        try {
-          const timeout = AbortSignal.timeout(3_500);
-          const sig = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
-          const lookupResp = await fetch(
-            `https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=5`,
-            { signal: sig, redirect: 'error' }
-          );
-          if (lookupResp.ok) {
-            const lookupJson: any = await lookupResp.json();
-            const cands: any[] = Array.isArray(lookupJson?.data) ? lookupJson.data : [];
-            const exact = cands.find((c) => String(c?.name || '').trim().toLowerCase() === lowerName) || cands[0];
-            if (exact?.id) {
-              artistName = String(exact.name || name);
-              artistImageUrl = typeof exact.picture_medium === 'string' ? exact.picture_medium : null;
+        const snapshot = await idolCatalogCache.getOrLoad(
+          normalizeCacheKey(lowerName),
+          async (): Promise<CachedIdolCatalogSnapshot | null> => {
+            try {
+              const timeout = AbortSignal.timeout(3_500);
+              const sig = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
+              const lookupResp = await fetch(
+                `https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=5`,
+                { signal: sig, redirect: 'error' }
+              );
+              if (!lookupResp.ok) return null;
+              const lookupJson: any = await lookupResp.json();
+              const cands: any[] = Array.isArray(lookupJson?.data) ? lookupJson.data : [];
+              const exact = cands.find((c) => String(c?.name || '').trim().toLowerCase() === lowerName) || cands[0];
+              if (!exact?.id) return null;
+
+              let snapTitle: string | null = null;
+              let snapDate: string | null = null;
+              let snapCover: string | null = null;
+              let snapLink: string | null = null;
+              let snapPreview: string | null = null;
+              let snapRecordType = '';
 
               const [albumsResp, topResp] = await Promise.all([
                 fetch(`https://api.deezer.com/artist/${encodeURIComponent(String(exact.id))}/albums?limit=10`, {
@@ -476,28 +504,56 @@ export async function buildIdolPulseCards(params: {
                   .sort((a: any, b: any) => String(b.release_date).localeCompare(String(a.release_date)));
                 const latest = albums[0];
                 if (latest) {
-                  latestTitle = String(latest.title || '');
-                  latestDate = String(latest.release_date || '');
-                  latestCover = typeof latest.cover_medium === 'string' ? latest.cover_medium : null;
-                  latestLink = typeof latest.link === 'string' ? latest.link : null;
-                  recordType = String(latest.record_type || '').toLowerCase();
-                  const relMs = Date.parse(latestDate);
-                  if (Number.isFinite(relMs)) {
-                    daysAgo = Math.max(0, Math.floor((nowMs - relMs) / 86_400_000));
-                  }
+                  snapTitle = String(latest.title || '');
+                  snapDate = String(latest.release_date || '');
+                  snapCover = typeof latest.cover_medium === 'string' ? latest.cover_medium : null;
+                  snapLink = typeof latest.link === 'string' ? latest.link : null;
+                  snapRecordType = String(latest.record_type || '').toLowerCase();
                 }
               }
               if (topResp?.ok) {
                 const topJson: any = await topResp.json();
                 const topTrack = Array.isArray(topJson?.data) ? topJson.data[0] : null;
                 if (typeof topTrack?.preview === 'string' && topTrack.preview.startsWith('https://')) {
-                  latestPreview = topTrack.preview;
+                  snapPreview = topTrack.preview;
                 }
               }
+
+              return {
+                artistName: String(exact.name || name),
+                artistImageUrl: typeof exact.picture_medium === 'string' ? exact.picture_medium : null,
+                latestTitle: snapTitle,
+                latestDate: snapDate,
+                latestCover: snapCover,
+                latestLink: snapLink,
+                latestPreview: snapPreview,
+                recordType: snapRecordType
+              };
+            } catch {
+              return null;
+            }
+          },
+          {
+            shouldCache: snap => snap !== null,
+            bypass: Boolean(process.env.JEST_WORKER_ID)
+          }
+        );
+
+        if (snapshot) {
+          artistName = snapshot.artistName;
+          artistImageUrl = snapshot.artistImageUrl;
+          latestTitle = snapshot.latestTitle;
+          latestDate = snapshot.latestDate;
+          latestCover = snapshot.latestCover;
+          latestLink = snapshot.latestLink;
+          latestPreview = snapshot.latestPreview;
+          recordType = snapshot.recordType;
+          if (latestDate) {
+            const relMs = Date.parse(latestDate);
+            if (Number.isFinite(relMs)) {
+              daysAgo = Math.max(0, Math.floor((nowMs - relMs) / 86_400_000));
             }
           }
-        } catch {
-          // Non-fatal
         }
       }
 

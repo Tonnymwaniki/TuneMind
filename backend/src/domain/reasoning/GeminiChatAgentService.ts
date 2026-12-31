@@ -749,8 +749,15 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
       ['personal', 'Prioritize the listener’s TuneMind history and distinguish observed listening from inference.'],
     ]);
     const region = typeof req.region === 'string' && /^[A-Z]{2}$/.test(req.region) ? req.region : '';
+    // Keep systemPrompt 100% static across users, dates, regions, and multi-step tool rounds
+    // so Gemini Implicit Context Caching automatically applies a 75–90% discount to the full
+    // system prompt + 15+ tool schemas prefix with zero loss in intelligence.
     const systemPrompt = [
       this.getSystemPrompt(),
+      PROMPT_INJECTION_BOUNDARY,
+    ].join('\n');
+
+    const dynamicTurnDirectives = [
       'Listener calendar date: ' + researchDate(req.time_zone),
       canGround ? '' : 'No Google Search UI available. State any limits on current information.',
       modes.get(req.mode_hint ?? '') ?? '',
@@ -759,8 +766,14 @@ Always finish your turn by calling \`submit_chat_response\` (or \`ask_user\` / \
         ? 'When submitting the reply, include one short approach_summary sentence describing the sources checked and any limitations. Keep private reasoning out of it.'
         : '',
       region ? `Default chart region: ${region}. Honor a different region if explicitly requested.` : '',
-      PROMPT_INJECTION_BOUNDARY,
-    ].join('\n');
+    ].filter(Boolean);
+
+    if (dynamicTurnDirectives.length > 0 && messages.length > 0) {
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
+        lastMsg.content = `${lastMsg.content}\n\n[Turn Runtime Context]\n${dynamicTurnDirectives.join('\n')}`;
+      }
+    }
 
     let finalDecision: any = null;
     let modelUsed = DEFAULT_GEMINI_FLASH_MODEL;

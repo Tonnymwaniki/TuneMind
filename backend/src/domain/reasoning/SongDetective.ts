@@ -5,6 +5,12 @@ import { fragmentEvidence, normalizeWords, relaxedCatalogMatch, sameRecording } 
 import { getGraphDb } from '../../musicGraph/lib/db';
 import { hydrateSongs } from '../../musicGraph/tools/common';
 import { searchOpenMusicCatalog, OpenCatalogTrackHit } from '../../api/v1/musicProfiles';
+import { normalizeCacheKey, TtlCache } from '../../lib/ttlCache';
+
+// Public global lyrics lookup caches (24h TTL — published song lyrics don't change,
+// protects Genius API quota & makes repeated viral song hunts instant)
+const geniusLyricsCache = new TtlCache<Lead[]>('genius-lyrics', 24 * 60 * 60 * 1000, 600);
+const lrclibGlobalCache = new TtlCache<Lead[]>('lrclib-global', 24 * 60 * 60 * 1000, 600);
 
 type Identity = { title: string; artist: string };
 type Lead = Identity & {
@@ -148,44 +154,54 @@ export async function searchGeniusLyrics(
   const fullQ = artistHint && !cleanQ.toLowerCase().includes(artistHint.toLowerCase())
     ? `${cleanQ} ${artistHint}`.slice(0, 180)
     : cleanQ;
-  try {
-    const url = new URL('https://api.genius.com/search');
-    url.searchParams.set('q', fullQ);
-    const resp = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
-      redirect: 'error',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        'User-Agent': 'TuneMind/1.0 (https://tunemind.co)'
+
+  return geniusLyricsCache.getOrLoad(
+    normalizeCacheKey(fullQ),
+    async () => {
+      try {
+        const url = new URL('https://api.genius.com/search');
+        url.searchParams.set('q', fullQ);
+        const resp = await fetch(url, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
+          redirect: 'error',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+            'User-Agent': 'TuneMind/1.0 (https://tunemind.co)'
+          }
+        });
+        if (!resp.ok) return [];
+        const json: any = await resp.json();
+        const hits: any[] = Array.isArray(json?.response?.hits) ? json.response.hits : [];
+        const leads: Lead[] = [];
+        for (let i = 0; i < Math.min(6, hits.length); i++) {
+          const r = hits[i]?.result;
+          if (!r) continue;
+          const title = clean(r.title_with_featured || r.title, 160);
+          const artist = clean(r.primary_artist?.name || r.artist_names, 140);
+          if (!title || !artist) continue;
+          // Ignore Genius annotation/translation/list pages that aren't real songs
+          if (/\b(tracklist|discography|lyrics\s+meaning|genius\s+english\s+translations)\b/i.test(title)) continue;
+          if (/^genius\b/i.test(artist)) continue;
+          const year = Number(r.release_date_components?.year) || undefined;
+          leads.push({
+            title: clean(r.title, 160) || title,
+            artist,
+            year,
+            index: Math.max(0.45, 0.92 - i * 0.09),
+            engine: 'Genius'
+          });
+        }
+        return leads;
+      } catch {
+        return [];
       }
-    });
-    if (!resp.ok) return [];
-    const json: any = await resp.json();
-    const hits: any[] = Array.isArray(json?.response?.hits) ? json.response.hits : [];
-    const leads: Lead[] = [];
-    for (let i = 0; i < Math.min(6, hits.length); i++) {
-      const r = hits[i]?.result;
-      if (!r) continue;
-      const title = clean(r.title_with_featured || r.title, 160);
-      const artist = clean(r.primary_artist?.name || r.artist_names, 140);
-      if (!title || !artist) continue;
-      // Ignore Genius annotation/translation/list pages that aren't real songs
-      if (/\b(tracklist|discography|lyrics\s+meaning|genius\s+english\s+translations)\b/i.test(title)) continue;
-      if (/^genius\b/i.test(artist)) continue;
-      const year = Number(r.release_date_components?.year) || undefined;
-      leads.push({
-        title: clean(r.title, 160) || title,
-        artist,
-        year,
-        index: Math.max(0.45, 0.92 - i * 0.09),
-        engine: 'Genius'
-      });
+    },
+    {
+      shouldCache: leads => leads.length > 0,
+      bypass: Boolean(process.env.JEST_WORKER_ID)
     }
-    return leads;
-  } catch {
-    return [];
-  }
+  );
 }
 
 /**
@@ -199,42 +215,53 @@ export async function searchLrclibGlobal(
 ): Promise<Lead[]> {
   const cleanQ = clean(fragment, 120);
   if (cleanQ.length < 4) return [];
-  try {
-    const url = new URL('https://lrclib.net/api/search');
-    url.searchParams.set('q', artistHint ? `${cleanQ} ${artistHint}`.slice(0, 140) : cleanQ);
-    const resp = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
-      redirect: 'error',
-      headers: { 'User-Agent': 'TuneMind/1.0 (https://tunemind.co)' }
-    });
-    if (!resp.ok) return [];
-    const rows: any = await resp.json();
-    if (!Array.isArray(rows)) return [];
-    const leads: Lead[] = [];
-    for (const row of rows.slice(0, 10)) {
-      const title = clean(row?.trackName, 160);
-      const artist = clean(row?.artistName, 140);
-      if (!title || !artist) continue;
-      const lyricsText = typeof row?.plainLyrics === 'string'
-        ? row.plainLyrics
-        : typeof row?.syncedLyrics === 'string'
-          ? row.syncedLyrics
-          : '';
-      const ev = lyricsText ? fragmentEvidence(fragment, lyricsText) : fragmentEvidence('', '');
-      const titleMatch = normalizeWords(title).includes(normalizeWords(fragment).slice(0, 28));
-      if (ev.score < 0.48 && !titleMatch) continue;
-      leads.push({
-        title,
-        artist,
-        index: Math.max(ev.score, titleMatch ? 0.62 : 0.48),
-        engine: 'LRCLIB',
-        precomputedMatch: ev.score >= 0.48 ? ev : undefined
-      });
+  const fullQ = artistHint ? `${cleanQ} ${artistHint}`.slice(0, 140) : cleanQ;
+
+  return lrclibGlobalCache.getOrLoad(
+    normalizeCacheKey(fullQ),
+    async () => {
+      try {
+        const url = new URL('https://lrclib.net/api/search');
+        url.searchParams.set('q', fullQ);
+        const resp = await fetch(url, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
+          redirect: 'error',
+          headers: { 'User-Agent': 'TuneMind/1.0 (https://tunemind.co)' }
+        });
+        if (!resp.ok) return [];
+        const rows: any = await resp.json();
+        if (!Array.isArray(rows)) return [];
+        const leads: Lead[] = [];
+        for (const row of rows.slice(0, 10)) {
+          const title = clean(row?.trackName, 160);
+          const artist = clean(row?.artistName, 140);
+          if (!title || !artist) continue;
+          const lyricsText = typeof row?.plainLyrics === 'string'
+            ? row.plainLyrics
+            : typeof row?.syncedLyrics === 'string'
+              ? row.syncedLyrics
+              : '';
+          const ev = lyricsText ? fragmentEvidence(fragment, lyricsText) : fragmentEvidence('', '');
+          const titleMatch = normalizeWords(title).includes(normalizeWords(fragment).slice(0, 28));
+          if (ev.score < 0.48 && !titleMatch) continue;
+          leads.push({
+            title,
+            artist,
+            index: Math.max(ev.score, titleMatch ? 0.62 : 0.48),
+            engine: 'LRCLIB',
+            precomputedMatch: ev.score >= 0.48 ? ev : undefined
+          });
+        }
+        return leads.sort((a, b) => (b.index || 0) - (a.index || 0)).slice(0, 5);
+      } catch {
+        return [];
+      }
+    },
+    {
+      shouldCache: leads => leads.length > 0,
+      bypass: Boolean(process.env.JEST_WORKER_ID)
     }
-    return leads.sort((a, b) => (b.index || 0) - (a.index || 0)).slice(0, 5);
-  } catch {
-    return [];
-  }
+  );
 }
 
 /**

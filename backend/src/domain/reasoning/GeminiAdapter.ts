@@ -196,13 +196,31 @@ function convertGeminiResponseToAnthropicShape(geminiJson: any, modelId: string)
     contentBlocks.push({ type: 'text', text: '' });
   }
 
+  const usageMeta = geminiJson?.usageMetadata;
+  const promptTokens = Number(usageMeta?.promptTokenCount || 0);
+  const cachedTokens = Number(usageMeta?.cachedContentTokenCount || 0);
+  const outputTokens = Number(usageMeta?.candidatesTokenCount || 0);
+  if (cachedTokens > 0 && promptTokens > 0) {
+    const pct = Math.round((cachedTokens / promptTokens) * 100);
+    console.info(`[GeminiCache] model=${modelId} prompt=${promptTokens} cached=${cachedTokens} (${pct}%) out=${outputTokens}`);
+  }
+
   return {
     id: `gemini_${Date.now()}`,
     type: 'message',
     role: 'assistant',
     model: modelId,
     stop_reason: hasToolUse ? 'tool_use' : 'end_turn',
-    content: contentBlocks
+    content: contentBlocks,
+    ...(promptTokens > 0
+      ? {
+          usage: {
+            input_tokens: promptTokens,
+            cached_input_tokens: cachedTokens,
+            output_tokens: outputTokens
+          }
+        }
+      : {})
   };
 }
 

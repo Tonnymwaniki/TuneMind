@@ -1,9 +1,37 @@
 import { Router, Request, Response } from 'express';
 import { resolveCanonicalTrackIdentity } from '../../domain/identity/trackIdentity';
+import { normalizeCacheKey, TtlCache } from '../../lib/ttlCache';
 import { retryWithBackoff } from '../../utils/retryWithBackoff';
 import { isSafeExternalHttpUrl } from '../../utils/ssrfGuard';
 
 const router = Router();
+
+// Bounded public caches (non-personal catalog/chart/artist data only) with stampede protection
+const openChartsCache = new TtlCache<{ chartName: string; country: string; entries: OpenMusicChartEntry[] }>(
+  'open-charts',
+  20 * 60 * 1000, // 20 min
+  150
+);
+const artistSearchCache = new TtlCache<Array<{ id: string; name: string; imageUrl: string | null; albumsCount: number; fansCount: number }>>(
+  'artist-search',
+  30 * 60 * 1000, // 30 min
+  600
+);
+const artistRadarCache = new TtlCache<{
+  artist: string;
+  artistImageUrl: string | null;
+  latestTitle: string;
+  releaseDate: string;
+  recordType: string;
+  coverUrl: string | null;
+  link: string | null;
+  isRecentDrop: boolean;
+  daysAgo: number;
+} | null>(
+  'artist-radar',
+  45 * 60 * 1000, // 45 min
+  500
+);
 
 export interface UniversalTrackProfile {
   trackId: string;
@@ -1341,141 +1369,151 @@ export async function fetchOpenMusicCharts(params?: {
   const genreFilter = String(params?.genre || '').trim().toLowerCase();
   const limit = Math.min(20, Math.max(1, Number(params?.limit || 10)));
   const fetchLimit = genreFilter ? 25 : limit;
+  const chartCacheKey = normalizeCacheKey(normalizedCountry, genreFilter, limit);
 
-  const entries: OpenMusicChartEntry[] = [];
-  let resolvedChartName =
-    normalizedCountry === 'global' || normalizedCountry === 'world'
-      ? 'Global Top Songs'
-      : `${CHART_COUNTRY_NAMES[normalizedCountry] || appleCountry.toUpperCase()} Top Songs`;
+  return openChartsCache.getOrLoad(
+    chartCacheKey,
+    async () => {
+      const entries: OpenMusicChartEntry[] = [];
+      let resolvedChartName =
+        normalizedCountry === 'global' || normalizedCountry === 'world'
+          ? 'Global Top Songs'
+          : `${CHART_COUNTRY_NAMES[normalizedCountry] || appleCountry.toUpperCase()} Top Songs`;
 
-  if (normalizedCountry === 'global' || normalizedCountry === 'world') {
-    try {
-      const resp = await fetch(`https://api.deezer.com/chart/0/tracks?limit=${fetchLimit}`, {
-        signal: AbortSignal.timeout(7000)
-      });
-      if (resp.ok) {
-        const json: any = await resp.json();
-        const rows = Array.isArray(json?.data) ? json.data : [];
-        rows.forEach((item: any, idx: number) => {
-          const title = String(item?.title_short || item?.title || '').trim();
-          const artist = String(item?.artist?.name || '').trim();
-          if (!title || !artist) return;
-          const canon = resolveCanonicalTrackIdentity({ title, artist });
-          entries.push({
-            rank: Number(item?.position || idx + 1),
-            trackId: canon.trackId,
-            title,
-            artist,
-            album: String(item?.album?.title || '').trim(),
-            genre: '',
-            durationMs: Number(item?.duration || 0) * 1000,
-            albumArtUrl:
-              typeof item?.album?.cover_big === 'string'
-                ? item.album.cover_big
-                : typeof item?.album?.cover_medium === 'string'
-                ? item.album.cover_medium
-                : null,
-            previewUrl: typeof item?.preview === 'string' ? item.preview : null,
-            url: typeof item?.link === 'string' ? item.link : null,
-            country: 'global',
-            chartName: 'Global Top Songs · Deezer Charts'
+      if (normalizedCountry === 'global' || normalizedCountry === 'world') {
+        try {
+          const resp = await fetch(`https://api.deezer.com/chart/0/tracks?limit=${fetchLimit}`, {
+            signal: AbortSignal.timeout(7000)
           });
-        });
-        if (entries.length > 0) {
-          resolvedChartName = 'Global Top Songs · Deezer Charts';
+          if (resp.ok) {
+            const json: any = await resp.json();
+            const rows = Array.isArray(json?.data) ? json.data : [];
+            rows.forEach((item: any, idx: number) => {
+              const title = String(item?.title_short || item?.title || '').trim();
+              const artist = String(item?.artist?.name || '').trim();
+              if (!title || !artist) return;
+              const canon = resolveCanonicalTrackIdentity({ title, artist });
+              entries.push({
+                rank: Number(item?.position || idx + 1),
+                trackId: canon.trackId,
+                title,
+                artist,
+                album: String(item?.album?.title || '').trim(),
+                genre: '',
+                durationMs: Number(item?.duration || 0) * 1000,
+                albumArtUrl:
+                  typeof item?.album?.cover_big === 'string'
+                    ? item.album.cover_big
+                    : typeof item?.album?.cover_medium === 'string'
+                    ? item.album.cover_medium
+                    : null,
+                previewUrl: typeof item?.preview === 'string' ? item.preview : null,
+                url: typeof item?.link === 'string' ? item.link : null,
+                country: 'global',
+                chartName: 'Global Top Songs · Deezer Charts'
+              });
+            });
+            if (entries.length > 0) {
+              resolvedChartName = 'Global Top Songs · Deezer Charts';
+            }
+          }
+        } catch {
+          // Fallback below
         }
       }
-    } catch {
-      // Fallback below
-    }
-  }
 
-  // Never relabel the US fallback as global.
-  if (entries.length === 0 && normalizedCountry !== 'global' && normalizedCountry !== 'world') {
-    try {
-      const rssUrl = `https://rss.marketingtools.apple.com/api/v2/${encodeURIComponent(appleCountry)}/music/most-played/${Math.min(25, fetchLimit)}/songs.json`;
-      const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(7000) });
-      if (resp.ok) {
-        const json: any = await resp.json();
-        const rows = Array.isArray(json?.feed?.results) ? json.feed.results : [];
-        const feedTitle = String(json?.feed?.title || resolvedChartName).trim();
-        resolvedChartName = `${feedTitle} · ${CHART_COUNTRY_NAMES[appleCountry] || appleCountry.toUpperCase()}`;
-        rows.forEach((item: any, idx: number) => {
-          const title = String(item?.name || '').trim();
-          const artist = String(item?.artistName || '').trim();
-          if (!title || !artist) return;
-          const genres = Array.isArray(item?.genres)
-            ? item.genres.map((g: any) => String(g?.name || '').trim()).filter((g: string) => g && g.toLowerCase() !== 'music')
-            : [];
-          const canon = resolveCanonicalTrackIdentity({ title, artist });
-          entries.push({
-            rank: idx + 1,
-            trackId: canon.trackId,
-            title,
-            artist,
-            album: '',
-            genre: genres[0] || '',
-            durationMs: 0,
-            albumArtUrl: typeof item?.artworkUrl100 === 'string' ? item.artworkUrl100.replace('100x100bb', '400x400bb') : null,
-            previewUrl: null,
-            url: typeof item?.url === 'string' ? item.url : null,
-            country: appleCountry,
-            chartName: resolvedChartName
-          });
-        });
+      // Never relabel the US fallback as global.
+      if (entries.length === 0 && normalizedCountry !== 'global' && normalizedCountry !== 'world') {
+        try {
+          const rssUrl = `https://rss.marketingtools.apple.com/api/v2/${encodeURIComponent(appleCountry)}/music/most-played/${Math.min(25, fetchLimit)}/songs.json`;
+          const resp = await fetch(rssUrl, { signal: AbortSignal.timeout(7000) });
+          if (resp.ok) {
+            const json: any = await resp.json();
+            const rows = Array.isArray(json?.feed?.results) ? json.feed.results : [];
+            const feedTitle = String(json?.feed?.title || resolvedChartName).trim();
+            resolvedChartName = `${feedTitle} · ${CHART_COUNTRY_NAMES[appleCountry] || appleCountry.toUpperCase()}`;
+            rows.forEach((item: any, idx: number) => {
+              const title = String(item?.name || '').trim();
+              const artist = String(item?.artistName || '').trim();
+              if (!title || !artist) return;
+              const genres = Array.isArray(item?.genres)
+                ? item.genres.map((g: any) => String(g?.name || '').trim()).filter((g: string) => g && g.toLowerCase() !== 'music')
+                : [];
+              const canon = resolveCanonicalTrackIdentity({ title, artist });
+              entries.push({
+                rank: idx + 1,
+                trackId: canon.trackId,
+                title,
+                artist,
+                album: '',
+                genre: genres[0] || '',
+                durationMs: 0,
+                albumArtUrl: typeof item?.artworkUrl100 === 'string' ? item.artworkUrl100.replace('100x100bb', '400x400bb') : null,
+                previewUrl: null,
+                url: typeof item?.url === 'string' ? item.url : null,
+                country: appleCountry,
+                chartName: resolvedChartName
+              });
+            });
+          }
+        } catch {
+          // Try legacy iTunes RSS JSON feed
+        }
       }
-    } catch {
-      // Try legacy iTunes RSS JSON feed
-    }
-  }
 
-  if (entries.length === 0 && normalizedCountry !== 'global' && normalizedCountry !== 'world') {
-    try {
-      const itunesRss = `https://itunes.apple.com/${encodeURIComponent(appleCountry)}/rss/topsongs/limit=${Math.min(25, fetchLimit)}/json`;
-      const resp = await fetch(itunesRss, { signal: AbortSignal.timeout(7000) });
-      if (resp.ok) {
-        const json: any = await resp.json();
-        const rawEntries = Array.isArray(json?.feed?.entry) ? json.feed.entry : [];
-        rawEntries.forEach((item: any, idx: number) => {
-          const title = String(item?.['im:name']?.label || '').trim();
-          const artist = String(item?.['im:artist']?.label || '').trim();
-          if (!title || !artist) return;
-          const imgs = Array.isArray(item?.['im:image']) ? item['im:image'] : [];
-          const art = imgs.length > 0 ? String(imgs[imgs.length - 1]?.label || '').trim() : null;
-          const genre = String(item?.category?.attributes?.label || '').trim();
-          const canon = resolveCanonicalTrackIdentity({ title, artist });
-          entries.push({
-            rank: idx + 1,
-            trackId: canon.trackId,
-            title,
-            artist,
-            album: String(item?.['im:collection']?.['im:name']?.label || '').trim(),
-            genre,
-            durationMs: 0,
-            albumArtUrl: art || null,
-            previewUrl: null,
-            url: String(item?.id?.label || '').trim() || null,
-            country: appleCountry,
-            chartName: `${CHART_COUNTRY_NAMES[appleCountry] || appleCountry.toUpperCase()} Top Songs`
-          });
-        });
+      if (entries.length === 0 && normalizedCountry !== 'global' && normalizedCountry !== 'world') {
+        try {
+          const itunesRss = `https://itunes.apple.com/${encodeURIComponent(appleCountry)}/rss/topsongs/limit=${Math.min(25, fetchLimit)}/json`;
+          const resp = await fetch(itunesRss, { signal: AbortSignal.timeout(7000) });
+          if (resp.ok) {
+            const json: any = await resp.json();
+            const rawEntries = Array.isArray(json?.feed?.entry) ? json.feed.entry : [];
+            rawEntries.forEach((item: any, idx: number) => {
+              const title = String(item?.['im:name']?.label || '').trim();
+              const artist = String(item?.['im:artist']?.label || '').trim();
+              if (!title || !artist) return;
+              const imgs = Array.isArray(item?.['im:image']) ? item['im:image'] : [];
+              const art = imgs.length > 0 ? String(imgs[imgs.length - 1]?.label || '').trim() : null;
+              const genre = String(item?.category?.attributes?.label || '').trim();
+              const canon = resolveCanonicalTrackIdentity({ title, artist });
+              entries.push({
+                rank: idx + 1,
+                trackId: canon.trackId,
+                title,
+                artist,
+                album: String(item?.['im:collection']?.['im:name']?.label || '').trim(),
+                genre,
+                durationMs: 0,
+                albumArtUrl: art || null,
+                previewUrl: null,
+                url: String(item?.id?.label || '').trim() || null,
+                country: appleCountry,
+                chartName: `${CHART_COUNTRY_NAMES[appleCountry] || appleCountry.toUpperCase()} Top Songs`
+              });
+            });
+          }
+        } catch {
+          // Handled by empty return
+        }
       }
-    } catch {
-      // Handled by empty return
+
+      const filtered = genreFilter
+        ? entries.filter(e => e.genre.toLowerCase().includes(genreFilter))
+        : entries;
+
+      const finalList = filtered.slice(0, limit);
+
+      return {
+        chartName: genreFilter ? `${resolvedChartName} · ${params?.genre}` : resolvedChartName,
+        country: normalizedCountry,
+        entries: finalList
+      };
+    },
+    {
+      shouldCache: res => res.entries.length > 0,
+      bypass: Boolean(process.env.JEST_WORKER_ID)
     }
-  }
-
-  const filtered = genreFilter
-    ? entries.filter(e => e.genre.toLowerCase().includes(genreFilter))
-    : entries;
-
-  const finalList = filtered.slice(0, limit);
-
-  return {
-    chartName: genreFilter ? `${resolvedChartName} · ${params?.genre}` : resolvedChartName,
-    country: normalizedCountry,
-    entries: finalList
-  };
+  );
 }
 
 /**
@@ -1505,31 +1543,38 @@ router.get('/artist-search', async (req: Request, res: Response) => {
     if (q.length < 2) {
       return res.json({ status: 'ok', artists: [] });
     }
-    const resp = await fetch(
-      `https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=6`,
-      { signal: AbortSignal.timeout(3500), redirect: 'error' }
+    const artists = await artistSearchCache.getOrLoad(
+      normalizeCacheKey(q),
+      async () => {
+        const resp = await fetch(
+          `https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=6`,
+          { signal: AbortSignal.timeout(3500), redirect: 'error' }
+        );
+        if (!resp.ok) return [];
+        const json: any = await resp.json();
+        const raw: any[] = Array.isArray(json?.data) ? json.data : [];
+        const seen = new Set<string>();
+        return raw
+          .map((a: any) => {
+            const name = String(a?.name || '').trim();
+            if (!name || seen.has(name.toLowerCase())) return null;
+            seen.add(name.toLowerCase());
+            return {
+              id: String(a?.id || name),
+              name,
+              imageUrl: typeof a?.picture_medium === 'string' ? a.picture_medium : null,
+              albumsCount: Number(a?.nb_album || 0) || 0,
+              fansCount: Number(a?.nb_fan || 0) || 0
+            };
+          })
+          .filter((x): x is { id: string; name: string; imageUrl: string | null; albumsCount: number; fansCount: number } => Boolean(x))
+          .slice(0, 6);
+      },
+      {
+        shouldCache: list => list.length > 0,
+        bypass: Boolean(process.env.JEST_WORKER_ID)
+      }
     );
-    if (!resp.ok) {
-      return res.json({ status: 'ok', artists: [] });
-    }
-    const json: any = await resp.json();
-    const raw: any[] = Array.isArray(json?.data) ? json.data : [];
-    const seen = new Set<string>();
-    const artists = raw
-      .map((a: any) => {
-        const name = String(a?.name || '').trim();
-        if (!name || seen.has(name.toLowerCase())) return null;
-        seen.add(name.toLowerCase());
-        return {
-          id: String(a?.id || name),
-          name,
-          imageUrl: typeof a?.picture_medium === 'string' ? a.picture_medium : null,
-          albumsCount: Number(a?.nb_album || 0) || 0,
-          fansCount: Number(a?.nb_fan || 0) || 0
-        };
-      })
-      .filter(Boolean)
-      .slice(0, 6);
 
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.json({ status: 'ok', artists });
@@ -1555,50 +1600,58 @@ router.get('/artist-radar', async (req: Request, res: Response) => {
     if (names.length === 0) {
       return res.json({ status: 'ok', updates: [] });
     }
-    const nowMs = Date.now();
     const updates = (
       await Promise.all(
-        names.map(async (name) => {
-          try {
-            const lookupResp = await fetch(
-              `https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=5`,
-              { signal: AbortSignal.timeout(4500), redirect: 'error' }
-            );
-            if (!lookupResp.ok) return null;
-            const lookupJson: any = await lookupResp.json();
-            const candidates: any[] = Array.isArray(lookupJson?.data) ? lookupJson.data : [];
-            const exact =
-              candidates.find((c) => String(c?.name || '').trim().toLowerCase() === name.toLowerCase()) ||
-              candidates[0];
-            if (!exact?.id) return null;
-            const albumsResp = await fetch(
-              `https://api.deezer.com/artist/${encodeURIComponent(String(exact.id))}/albums?limit=12`,
-              { signal: AbortSignal.timeout(4500), redirect: 'error' }
-            );
-            if (!albumsResp.ok) return null;
-            const albumsJson: any = await albumsResp.json();
-            const albums: any[] = (Array.isArray(albumsJson?.data) ? albumsJson.data : [])
-              .filter((a: any) => typeof a?.release_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.release_date))
-              .sort((a: any, b: any) => String(b.release_date).localeCompare(String(a.release_date)));
-            const latest = albums[0];
-            if (!latest) return null;
-            const relMs = Date.parse(latest.release_date);
-            const daysAgo = Number.isFinite(relMs) ? Math.max(0, Math.floor((nowMs - relMs) / 86_400_000)) : 999;
-            return {
-              artist: String(exact.name || name),
-              artistImageUrl: typeof exact.picture_medium === 'string' ? exact.picture_medium : null,
-              latestTitle: String(latest.title || ''),
-              releaseDate: String(latest.release_date),
-              recordType: String(latest.record_type || 'release'),
-              coverUrl: typeof latest.cover_medium === 'string' ? latest.cover_medium : null,
-              link: typeof latest.link === 'string' ? latest.link : null,
-              isRecentDrop: daysAgo <= 30,
-              daysAgo
-            };
-          } catch {
-            return null;
-          }
-        })
+        names.map((name) =>
+          artistRadarCache.getOrLoad(
+            normalizeCacheKey(name),
+            async () => {
+              try {
+                const lookupResp = await fetch(
+                  `https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=5`,
+                  { signal: AbortSignal.timeout(4500), redirect: 'error' }
+                );
+                if (!lookupResp.ok) return null;
+                const lookupJson: any = await lookupResp.json();
+                const candidates: any[] = Array.isArray(lookupJson?.data) ? lookupJson.data : [];
+                const exact =
+                  candidates.find((c) => String(c?.name || '').trim().toLowerCase() === name.toLowerCase()) ||
+                  candidates[0];
+                if (!exact?.id) return null;
+                const albumsResp = await fetch(
+                  `https://api.deezer.com/artist/${encodeURIComponent(String(exact.id))}/albums?limit=12`,
+                  { signal: AbortSignal.timeout(4500), redirect: 'error' }
+                );
+                if (!albumsResp.ok) return null;
+                const albumsJson: any = await albumsResp.json();
+                const albums: any[] = (Array.isArray(albumsJson?.data) ? albumsJson.data : [])
+                  .filter((a: any) => typeof a?.release_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.release_date))
+                  .sort((a: any, b: any) => String(b.release_date).localeCompare(String(a.release_date)));
+                const latest = albums[0];
+                if (!latest) return null;
+                const relMs = Date.parse(latest.release_date);
+                const daysAgo = Number.isFinite(relMs) ? Math.max(0, Math.floor((Date.now() - relMs) / 86_400_000)) : 999;
+                return {
+                  artist: String(exact.name || name),
+                  artistImageUrl: typeof exact.picture_medium === 'string' ? exact.picture_medium : null,
+                  latestTitle: String(latest.title || ''),
+                  releaseDate: String(latest.release_date),
+                  recordType: String(latest.record_type || 'release'),
+                  coverUrl: typeof latest.cover_medium === 'string' ? latest.cover_medium : null,
+                  link: typeof latest.link === 'string' ? latest.link : null,
+                  isRecentDrop: daysAgo <= 30,
+                  daysAgo
+                };
+              } catch {
+                return null;
+              }
+            },
+            {
+              shouldCache: item => item !== null,
+              bypass: Boolean(process.env.JEST_WORKER_ID)
+            }
+          )
+        )
       )
     ).filter(Boolean);
 

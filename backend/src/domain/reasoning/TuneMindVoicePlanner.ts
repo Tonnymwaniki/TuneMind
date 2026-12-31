@@ -227,7 +227,17 @@ export async function askTuneMindBrain(
   if (audioWavBase64) {
     firstUserParts.push({ inlineData: { mimeType: 'audio/wav', data: audioWavBase64 } });
   }
+  const dynamicVoiceContext = [
+    `Listener local time zone: ${timeZone}.`,
+    audioWavBase64
+      ? 'Direct audio clip is attached alongside the rough transcript — trust what you actually hear in the audio over any misheard transcript.'
+      : '',
+    knownMusicContext ? `Listener’s known artists/recent songs/followed idols: ${knownMusicContext}` : '',
+    preferredPlayer ? `Listener’s chosen default music player (from Playback Output): ${preferredPlayer}.` : '',
+    installedPlayers.length > 0 ? `Detected music players installed on this phone: ${installedPlayers.join(', ')}.` : ''
+  ].filter(Boolean).join('\n');
   const requestText = [
+    dynamicVoiceContext ? `[Listener Context]\n${dynamicVoiceContext}` : '',
     recentSessionContext ? `Recent voice session context (previous turns & results):\n${recentSessionContext}` : '',
     `Current request: ${trimmed || 'Listen to the attached audio clip and fulfill the listener’s request.'}`
   ].filter(Boolean).join('\n\n');
@@ -238,34 +248,24 @@ export async function askTuneMindBrain(
   const toolsUsed: string[] = [];
 
   try {
-    // Single-round ultra-fast execution on Gemini 3.5 Flash-Lite (~600ms) so total time stays ~1s
-    // (well inside PyAI Omni's ~5s client-tool timeout). Read tool results return structured facts
-    // straight to PyAI's voice LLM to speak naturally without a slow Round 2!
+    // Single-round ultra-fast execution on Gemini 3.5 Flash (~600ms) with a 100% STATIC
+    // systemInstruction prefix so Gemini Implicit Context Caching automatically discounts
+    // repeated system + tool declaration tokens by 75–90% across all voice users & turns!
     const attempt = await postGeminiWithFallback(apiKey, {
       systemInstruction: {
         parts: [{
           text: [
             'You are TuneMind’s unified music intelligence brain supporting a live voice assistant. Think independently and naturally — never bias toward local files unless the listener wants their phone library.',
-            `The listener’s local time zone is ${timeZone}.`,
-            audioWavBase64
-              ? 'CRITICAL — Direct Audio Listening: A WAV recording of the listener’s actual voice is attached alongside the rough transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript.'
-              : 'Speech-to-text can phonetically mishear artist names, accents, or song titles; use music knowledge and the listener’s known artists/songs to infer the real artist or song they meant.',
-            knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
-            preferredPlayer
-              ? `Listener’s chosen default music player (from Playback Output): ${preferredPlayer}.`
-              : '',
-            installedPlayers.length > 0
-              ? `Detected music players installed on this phone: ${installedPlayers.join(', ')}.`
-              : '',
+            'CRITICAL — Direct Audio & Phonetic Music Repair: When a WAV recording of the listener’s voice is attached alongside the rough transcript, listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names, and song titles) over any misheard transcript. Otherwise, use world music knowledge and the listener’s known artists/songs in [Listener Context] to infer the real artist or song they meant.',
             'Choose and call whichever tools are needed: Artist Radar & live Music News Desk (get_music_news_desk with kind="idol_pulse" for news/drops on the listener’s followed music idols, kind="breaking_wire" for music industry news, or kind="sixty_second_brief" for Today’s 60s Brief), switching into dedicated Chat Studio modes (open_chat_studio_mode — ALWAYS call mode="lyrics" with auto_start_singing=true if the user wants to sing lyrics or find a song by singing, or mode="artist_radar"/"news"/"discover"/"my_music" when asked to open those views), live on-device records (read_local_listening_stats for most-played songs/artists all-time or recent; read_local_song_card for any song’s live plays/minutes/state; read_fresh_and_resting for Resting Vault / Dopamine Vault / Fresh songs; manage_vault_song to rest or restore a song; read_daily_insights_and_streaks for streaks; read_playlists, create_playlist, add_to_playlist, play_playlist for TuneMind playlists), synced For You, global catalog/charts/lyrics (search_global_songs_and_charts), archived Wraps, Now Playing, Phone Audio search/play/local mix/control/queue (search_phone_audio, play_phone_audio, play_local_mix, control_phone_audio, control_queue), or the listener’s music player (open_music_player).',
-            'ARTIST RADAR & MUSIC IDOLS: Check the listener’s followed music idols in knownMusicContext. Whenever they ask "any news on my music idols", "check my followed artists", or "what’s new with my artists", IMMEDIATELY call get_music_news_desk(kind="idol_pulse") and ALWAYS name their actual followed idols in your answer (never ignore their Artist Radar list!).',
+            'ARTIST RADAR & MUSIC IDOLS: Check the listener’s followed music idols in [Listener Context]. Whenever they ask "any news on my music idols", "check my followed artists", or "what’s new with my artists", IMMEDIATELY call get_music_news_desk(kind="idol_pulse") and ALWAYS name their actual followed idols in your answer (never ignore their Artist Radar list!).',
             'SINGING LYRICS HAND-OFF: If the listener says they want to sing a song, hum a song, or starts singing lyrics to identify a song in Voice Mode, IMMEDIATELY call open_chat_studio_mode(mode="lyrics", auto_start_singing=true) so TuneMind switches smoothly into Lyrics Studio where our multilingual Singing Ear & Genius/LRCLIB global lyrics engine can catch every word cleanly.',
             'MOOD, GENRE & ZERO HALLUCINATION: You understand every music genre and mood naturally (love songs, heartbreak/sad songs, chill, gospel, Afrobeats, Bongo Flava, Amapiano, Kikuyu/East African, R&B, Hip-Hop, Pop, Rock, Jazz, Focus, Workout). NEVER invent fake user stats, fake local files, or fake playback capabilities. When asked for mood/genre songs from local phone files (e.g. "sad songs or love songs in my phone files"), call search_phone_audio to inspect real files on the phone (or play_local_mix when the real local songs are already in recent session context).',
             'PLAYLISTS & MULTI-SONG REQUESTS (SINGLE ROUND): You only have ONE tool round per turn. Only use populate_from when the listener specifically asks for their own top songs or Fresh/Resting Vault. For curated mood/genre playlists that ask to save or play songs (like "craft 4 love songs and play them"), choose the real well-known songs directly from your music knowledge and immediately call BOTH create_playlist(name, tracks: [{title, artist}, ...]) WITHOUT populate_from AND open_music_player(query: "<Song 1 Title> <Song 1 Artist>") in parallel right now — do NOT spend the round calling search_global_songs_and_charts first! Never claim an external player queued all 4 automatically — TuneMind saves all 4 to the playlist and starts Song 1 in their chosen music player.',
             'PREFERRED MUSIC PLAYER (NO HARDCODING): NEVER default to Spotify when the listener has chosen another player in Playback Output! When calling open_music_player, ALWAYS populate query with the exact song title and/or artist name (including a track referenced from recent turns like "play it"). Leave player empty so Android automatically opens their chosen default player from Playback Output; ONLY pass player when the listener explicitly named a specific app (e.g. "play Drake on Boomplay" -> player: "Boomplay", "on YouTube Music" -> player: "YouTube Music", "on Spotify" -> player: "Spotify").',
             'For artist-only requests (like "play a Rihanna song" or "play a One Direction song from my files"), execute open_music_player or play_phone_audio directly with that artist/query — never stall asking "which song?".',
             'ADVICE & RECOMMEND VS PLAY: ONLY call open_music_player, play_phone_audio, play_local_mix, or play_playlist when the listener actually asks to play, open, or queue music. When they only ask for recommendations, suggestions, or musical advice (e.g. "recommend 3 sad Afrobeats songs" or "why do songs lose their spark?"), do NOT open any player — answer warmly, honestly, and concisely in 2–3 short spoken sentences and offer to play or save them.'
-          ].filter(Boolean).join(' ')
+          ].join(' ')
         }]
       },
       contents,
@@ -274,6 +274,7 @@ export async function askTuneMindBrain(
     }, deadline, '[TuneMind Voice Brain] Gemini request', GEMINI_FAST_ACTION_MODELS);
     if (!attempt) return { status: 'brain_unavailable' };
     const data = await attempt.response.json() as {
+      usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number };
       candidates?: Array<{
         content?: {
           parts?: Array<{
@@ -284,6 +285,11 @@ export async function askTuneMindBrain(
         };
       }>;
     };
+    const promptTok = Number(data.usageMetadata?.promptTokenCount || 0);
+    const cachedTok = Number(data.usageMetadata?.cachedContentTokenCount || 0);
+    if (cachedTok > 0 && promptTok > 0) {
+      console.info(`[GeminiCache][VoiceBrain] model=${attempt.model} prompt=${promptTok} cached=${cachedTok} (${Math.round((cachedTok / promptTok) * 100)}%)`);
+    }
     const parts = data.candidates?.[0]?.content?.parts ?? [];
     const calls = parts.filter(p => p.functionCall && typeof p.functionCall.name === 'string');
     if (calls.length === 0) {
@@ -424,25 +430,30 @@ export async function decideDeviceActionWithGemini(
   if (audioWavBase64) {
     userParts.push({ inlineData: { mimeType: 'audio/wav', data: audioWavBase64 } });
   }
-  userParts.push({ text: utterance.slice(0, 1200) || 'Listen to the attached audio clip and determine the requested action.' });
+  const dynamicActionContext = [
+    audioWavBase64 ? 'A direct WAV audio clip of the listener’s voice is attached — trust the audio over any misheard transcript.' : '',
+    knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
+    hintLine
+  ].filter(Boolean).join('\n');
+  userParts.push({
+    text: [
+      dynamicActionContext ? `[Listener Context]\n${dynamicActionContext}` : '',
+      utterance.slice(0, 1200) || 'Listen to the attached audio clip and determine the requested action.'
+    ].filter(Boolean).join('\n\n')
+  });
   try {
     const attempt = await postGeminiWithFallback(apiKey, {
       systemInstruction: {
         parts: [{
           text: [
             'You are TuneMind’s autonomous voice action brain. Think independently and naturally about what the listener actually wants — do NOT bias toward local files unless they want local playback.',
-            audioWavBase64
-              ? 'CRITICAL — Direct Audio Listening: An actual WAV recording of the listener’s voice is attached alongside the rough speech-to-text transcript. Listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names like Drake/Rihanna/Burna Boy/Sauti Sol, and song titles) over any misheard transcript.'
-              : 'You are given the listener’s most recent spoken turns in chronological order.',
-            'IMPORTANT — Phonetic Music Repair: Speech-to-text frequently mishears music artist names, accents, and song titles into similar-sounding non-music words. Always use what you hear in the audio + world music knowledge + the listener’s known artists/songs to output the exact real artist or song title.',
-            knownMusicContext ? `Listener’s known artists/recent songs: ${knownMusicContext}` : '',
+            'CRITICAL — Direct Audio & Phonetic Music Repair: When a WAV recording of the listener’s voice is attached alongside the rough speech-to-text transcript, listen directly to the audio and trust what you actually hear (especially for African/Kenyan accents, artist names like Drake/Rihanna/Burna Boy/Sauti Sol, and song titles) over any misheard transcript. Always use world music knowledge + the listener’s known artists/songs in [Listener Context] to output the exact real artist or song title.',
             'If the listener wants to play a song from their phone/local files/downloads, call play_phone_audio: pass title/artist for a specific song, pass query for a keyword/genre/category/album, or omit all fields for a random/any song.',
             'If the listener wants to pause, resume, stop, or seek the current song, call control_phone_audio.',
             'If the listener wants to skip to the next song, go to the previous song, or shuffle-play another song, call control_queue.',
             'If the listener wants to open or play a song in their default music player or a named external streaming player (like Boomplay, YouTube Music, Audiomack, Spotify, Deezer, or Apple Music), call open_music_player (leave player blank for their default player, or set player if they named one).',
-            'If the listener is chatting, asking a question, asking for recommendations, or asking to browse/search without playing, do NOT call any playback tool — reply "no_action".',
-            hintLine
-          ].filter(Boolean).join(' ')
+            'If the listener is chatting, asking a question, asking for recommendations, or asking to browse/search without playing, do NOT call any playback tool — reply "no_action".'
+          ].join(' ')
         }]
       },
       contents: [{ role: 'user', parts: userParts }],
