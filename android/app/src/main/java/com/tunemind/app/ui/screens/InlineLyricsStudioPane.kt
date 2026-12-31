@@ -3,6 +3,8 @@ package com.tunemind.app.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Base64
@@ -21,7 +23,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,34 +30,40 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,8 +80,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -87,6 +97,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.tunemind.app.domain.execution.PlaylistTrackInput
 import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.voice.AgentVoiceManager
@@ -108,29 +120,48 @@ import kotlin.math.ln
 import kotlin.math.sin
 
 private const val MAX_SING_SECONDS = 15
+private const val MAX_CLUE_SECONDS = 10
 
-private val inlineLyricsClueDefs = linkedMapOf(
-    "artist" to ("Artist" to "Who might have sung it?"),
-    "year" to ("Year" to "Rough year or era?"),
-    "language" to ("Language" to "Which language did you hear?"),
-    "genre" to ("Style" to "Afrobeats, Pop, Hip-Hop, R&B, Benga…?"),
-    "vocals" to ("Vocals" to "Male, female, duet, choir, raspy…?"),
-    "story" to ("Story" to "What was the song about?"),
-    "video" to ("Video" to "What do you remember seeing?")
+private enum class MicCaptureMode {
+    NONE,
+    SINGING,
+    VOICE_CLUE
+}
+
+private val inlineLyricsClueLabels = mapOf(
+    "artist" to "Artist",
+    "year" to "Era",
+    "language" to "Language",
+    "genre" to "Genre",
+    "vocals" to "Vocals",
+    "country" to "Region",
+    "story" to "Vibe",
+    "video" to "Video",
+    "version" to "Version"
 )
 
+private fun classifyQuickChip(chip: String): Pair<String, String> {
+    val lower = chip.lowercase()
+    return when {
+        listOf("male", "female", "duet", "group", "choir", "rap").any { it in lower } -> "vocals" to chip
+        listOf("202", "201", "2000", "90s", "80s", "classic", "older", "brand new").any { it in lower } -> "year" to chip
+        listOf("kenya", "tanzania", "nigeria", "south africa", "usa", "uk", "jamaica", "congo").any { it in lower } -> "country" to chip
+        listOf("swahili", "english", "sheng", "pidgin", "french", "spanish", "luganda", "yoruba").any { it in lower } -> "language" to chip
+        listOf("tiktok", "wedding", "club", "movie", "radio").any { it in lower } -> "story" to chip
+        else -> "genre" to chip
+    }
+}
+
 /**
- * Ephemeral Studio Singing Recorder.
- * Records raw 16kHz mono AAC/M4A singing audio directly into a temporary cache file
- * (never speech-to-text, never English-locked, never cuts off on musical pauses),
- * streams live mic amplitude for the waveform, and deletes the file immediately after reading.
+ * Ephemeral Studio Audio Recorder for both Multilingual Singing and Spoken Narrowing Clues.
+ * Records raw 16kHz mono AAC/M4A into an ephemeral cache file and deletes it immediately after encoding.
  */
 private class StudioSingingRecorder(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var tempFile: File? = null
     private var startedAtMs: Long = 0L
 
-    fun start(): Boolean {
+    fun start(maxSeconds: Int = MAX_SING_SECONDS): Boolean {
         cancel()
         val file = File(context.cacheDir, "tm_sing_${System.currentTimeMillis()}.m4a")
         val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -146,7 +177,7 @@ private class StudioSingingRecorder(private val context: Context) {
             mr.setAudioChannels(1)
             mr.setAudioSamplingRate(16_000)
             mr.setAudioEncodingBitRate(32_000)
-            mr.setMaxDuration(MAX_SING_SECONDS * 1000)
+            mr.setMaxDuration(maxSeconds * 1000)
             mr.setOutputFile(file.absolutePath)
             mr.prepare()
             mr.start()
@@ -163,9 +194,9 @@ private class StudioSingingRecorder(private val context: Context) {
 
     fun readNormalizedAmplitude(): Float {
         val raw = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-        if (raw <= 0) return 0.12f
+        if (raw <= 0) return 0.14f
         val logScaled = (ln(raw.toDouble() + 1.0) / ln(32768.0)).toFloat()
-        return ((logScaled - 0.35f) / 0.65f).coerceIn(0.14f, 1.0f)
+        return ((logScaled - 0.35f) / 0.65f).coerceIn(0.16f, 1.0f)
     }
 
     fun elapsedMs(): Long = if (startedAtMs > 0L) System.currentTimeMillis() - startedAtMs else 0L
@@ -231,14 +262,14 @@ private fun LiveLyricsWave(
     }
     val smoothEnergy by animateFloatAsState(
         targetValue = voiceEnergy.coerceIn(0f, 1f),
-        animationSpec = tween(90),
+        animationSpec = tween(85),
         label = "VoiceEnergy"
     )
 
-    Canvas(modifier = modifier.fillMaxWidth().height(76.dp)) {
-        val bars = 49
+    Canvas(modifier = modifier.fillMaxWidth().height(64.dp)) {
+        val bars = 45
         val step = size.width / bars.toFloat()
-        val ampScale = if (active) (0.34f + 0.66f * smoothEnergy).coerceIn(0.32f, 1.0f) else 0.24f
+        val ampScale = if (active) (0.34f + 0.66f * smoothEnergy).coerceIn(0.32f, 1.0f) else 0.22f
         repeat(bars) { i ->
             val a = i / (bars - 1f)
             val envelope = sin(a * 3.14159f)
@@ -279,12 +310,12 @@ internal fun InlineLyricsStudioPane(
     val recorder = remember(context) { StudioSingingRecorder(context) }
 
     var fragment by remember { mutableStateOf("") }
+    var editingHeardWords by remember { mutableStateOf(false) }
+    var followupDraft by remember { mutableStateOf("") }
     val clues = remember { mutableStateMapOf<String, String>() }
-    var clueDrawerOpen by remember { mutableStateOf(false) }
-    var activeClueField by remember { mutableStateOf<String?>(null) }
-    var includeHistory by remember { mutableStateOf(false) }
-    var checkWeb by remember { mutableStateOf(true) }
+    var includeHistory by remember { mutableStateOf(true) }
     val rejected = remember { mutableStateListOf<PlaylistTrackInput>() }
+    val detectiveNotes = remember { mutableStateListOf<String>() }
 
     var answer by remember { mutableStateOf<DetectiveAnswer?>(null) }
     var confirmed by remember { mutableStateOf<PlaylistTrackInput?>(null) }
@@ -292,20 +323,86 @@ internal fun InlineLyricsStudioPane(
     var progressLabel by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Raw studio singing recorder state
-    var isRecordingSinging by remember { mutableStateOf(false) }
+    // Mic capture state (either Singing OR Voice Clue)
+    var captureMode by remember { mutableStateOf(MicCaptureMode.NONE) }
+    var pendingMicAction by remember { mutableStateOf(MicCaptureMode.NONE) }
     var voiceEnergy by remember { mutableFloatStateOf(0f) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var meterJob by remember { mutableStateOf<Job?>(null) }
 
+    // Inline 30-second audio preview player state
+    var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playingPreviewKey by remember { mutableStateOf<String?>(null) }
+    var loadingPreviewKey by remember { mutableStateOf<String?>(null) }
+    var previewProgress by remember { mutableFloatStateOf(0f) }
+    var previewTimerJob by remember { mutableStateOf<Job?>(null) }
+
     val isHunting = pendingJob != null
     val activeAnswer = answer
-    val hasFilledClues = clues.values.any { it.isNotBlank() }
+    val isRecordingSinging = captureMode == MicCaptureMode.SINGING
+    val isRecordingClue = captureMode == MicCaptureMode.VOICE_CLUE
+
+    fun stopPreview() {
+        previewTimerJob?.cancel()
+        previewTimerJob = null
+        playingPreviewKey = null
+        loadingPreviewKey = null
+        previewProgress = 0f
+        previewPlayer?.let { mp ->
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
+        previewPlayer = null
+    }
+
+    fun toggleTrackPreview(track: PlaylistTrackInput) {
+        val url = track.preview_url?.takeIf { it.startsWith("https://", ignoreCase = true) } ?: return
+        val key = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
+        if (playingPreviewKey == key || loadingPreviewKey == key) {
+            stopPreview()
+            return
+        }
+        stopPreview()
+        loadingPreviewKey = key
+        val mp = MediaPlayer().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            setOnPreparedListener { ready ->
+                loadingPreviewKey = null
+                playingPreviewKey = key
+                ready.start()
+                previewTimerJob = scope.launch {
+                    while (playingPreviewKey == key) {
+                        val dur = runCatching { ready.duration }.getOrDefault(30_000).coerceAtLeast(1)
+                        val pos = runCatching { ready.currentPosition }.getOrDefault(0).coerceAtLeast(0)
+                        previewProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                        delay(120L)
+                    }
+                }
+            }
+            setOnCompletionListener { stopPreview() }
+            setOnErrorListener { _, _, _ ->
+                stopPreview()
+                true
+            }
+        }
+        previewPlayer = mp
+        runCatching {
+            mp.setDataSource(url)
+            mp.prepareAsync()
+        }.onFailure {
+            stopPreview()
+        }
+    }
 
     fun cancelRecording() {
         meterJob?.cancel()
         meterJob = null
-        isRecordingSinging = false
+        captureMode = MicCaptureMode.NONE
         voiceEnergy = 0f
         elapsedSec = 0
         recorder.cancel()
@@ -313,24 +410,30 @@ internal fun InlineLyricsStudioPane(
 
     fun launchHunt(
         overrideFragment: String? = null,
-        audioBase64: String? = null
+        audioBase64: String? = null,
+        clueAudioBase64: String? = null,
+        followupMessage: String? = null
     ) {
         val searchFragment = (overrideFragment ?: fragment).trim()
         val hasAnyClue = clues.values.any { it.isNotBlank() }
-        if (audioBase64.isNullOrBlank() && searchFragment.isBlank() && !hasAnyClue) return
+        if (audioBase64.isNullOrBlank() && clueAudioBase64.isNullOrBlank() && followupMessage.isNullOrBlank() && searchFragment.isBlank() && !hasAnyClue) {
+            return
+        }
         if (rejected.size >= 30) return
+        stopPreview()
         focus.clearFocus()
         errorMsg = null
-        progressLabel = if (!audioBase64.isNullOrBlank()) {
-            "Listening to your singing across languages…"
-        } else {
-            "Hunting lyrics index & catalog…"
+        editingHeardWords = false
+        progressLabel = when {
+            !audioBase64.isNullOrBlank() -> "Listening to your singing across languages…"
+            !clueAudioBase64.isNullOrBlank() -> "Listening to your voice clue…"
+            else -> "Searching Genius, LRCLIB & global lyrics…"
         }
         val payload = JSONObject()
             .put("fragment", searchFragment)
             .put("clues", JSONObject(clues.toMap()))
             .put("use_history", includeHistory)
-            .put("web", checkWeb && hasAnyClue)
+            .put("web", false)
             .put("rejected", JSONArray().apply {
                 rejected.forEach { put(JSONObject().put("title", it.title).put("artist", it.artist)) }
             })
@@ -338,14 +441,32 @@ internal fun InlineLyricsStudioPane(
             payload.put("audio_base64", audioBase64)
             payload.put("audio_mime", "audio/mp4")
         }
+        if (!clueAudioBase64.isNullOrBlank()) {
+            payload.put("clue_audio_base64", clueAudioBase64)
+            payload.put("clue_audio_mime", "audio/mp4")
+        }
+        if (!followupMessage.isNullOrBlank()) {
+            payload.put("followup_message", followupMessage.trim())
+        }
         pendingJob?.cancel()
         pendingJob = scope.launch {
             try {
                 val res = manager.findRecording(owner, payload) { stepLabel ->
                     progressLabel = stepLabel
                 }
-                if (fragment.isBlank() && !res.heardLyrics.isNullOrBlank()) {
+                if (!res.heardLyrics.isNullOrBlank() && (!audioBase64.isNullOrBlank() || fragment.isBlank())) {
                     fragment = res.heardLyrics.take(200)
+                }
+                if (!res.detectedLanguage.isNullOrBlank() && clues["language"].isNullOrBlank()) {
+                    clues["language"] = res.detectedLanguage
+                }
+                if (res.extractedClues.isNotEmpty()) {
+                    res.extractedClues.forEach { (k, v) -> if (v.isNotBlank()) clues[k] = v }
+                }
+                if (!res.heardClueText.isNullOrBlank()) {
+                    detectiveNotes.add("🎙️ \"${res.heardClueText}\"")
+                } else if (!followupMessage.isNullOrBlank()) {
+                    detectiveNotes.add("💬 \"$followupMessage\"")
                 }
                 answer = res
             } catch (e: CancellationException) {
@@ -360,40 +481,48 @@ internal fun InlineLyricsStudioPane(
         }
     }
 
-    fun finishSingingAndHunt() {
+    fun finishCaptureAndHunt(mode: MicCaptureMode) {
         meterJob?.cancel()
         meterJob = null
         val durationMs = recorder.elapsedMs()
-        isRecordingSinging = false
+        captureMode = MicCaptureMode.NONE
         voiceEnergy = 0f
         elapsedSec = 0
         scope.launch {
             val encoded = withContext(Dispatchers.IO) { recorder.stopAndEncodeBase64() }
-            if (durationMs < 800L || encoded.isNullOrBlank()) {
-                errorMsg = "Sing for at least 2 seconds so TuneMind can hear the line clearly."
-            } else {
+            if (durationMs < 700L || encoded.isNullOrBlank()) {
+                errorMsg = if (mode == MicCaptureMode.SINGING) {
+                    "Sing for at least 2 seconds so TuneMind can hear the line clearly."
+                } else {
+                    "Speak a short clue (e.g. artist, genre, or year) for at least 1 second."
+                }
+            } else if (mode == MicCaptureMode.SINGING) {
                 launchHunt(audioBase64 = encoded)
+            } else {
+                launchHunt(clueAudioBase64 = encoded)
             }
         }
     }
 
-    fun startStudioSingingCapture() {
+    fun startCapture(mode: MicCaptureMode) {
+        stopPreview()
         cancelRecording()
         errorMsg = null
-        if (!recorder.start()) {
+        val maxSec = if (mode == MicCaptureMode.SINGING) MAX_SING_SECONDS else MAX_CLUE_SECONDS
+        if (!recorder.start(maxSec)) {
             errorMsg = "Could not open the microphone. Check if another app is using it."
             return
         }
-        isRecordingSinging = true
+        captureMode = mode
         elapsedSec = 0
-        voiceEnergy = 0.2f
+        voiceEnergy = 0.22f
         meterJob = scope.launch {
-            while (isRecordingSinging) {
+            while (captureMode == mode) {
                 voiceEnergy = recorder.readNormalizedAmplitude()
-                val secs = (recorder.elapsedMs() / 1000L).toInt().coerceAtMost(MAX_SING_SECONDS)
+                val secs = (recorder.elapsedMs() / 1000L).toInt().coerceAtMost(maxSec)
                 elapsedSec = secs
-                if (recorder.elapsedMs() >= MAX_SING_SECONDS * 1000L) {
-                    finishSingingAndHunt()
+                if (recorder.elapsedMs() >= maxSec * 1000L) {
+                    finishCaptureAndHunt(mode)
                     break
                 }
                 delay(55L)
@@ -404,29 +533,49 @@ internal fun InlineLyricsStudioPane(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            startStudioSingingCapture()
-        } else {
-            errorMsg = "Allow microphone permission to sing lyrics live."
+        val requested = pendingMicAction
+        pendingMicAction = MicCaptureMode.NONE
+        if (granted && requested != MicCaptureMode.NONE) {
+            startCapture(requested)
+        } else if (!granted) {
+            errorMsg = "Allow microphone permission to sing or speak clues live."
         }
     }
 
-    fun onSingButtonTap() {
-        if (isRecordingSinging) {
-            finishSingingAndHunt()
+    fun triggerMic(mode: MicCaptureMode) {
+        if (captureMode == mode) {
+            finishCaptureAndHunt(mode)
             return
         }
         val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (hasMic) {
-            startStudioSingingCapture()
+            startCapture(mode)
         } else {
+            pendingMicAction = mode
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
+    fun resetSession() {
+        stopPreview()
+        cancelRecording()
+        pendingJob?.cancel()
+        pendingJob = null
+        fragment = ""
+        followupDraft = ""
+        editingHeardWords = false
+        clues.clear()
+        rejected.clear()
+        detectiveNotes.clear()
+        answer = null
+        confirmed = null
+        errorMsg = null
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            stopPreview()
             cancelRecording()
             pendingJob?.cancel()
         }
@@ -435,567 +584,934 @@ internal fun InlineLyricsStudioPane(
     LaunchedEffect(autoStartVoice) {
         if (autoStartVoice) {
             onConsumeAutoStartVoice()
-            onSingButtonTap()
+            triggerMic(MicCaptureMode.SINGING)
         }
-    }
-
-    fun refine(ruleOutCurrent: Boolean) {
-        if (ruleOutCurrent) rejected.addAll(activeAnswer?.tracks.orEmpty())
-        if (fragment.isBlank() && !activeAnswer?.heardLyrics.isNullOrBlank()) {
-            fragment = activeAnswer?.heardLyrics.orEmpty().take(200)
-        }
-        val suggestedClue = activeAnswer?.nextClue?.takeIf { it in inlineLyricsClueDefs }
-        if (suggestedClue != null) {
-            clueDrawerOpen = true
-            activeClueField = suggestedClue
-        }
-        answer = null
-        errorMsg = null
-    }
-
-    fun resetAll() {
-        cancelRecording()
-        pendingJob?.cancel()
-        pendingJob = null
-        fragment = ""
-        clues.clear()
-        clueDrawerOpen = false
-        activeClueField = null
-        rejected.clear()
-        answer = null
-        confirmed = null
-        errorMsg = null
     }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 720.dp)
-            .padding(horizontal = 16.dp),
+            .verticalScroll(rememberScrollState())
+            .animateContentSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Minimal inline mode header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // =========================================================================
+        // STATE A: LIVE SINGING STUDIO (Stitch Screen 11 — Initial or Re-Singing)
+        // =========================================================================
+        if (activeAnswer == null || isRecordingSinging) {
+            val heroBorder by animateColorAsState(
+                targetValue = if (isRecordingSinging) colors.primaryAccent.copy(alpha = 0.78f)
+                else colors.border.copy(alpha = 0.45f),
+                animationSpec = tween(220),
+                label = "SingCardBorder"
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                colors.cardSurface.copy(alpha = 0.94f),
+                                colors.elevatedSurface.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+                    .border(1.dp, heroBorder, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Multilingual pill
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(colors.primaryAccent.copy(alpha = 0.16f)),
+                        .background(colors.primaryAccent.copy(alpha = 0.14f))
+                        .padding(horizontal = 11.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isRecordingSinging) "LISTENING · 0:${elapsedSec.toString().padStart(2, '0')} / 0:$MAX_SING_SECONDS"
+                        else "ANY LANGUAGE · SWAHILI, ENGLISH, SHENG & MORE",
+                        color = colors.primaryAccent,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    )
+                }
+
+                // Glowing Ember Singing Mic Orb
+                Box(
+                    modifier = Modifier
+                        .size(86.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isRecordingSinging) colors.primaryAccent
+                            else colors.primaryAccent.copy(alpha = 0.16f)
+                        )
+                        .border(
+                            width = if (isRecordingSinging) 2.5.dp else 1.25.dp,
+                            color = colors.primaryAccent.copy(alpha = if (isRecordingSinging) 0.95f else 0.55f),
+                            shape = CircleShape
+                        )
+                        .clickable(enabled = !isHunting) { triggerMic(MicCaptureMode.SINGING) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.GraphicEq, null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                }
-                Column {
-                    Text(
-                        text = "Lyrics · Sing-to-Find",
-                        color = colors.primaryText,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                    Icon(
+                        imageVector = if (isRecordingSinging) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = if (isRecordingSinging) "Stop and hunt song" else "Sing lyrics",
+                        tint = if (isRecordingSinging) adaptiveOnAccentColor(colors.primaryAccent) else colors.primaryAccent,
+                        modifier = Modifier.size(38.dp)
                     )
+                }
+
+                LiveLyricsWave(
+                    active = isRecordingSinging || isHunting,
+                    voiceEnergy = if (isHunting) 0.52f else voiceEnergy
+                )
+
+                Text(
+                    text = when {
+                        isRecordingSinging -> "Sing any part you remember — pauses are fine"
+                        isHunting -> progressLabel.ifBlank { "Searching Genius, LRCLIB & global lyrics…" }
+                        else -> "Tap the mic and sing a line you remember"
+                    },
+                    color = colors.primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+
+                if (isRecordingSinging) {
+                    Button(
+                        onClick = { finishCaptureAndHunt(MicCaptureMode.SINGING) },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primaryAccent,
+                            contentColor = adaptiveOnAccentColor(colors.primaryAccent)
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Stop & Hunt", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    // Quiet Global Engine Status Row
                     Text(
-                        text = "Sing in English, Swahili, Sheng, or any language",
+                        text = "Genius 25M+ · LRCLIB · Open Web · Your History",
                         color = colors.textMuted,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (!isHunting && !isRecordingSinging && (activeAnswer != null || rejected.isNotEmpty() || fragment.isNotBlank())) {
-                    TextButton(onClick = ::resetAll) {
-                        Icon(Icons.Rounded.Refresh, null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Reset", color = colors.primaryAccent, fontSize = 12.sp)
+
+            // Secondary typing option + history toggle (when not mid-recording)
+            if (!isRecordingSinging) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = fragment,
+                        onValueChange = { fragment = it.take(200) },
+                        placeholder = { Text("Or type words you remember…", color = colors.textMuted, fontSize = 13.5.sp) },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = colors.primaryText,
+                            unfocusedTextColor = colors.primaryText,
+                            focusedBorderColor = colors.primaryAccent.copy(alpha = 0.7f),
+                            unfocusedBorderColor = colors.border.copy(alpha = 0.45f),
+                            focusedContainerColor = colors.cardSurface.copy(alpha = 0.75f),
+                            unfocusedContainerColor = colors.cardSurface.copy(alpha = 0.65f)
+                        )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(
+                                if (fragment.isNotBlank() && !isHunting) colors.primaryAccent
+                                else colors.elevatedSurface
+                            )
+                            .clickable(enabled = fragment.isNotBlank() && !isHunting) { launchHunt() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isHunting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = colors.primaryAccent,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Hunt lyrics",
+                                tint = if (fragment.isNotBlank()) adaptiveOnAccentColor(colors.primaryAccent) else colors.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
-                Box(
+
+                // Quiet history toggle pill
+                Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(colors.cardSurface.copy(alpha = 0.85f))
-                        .border(1.dp, colors.border.copy(alpha = 0.40f), CircleShape)
-                        .clickable {
-                            cancelRecording()
-                            onExitLyricsMode()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .background(if (includeHistory) colors.primaryAccent.copy(alpha = 0.14f) else colors.cardSurface.copy(alpha = 0.72f))
+                        .border(0.8.dp, if (includeHistory) colors.primaryAccent.copy(alpha = 0.5f) else colors.border.copy(alpha = 0.35f), CircleShape)
+                        .clickable { includeHistory = !includeHistory }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Chat", color = colors.secondaryText, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Icon(Icons.Rounded.History, null, tint = if (includeHistory) colors.primaryAccent else colors.textMuted, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = if (includeHistory) "Checking my listening history ✓" else "Include my listening history",
+                        color = if (includeHistory) colors.primaryText else colors.secondaryText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
 
-        if (isHunting) {
-            // Signature animated up-and-down hunting stage
-            Column(
+        // Error banner (clean & recoverable)
+        errorMsg?.let { msg ->
+            Row(
                 modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(vertical = 20.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.error.copy(alpha = 0.11f))
+                    .border(0.85.dp, colors.error.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                LiveLyricsWave(active = true, voiceEnergy = 0.88f)
-                Spacer(Modifier.height(18.dp))
+                Text(msg, color = colors.primaryText, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                 Text(
-                    text = "MULTILINGUAL SINGING EAR · HUNTING",
+                    text = "Dismiss",
                     color = colors.primaryAccent,
-                    fontSize = 10.5.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.sp
+                    modifier = Modifier.clickable { errorMsg = null }
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = progressLabel.ifBlank { "Listening to your singing across languages…" },
-                    color = colors.primaryText,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .semantics { liveRegion = LiveRegionMode.Polite }
-                        .padding(horizontal = 16.dp)
-                )
-                if (fragment.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "“${fragment.trim()}”",
-                        color = colors.secondaryText,
-                        fontSize = 13.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
-                Spacer(Modifier.height(20.dp))
-                TextButton(onClick = { pendingJob?.cancel() }) {
-                    Text("Cancel hunt", color = colors.secondaryText, fontSize = 13.sp)
-                }
             }
-        } else if (activeAnswer == null) {
+        }
+
+        // =========================================================================
+        // STATE B & C: RESULTS (Screen 13) + GUIDED CHAT & VOICE NARROWING (Screen 12)
+        // =========================================================================
+        if (activeAnswer != null && !isRecordingSinging) {
+            // 1. Editable "What I Heard" Pill Card + Re-Sing + New Hunt
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.cardSurface.copy(alpha = 0.90f))
+                    .border(0.85.dp, colors.border.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Hero Studio Singing Capture Card
-                val orbColor by animateColorAsState(
-                    targetValue = if (isRecordingSinging) colors.error else colors.primaryAccent,
-                    animationSpec = tween(180),
-                    label = "LyricsOrbColor"
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(colors.cardSurface.copy(alpha = 0.88f))
-                        .border(
-                            1.dp,
-                            if (isRecordingSinging) orbColor.copy(alpha = 0.72f) else colors.border.copy(alpha = 0.45f),
-                            RoundedCornerShape(22.dp)
-                        )
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (isRecordingSinging) {
-                        Text(
-                            text = "RECORDING SINGING · 0:${"%02d".format(elapsedSec)} / 0:${"%02d".format(MAX_SING_SECONDS)}",
-                            color = orbColor,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp
-                        )
-                    }
-
-                    LiveLyricsWave(
-                        active = isRecordingSinging,
-                        voiceEnergy = if (isRecordingSinging) voiceEnergy else 0.14f
-                    )
-
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Icon(Icons.Rounded.GraphicEq, null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = activeAnswer.detectedLanguage?.let { "Heard · $it" } ?: "What I Heard",
+                            color = colors.primaryAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(orbColor)
-                                .clickable(onClick = ::onSingButtonTap)
-                                .padding(horizontal = 22.dp, vertical = 12.dp)
+                                .background(colors.elevatedSurface)
+                                .clickable(enabled = !isHunting) { editingHeardWords = !editingHeardWords }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isRecordingSinging) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                contentDescription = null,
-                                tint = adaptiveOnAccentColor(orbColor),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = if (isRecordingSinging) "Done · Hunt Song" else "Sing a Part You Remember",
-                                color = adaptiveOnAccentColor(orbColor),
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        if (isRecordingSinging) {
-                            TextButton(onClick = ::cancelRecording) {
-                                Text("Cancel", color = colors.secondaryText, fontSize = 13.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.Edit, null, tint = colors.secondaryText, modifier = Modifier.size(12.dp))
+                                Text("Edit", color = colors.secondaryText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                             }
                         }
-                    }
-
-                    Text(
-                        text = when {
-                            isRecordingSinging -> "Sing naturally — pause for beats if needed. Tap Done when finished."
-                            rejected.isNotEmpty() -> "Skipping ruled-out songs. Sing again, tweak the words below, or add a clue."
-                            else -> "Captures real singing audio across all languages · Analyzed live and never stored."
-                        },
-                        color = if (isRecordingSinging) colors.primaryText else colors.secondaryText,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                // Clean editable words box
-                OutlinedTextField(
-                    value = fragment,
-                    onValueChange = { fragment = it.take(200) },
-                    enabled = !isRecordingSinging,
-                    placeholder = { Text("Or type the words you remember in any language…", color = colors.secondaryText) },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = colors.primaryText,
-                        unfocusedTextColor = colors.primaryText,
-                        focusedBorderColor = colors.primaryAccent,
-                        unfocusedBorderColor = colors.border.copy(alpha = 0.55f),
-                        cursorColor = colors.primaryAccent,
-                        focusedContainerColor = colors.cardSurface.copy(alpha = 0.70f),
-                        unfocusedContainerColor = colors.cardSurface.copy(alpha = 0.70f)
-                    )
-                )
-
-                // Restrained 3-pill paired control bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PairedLyricsTogglePill(
-                        label = "My history",
-                        icon = Icons.Rounded.History,
-                        selected = includeHistory,
-                        onClick = { includeHistory = !includeHistory }
-                    )
-                    PairedLyricsTogglePill(
-                        label = "Web clues",
-                        icon = Icons.Rounded.Public,
-                        selected = checkWeb,
-                        onClick = { checkWeb = !checkWeb }
-                    )
-                    val clueCount = clues.values.count { it.isNotBlank() }
-                    PairedLyricsTogglePill(
-                        label = if (clueCount > 0) "Clues ($clueCount)" else "+ Add clue",
-                        icon = if (clueCount > 0) Icons.Rounded.Check else Icons.Rounded.Add,
-                        selected = clueDrawerOpen || clueCount > 0,
-                        onClick = { clueDrawerOpen = !clueDrawerOpen }
-                    )
-                }
-
-                AnimatedVisibility(visible = clueDrawerOpen) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateContentSize()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.cardSurface.copy(alpha = 0.65f))
-                            .border(1.dp, colors.border.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.primaryAccent.copy(alpha = 0.16f))
+                                .clickable(enabled = !isHunting) { triggerMic(MicCaptureMode.SINGING) }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
-                            inlineLyricsClueDefs.forEach { (key, pair) ->
-                                val filled = !clues[key].isNullOrBlank()
-                                val focused = activeClueField == key
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                focused -> colors.primaryAccent.copy(alpha = 0.22f)
-                                                filled -> colors.primaryAccent.copy(alpha = 0.12f)
-                                                else -> colors.elevatedSurface
-                                            }
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (focused || filled) colors.primaryAccent.copy(alpha = 0.55f)
-                                            else colors.border.copy(alpha = 0.35f),
-                                            CircleShape
-                                        )
-                                        .clickable { activeClueField = if (focused) null else key }
-                                        .padding(horizontal = 11.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = pair.first + if (filled) " ✓" else "",
-                                        color = if (focused || filled) colors.primaryText else colors.secondaryText,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.Mic, null, tint = colors.primaryAccent, modifier = Modifier.size(12.dp))
+                                Text("Re-sing", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-
-                        activeClueField?.let { key ->
-                            val meta = inlineLyricsClueDefs.getValue(key)
-                            OutlinedTextField(
-                                value = clues[key].orEmpty(),
-                                onValueChange = { value ->
-                                    val limit = if (key == "story" || key == "video") 160 else 55
-                                    clues[key] = value.take(limit)
-                                },
-                                placeholder = { Text(meta.second, color = colors.secondaryText) },
-                                singleLine = key != "story" && key != "video",
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = colors.primaryText,
-                                    unfocusedTextColor = colors.primaryText,
-                                    focusedBorderColor = colors.primaryAccent,
-                                    unfocusedBorderColor = colors.border.copy(alpha = 0.45f),
-                                    cursorColor = colors.primaryAccent
-                                )
-                            )
-                        }
-                    }
-                }
-
-                errorMsg?.let { msg ->
-                    Text(
-                        text = msg,
-                        color = colors.error,
-                        fontSize = 13.sp,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                    )
-                }
-
-                Button(
-                    onClick = { launchHunt() },
-                    enabled = !isRecordingSinging && (fragment.isNotBlank() || hasFilledClues) && rejected.size < 30,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primaryAccent,
-                        contentColor = adaptiveOnAccentColor(colors.primaryAccent)
-                    )
-                ) {
-                    Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text("Hunt for this song", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        } else {
-            // Ranked playable match results inside Chat + what TuneMind heard
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = if (confirmed != null) "Locked in your match" else activeAnswer.message,
-                    color = colors.primaryText,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                if (!activeAnswer.heardLyrics.isNullOrBlank()) {
-                    val langTag = activeAnswer.detectedLanguage?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.cardSurface.copy(alpha = 0.78f))
-                            .border(0.85.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "HEARD$langTag".uppercase(),
-                            color = colors.primaryAccent,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.7.sp
-                        )
-                        Text(
-                            text = "“${activeAnswer.heardLyrics}”",
-                            color = colors.primaryText,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "New hunt",
+                            tint = colors.textMuted,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { resetSession() }
                         )
                     }
                 }
 
-                if (activeAnswer.limited && confirmed == null && activeAnswer.tracks.isNotEmpty()) {
-                    Text(
-                        text = "Some lyric sources were unavailable — showing best verified recordings.",
-                        color = colors.secondaryText,
-                        fontSize = 12.5.sp
-                    )
-                }
-                val tracksToShow = confirmed?.let { listOf(it) } ?: activeAnswer.tracks
-                tracksToShow.forEach { track ->
-                    val trackKey = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
-                    UpgradedPlayableSongCard(
-                        track = track,
-                        defaultPlayerName = defaultPlayerName,
-                        isSaved = trackKey in savedTrackKeys,
-                        onSave = onSaveTrack?.let { save -> { save(track) } },
-                        onPlay = { onPlayTrack(track) },
-                        onChoosePlayer = { onChoosePlayer(track) },
-                        onAsk = {
-                            onExitLyricsMode()
-                            onAskAboutTrack(track)
-                        },
-                        onConfirmMatch = if (confirmed == null) { { confirmed = track } } else null,
-                        onPreview = null,
-                        previewPlaying = false
-                    ) { _ -> }
-                }
-
-                if (confirmed == null) {
-                    activeAnswer.research?.text?.takeIf { it.isNotBlank() }?.let { researchNote ->
-                        Text(
-                            text = researchNote,
-                            color = colors.secondaryText,
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp
-                        )
-                    }
-                    if (activeAnswer.tracks.firstOrNull()?.provenance_label != "Strong match") {
-                        inlineLyricsClueDefs[activeAnswer.nextClue]?.let { promptPair ->
-                            Text(
-                                text = "Tip: ${promptPair.second}",
-                                color = colors.accentLight,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
+                if (editingHeardWords) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = { refine(activeAnswer.tracks.isNotEmpty()) },
+                        OutlinedTextField(
+                            value = fragment,
+                            onValueChange = { fragment = it.take(200) },
+                            placeholder = { Text("Fix any misheard words…", color = colors.textMuted, fontSize = 13.sp) },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.elevatedSurface,
-                                contentColor = colors.primaryText
-                            )
-                        ) {
-                            Icon(Icons.Rounded.Close, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                text = if (activeAnswer.tracks.isEmpty()) "Edit / Add clue" else "Not these · Edit",
-                                fontSize = 13.sp
-                            )
-                        }
+                            maxLines = 2,
+                            shape = RoundedCornerShape(12.dp)
+                        )
                         Button(
-                            onClick = {
-                                answer = null
-                                onSingButtonTap()
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
+                            enabled = !isHunting && fragment.isNotBlank(),
+                            onClick = { launchHunt(overrideFragment = fragment) },
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.primaryAccent,
                                 contentColor = adaptiveOnAccentColor(colors.primaryAccent)
                             )
                         ) {
-                            Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text("Sing again", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Re-hunt", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TextButton(onClick = { confirmed = null }) {
-                            Text("See all matches", color = colors.primaryAccent)
+                    val displayWords = fragment.ifBlank { activeAnswer.heardLyrics.orEmpty() }
+                    Text(
+                        text = if (displayWords.isNotBlank()) "“$displayWords”" else "No words captured yet — tap Edit or Re-sing",
+                        color = colors.primaryText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 20.sp
+                    )
+                }
+
+                // Subtle verified engines badge
+                if (activeAnswer.matchedEngines.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.Verified, null, tint = colors.secondaryText, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "Searched ${activeAnswer.matchedEngines.joinToString(" · ")}",
+                            color = colors.textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            // Live hunting progress indicator on follow-up turns
+            AnimatedVisibility(visible = isHunting) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.primaryAccent.copy(alpha = 0.12f))
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
+                    Text(
+                        text = progressLabel.ifBlank { "Narrowing down across global lyrics…" },
+                        color = colors.primaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // 2. SCREEN 13: HERO TOP MATCH + INLINE 30s AUDIO PREVIEW + SECONDARY CANDIDATES
+            val visibleTracks = confirmed?.let { listOf(it) } ?: activeAnswer.tracks
+            if (visibleTracks.isNotEmpty()) {
+                val hero = visibleTracks.first()
+                val heroKey = TrackIdentityResolver.buildNormalizedMatchKey(hero.title, hero.artist)
+                val heroIsPlaying = playingPreviewKey == heroKey
+                val heroIsLoading = loadingPreviewKey == heroKey
+                val isStrong = confirmed != null || hero.provenance_label == "Strong match"
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.cardSurface.copy(alpha = 0.94f))
+                        .border(
+                            width = if (isStrong) 1.2.dp else 0.85.dp,
+                            color = if (isStrong) colors.primaryAccent.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Badge row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (isStrong) colors.primaryAccent.copy(alpha = 0.18f)
+                                    else colors.secondaryAccent.copy(alpha = 0.16f)
+                                )
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    confirmed != null -> "CONFIRMED MATCH ✓"
+                                    isStrong -> "STRONG MATCH"
+                                    else -> "CLOSEST LEAD"
+                                },
+                                color = if (isStrong) colors.primaryAccent else colors.secondaryAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp
+                            )
                         }
-                        TextButton(onClick = {
-                            val chosen = confirmed!!
-                            onExitLyricsMode()
-                            onAskAboutTrack(chosen)
-                        }) {
-                            Text("Explore this song in Chat", color = colors.secondaryText)
+                        if (!hero.genre.isNullOrBlank()) {
+                            Text(hero.genre, color = colors.textMuted, fontSize = 11.sp)
+                        }
+                    }
+
+                    // Cover art + Title/Artist
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.elevatedSurface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (hero.album_art_url.isNullOrBlank()) {
+                                Icon(Icons.Rounded.MusicNote, null, tint = colors.primaryAccent, modifier = Modifier.size(28.dp))
+                            } else {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context).data(hero.album_art_url).size(186).build(),
+                                    contentDescription = hero.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = hero.title,
+                                color = colors.primaryText,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = hero.artist,
+                                color = colors.secondaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            hero.reason?.takeIf { it.isNotBlank() }?.let { reason ->
+                                Text(
+                                    text = reason,
+                                    color = colors.textMuted,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Interactive 30-Second Audio Preview Bar (when preview_url is available)
+                    if (!hero.preview_url.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(colors.elevatedSurface.copy(alpha = 0.85f))
+                                .clickable { toggleTrackPreview(hero) }
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primaryAccent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (heroIsLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        color = adaptiveOnAccentColor(colors.primaryAccent),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (heroIsPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Preview 30 seconds",
+                                        tint = adaptiveOnAccentColor(colors.primaryAccent),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = if (heroIsPlaying) "Playing 30s preview — is this it?" else "Hear 30s audio preview",
+                                    color = colors.primaryText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                LinearProgressIndicator(
+                                    progress = { if (heroIsPlaying) previewProgress else 0f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = colors.primaryAccent,
+                                    trackColor = colors.border.copy(alpha = 0.4f)
+                                )
+                            }
+                        }
+                    }
+
+                    // Primary Play + Reject/Narrow actions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                stopPreview()
+                                confirmed = hero
+                                onPlayTrack(hero)
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(13.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primaryAccent,
+                                contentColor = adaptiveOnAccentColor(colors.primaryAccent)
+                            )
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (confirmed != null) "Play on $defaultPlayerName" else "Yes, Play Song",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (confirmed == null) {
+                            Button(
+                                enabled = !isHunting,
+                                onClick = {
+                                    stopPreview()
+                                    rejected.add(hero)
+                                    launchHunt(followupMessage = "Not ${hero.title} by ${hero.artist}")
+                                },
+                                shape = RoundedCornerShape(13.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.elevatedSurface,
+                                    contentColor = colors.primaryText
+                                )
+                            ) {
+                                Text("Not this one", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                // Secondary "Could also be" candidates with 1-tap 30s previews
+                val others = visibleTracks.drop(1)
+                if (others.isNotEmpty() && confirmed == null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text(
+                            text = "Could also be",
+                            color = colors.textMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        others.forEach { track ->
+                            val tKey = TrackIdentityResolver.buildNormalizedMatchKey(track.title, track.artist)
+                            val tPlaying = playingPreviewKey == tKey
+                            val tLoading = loadingPreviewKey == tKey
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.cardSurface.copy(alpha = 0.84f))
+                                    .border(0.75.dp, colors.border.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        stopPreview()
+                                        confirmed = track
+                                        onPlayTrack(track)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(colors.elevatedSurface),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (track.album_art_url.isNullOrBlank()) {
+                                        Icon(Icons.Rounded.MusicNote, null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                    } else {
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context).data(track.album_art_url).size(126).build(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = track.title,
+                                        color = colors.primaryText,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        color = colors.secondaryText,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!track.preview_url.isNullOrBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (tPlaying) colors.primaryAccent else colors.elevatedSurface)
+                                            .clickable { toggleTrackPreview(track) }
+                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            if (tLoading) {
+                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = colors.primaryAccent)
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (tPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Preview",
+                                                    tint = if (tPlaying) adaptiveOnAccentColor(colors.primaryAccent) else colors.primaryAccent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (tPlaying) "Stop" else "30s",
+                                                color = if (tPlaying) adaptiveOnAccentColor(colors.primaryAccent) else colors.primaryText,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun PairedLyricsTogglePill(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = LocalAdaptiveTheme.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (selected) colors.primaryAccent.copy(alpha = 0.16f) else colors.cardSurface.copy(alpha = 0.78f))
-            .border(
-                1.dp,
-                if (selected) colors.primaryAccent.copy(alpha = 0.60f) else colors.border.copy(alpha = 0.40f),
-                CircleShape
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) colors.primaryAccent else colors.secondaryText,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = label,
-            color = if (selected) colors.primaryText else colors.secondaryText,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-        )
+            // 3. SCREEN 12: CONVERSATIONAL GUIDED NARROWING (Chat + Voice + Smart Chips)
+            // Always available when not yet confirmed so users NEVER hit a dead end!
+            if (confirmed == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.cardSurface.copy(alpha = 0.88f))
+                        .border(0.85.dp, colors.primaryAccent.copy(alpha = 0.34f), RoundedCornerShape(20.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // TuneMind Detective Conversational Question
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(colors.primaryAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "TuneMind Detective",
+                                color = colors.primaryAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = activeAnswer.followupQuestion
+                                    ?: activeAnswer.message.ifBlank { "Share one more clue — artist vibe, genre, era, or where you heard it." },
+                                color = colors.primaryText,
+                                fontSize = 13.5.sp,
+                                lineHeight = 19.sp
+                            )
+                        }
+                    }
+
+                    // Active Removable Clue Pills
+                    if (clues.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            clues.entries.toList().forEach { (key, value) ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.primaryAccent.copy(alpha = 0.16f))
+                                        .border(0.75.dp, colors.primaryAccent.copy(alpha = 0.5f), CircleShape)
+                                        .clickable(enabled = !isHunting) {
+                                            clues.remove(key)
+                                            launchHunt()
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "${inlineLyricsClueLabels[key] ?: key}: $value",
+                                        color = colors.primaryText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Icon(Icons.Rounded.Close, "Remove clue", tint = colors.primaryAccent, modifier = Modifier.size(12.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Recent conversational notes log (last 2 spoken/typed clues)
+                    if (detectiveNotes.isNotEmpty()) {
+                        detectiveNotes.takeLast(2).forEach { note ->
+                            Text(
+                                text = note,
+                                color = colors.secondaryText,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // One-Tap Smart Narrowing Chips
+                    val chips = activeAnswer.smartChips.ifEmpty {
+                        listOf("Male solo", "Female solo", "Duet / Group", "Bongo Flava", "Afrobeats", "Kenyan", "Gospel", "2020–2026")
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        chips.forEach { chip ->
+                            val (fieldKey, fieldVal) = classifyQuickChip(chip)
+                            val alreadySelected = clues[fieldKey].equals(fieldVal, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (alreadySelected) colors.primaryAccent else colors.elevatedSurface.copy(alpha = 0.85f))
+                                    .border(0.75.dp, if (alreadySelected) colors.primaryAccent else colors.border.copy(alpha = 0.4f), CircleShape)
+                                    .clickable(enabled = !isHunting) {
+                                        clues[fieldKey] = fieldVal
+                                        launchHunt(followupMessage = chip)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = chip,
+                                    color = if (alreadySelected) adaptiveOnAccentColor(colors.primaryAccent) else colors.primaryText,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    // Voice Clue Live Waveform (while speaking a clue)
+                    AnimatedVisibility(visible = isRecordingClue) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.primaryAccent.copy(alpha = 0.12f))
+                                .padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Listening to your clue… 0:${elapsedSec.toString().padStart(2, '0')} / 0:$MAX_CLUE_SECONDS",
+                                color = colors.primaryAccent,
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                            LiveLyricsWave(active = true, voiceEnergy = voiceEnergy)
+                            Button(
+                                onClick = { finishCaptureAndHunt(MicCaptureMode.VOICE_CLUE) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.primaryAccent,
+                                    contentColor = adaptiveOnAccentColor(colors.primaryAccent)
+                                )
+                            ) {
+                                Text("Send Voice Clue", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    // Dual Voice + Chat Narrowing Bar
+                    if (!isRecordingClue) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Prominent Ember Voice Clue Mic Button
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primaryAccent)
+                                    .clickable(enabled = !isHunting) { triggerMic(MicCaptureMode.VOICE_CLUE) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "Speak a narrowing clue",
+                                    tint = adaptiveOnAccentColor(colors.primaryAccent),
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+
+                            // Conversational Clue Chat Input
+                            OutlinedTextField(
+                                value = followupDraft,
+                                onValueChange = { followupDraft = it.take(180) },
+                                placeholder = {
+                                    Text(
+                                        text = "Speak or type a clue: artist, TikTok, mood…",
+                                        color = colors.textMuted,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                shape = RoundedCornerShape(22.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = colors.primaryText,
+                                    unfocusedTextColor = colors.primaryText,
+                                    focusedBorderColor = colors.primaryAccent.copy(alpha = 0.7f),
+                                    unfocusedBorderColor = colors.border.copy(alpha = 0.45f),
+                                    focusedContainerColor = colors.elevatedSurface.copy(alpha = 0.75f),
+                                    unfocusedContainerColor = colors.elevatedSurface.copy(alpha = 0.65f)
+                                )
+                            )
+
+                            if (followupDraft.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primaryAccent)
+                                        .clickable(enabled = !isHunting) {
+                                            val msg = followupDraft.trim()
+                                            followupDraft = ""
+                                            launchHunt(followupMessage = msg)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Send clue",
+                                        tint = adaptiveOnAccentColor(colors.primaryAccent),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Confirmed match footer: Ask AI about this song OR Hunt another song
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val chosen = confirmed ?: return@Button
+                            onExitLyricsMode()
+                            onAskAboutTrack(chosen)
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.cardSurface,
+                            contentColor = colors.primaryText
+                        )
+                    ) {
+                        Text("Ask TuneMind about it", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = { resetSession() },
+                        shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primaryAccent.copy(alpha = 0.16f),
+                            contentColor = colors.primaryAccent
+                        )
+                    ) {
+                        Text("Find another", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }

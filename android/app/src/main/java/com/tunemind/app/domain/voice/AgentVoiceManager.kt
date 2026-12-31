@@ -4611,10 +4611,17 @@ class AgentVoiceManager(
         val body = JSONObject().apply {
             put("mode_hint", "lyrics")
             val contextClues = clues.optJSONObject("clues") ?: JSONObject()
-            val textQuery = (listOf(clues.optString("fragment")) + contextClues.keys().asSequence()
+            val textQuery = (listOf(
+                clues.optString("fragment"),
+                clues.optString("followup_message")
+            ) + contextClues.keys().asSequence()
                 .map { contextClues.optString(it) }.toList()).joinToString(" ").trim()
             put("message", textQuery.ifBlank {
-                if (clues.optString("audio_base64").isNotBlank()) "Identify this sung recording" else ""
+                when {
+                    clues.optString("audio_base64").isNotBlank() -> "Identify this sung recording"
+                    clues.optString("clue_audio_base64").isNotBlank() -> "Narrow down song from spoken clue"
+                    else -> ""
+                }
             })
             put("detective", clues)
             put("language", java.util.Locale.getDefault().language)
@@ -4640,14 +4647,48 @@ class AgentVoiceManager(
             if (result == null && payload.optString("model_used") != "safety-guardrail") {
                 throw DetectiveError("Song Detective isn’t available on this server yet.")
             }
+            val smartChips = buildList {
+                val arr = result?.optJSONArray("smart_chips")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotBlank() && s != "null") add(s)
+                    }
+                }
+            }
+            val matchedEngines = buildList {
+                val arr = result?.optJSONArray("matched_engines")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotBlank() && s != "null") add(s)
+                    }
+                }
+            }
+            val extractedClues = buildMap {
+                val obj = result?.optJSONObject("extracted_clues")
+                if (obj != null) {
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.optString(k, "").trim()
+                        if (v.isNotBlank() && v != "null") put(k, v)
+                    }
+                }
+            }
             DetectiveAnswer(
                 message = payload.optString("reply_text"),
                 tracks = parseRichTrackArray(payload.optJSONArray("candidate_tracks")).take(3),
-                nextClue = result?.optString("next_clue"),
+                nextClue = result?.optString("next_clue")?.takeIf { it.isNotBlank() && it != "null" },
                 limited = result?.optBoolean("limited") == true,
                 research = ResearchAnswer.parse(payload.optJSONObject("google_research")),
-                heardLyrics = result?.optString("heard_lyrics")?.takeIf { it.isNotBlank() },
-                detectedLanguage = result?.optString("detected_language")?.takeIf { it.isNotBlank() }
+                heardLyrics = result?.optString("heard_lyrics")?.takeIf { it.isNotBlank() && it != "null" },
+                detectedLanguage = result?.optString("detected_language")?.takeIf { it.isNotBlank() && it != "null" },
+                followupQuestion = result?.optString("followup_question")?.takeIf { it.isNotBlank() && it != "null" },
+                smartChips = smartChips,
+                matchedEngines = matchedEngines,
+                extractedClues = extractedClues,
+                heardClueText = result?.optString("heard_clue_text")?.takeIf { it.isNotBlank() && it != "null" }
             )
         }
         verifyOwner()

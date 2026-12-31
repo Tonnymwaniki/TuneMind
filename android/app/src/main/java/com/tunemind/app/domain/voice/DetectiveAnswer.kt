@@ -15,7 +15,12 @@ import kotlin.coroutines.resumeWithException
 internal data class DetectiveAnswer(
     val message: String, val tracks: List<PlaylistTrackInput>, val nextClue: String?,
     val limited: Boolean, val research: ResearchAnswer?,
-    val heardLyrics: String? = null, val detectedLanguage: String? = null
+    val heardLyrics: String? = null, val detectedLanguage: String? = null,
+    val followupQuestion: String? = null,
+    val smartChips: List<String> = emptyList(),
+    val matchedEngines: List<String> = emptyList(),
+    val extractedClues: Map<String, String> = emptyMap(),
+    val heardClueText: String? = null
 )
 
 internal class DetectiveError(val explanation: String) : IOException(explanation)

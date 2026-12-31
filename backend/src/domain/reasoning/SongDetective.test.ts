@@ -216,3 +216,100 @@ test('rejects invalid audio MIME types without crashing or calling Gemini', asyn
   expect(ai).not.toHaveBeenCalled();
   expect(res.candidate_tracks).toEqual([]);
 });
+
+test('global Genius + LRCLIB full-text engines discover songs missed by AI memory and attach 30s preview_url', async () => {
+  process.env.TUNEMIND_TEST_GLOBAL_LYRICS = '1';
+  process.env.GENIUS_ACCESS_TOKEN = 'test-genius-token';
+  try {
+    const ai = jest.spyOn(adapter, 'callGeminiMessagesWithTools').mockResolvedValue({
+      model: 'gemini-3.8-flash',
+      content: [{ type: 'text', text: JSON.stringify({ guesses: [], variants: [], question: 'genre', followup_question: 'Is this Afropop or Bongo Flava?' }) }]
+    });
+    const rpc = jest.fn().mockReturnValue({ abortSignal: async () => ({ data: [] }) });
+    jest.spyOn(graph, 'getGraphDb').mockReturnValue({ rpc } as any);
+    jest.spyOn(catalog, 'searchOpenMusicCatalog').mockResolvedValue({
+      search_type: 'track',
+      tracks: [{
+        title: 'Kuna Kuna (feat. Fathermoh, Savara)',
+        artist: 'Vic West',
+        trackId: 'dz-kuna',
+        durationMs: 210000,
+        previewUrl: 'https://cdns-preview.dzcdn.net/stream/kuna.mp3',
+        deezerUrl: 'https://www.deezer.com/track/555'
+      }]
+    } as any);
+    jest.spyOn(global, 'fetch').mockImplementation(async raw => {
+      const url = new URL(String(raw));
+      if (url.hostname === 'api.genius.com') {
+        return new Response(JSON.stringify({
+          response: {
+            hits: [{
+              result: {
+                title: 'Kuna Kuna',
+                primary_artist: { name: 'Vic West & Fathermoh' },
+                release_date_components: { year: 2022 }
+              }
+            }]
+          }
+        }));
+      }
+      if (url.hostname === 'lrclib.net') {
+        return new Response(JSON.stringify([{
+          trackName: 'Kuna Kuna',
+          artistName: 'Vic West',
+          duration: 210,
+          plainLyrics: 'kuna kuna mambo mengi sana usiku'
+        }]));
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const res = await run({
+      mode_hint: 'lyrics',
+      message: 'kuna kuna mambo mengi sana',
+      detective: { fragment: 'kuna kuna mambo mengi sana' }
+    });
+
+    expect(ai).toHaveBeenCalledTimes(1);
+    expect(res.candidate_tracks).toHaveLength(1);
+    expect(res.candidate_tracks[0].title).toContain('Kuna Kuna');
+    expect(res.candidate_tracks[0].preview_url).toBe('https://cdns-preview.dzcdn.net/stream/kuna.mp3');
+    expect(res.detective_result?.matched_engines).toEqual(expect.arrayContaining(['Genius', 'LRCLIB']));
+    expect(res.detective_result?.followup_question).toContain('Afropop');
+    expect(res.detective_result?.smart_chips?.length).toBeGreaterThanOrEqual(4);
+  } finally {
+    delete process.env.TUNEMIND_TEST_GLOBAL_LYRICS;
+    delete process.env.GENIUS_ACCESS_TOKEN;
+  }
+});
+
+test('conversational voice clue extracts structured clues and returns guided follow-up', async () => {
+  const fakeClueAudio = Buffer.from('B'.repeat(256)).toString('base64');
+  jest.spyOn(adapter, 'callGeminiMessagesWithTools').mockResolvedValue({
+    model: 'gemini-3.8-flash',
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        heard_clue_text: 'It is a Kenyan male singer around 2023',
+        extracted_clues: { country: 'Kenya', vocals: 'Male solo', year: '2023' },
+        guesses: [],
+        question: 'genre',
+        followup_question: 'Got it — Kenyan male artist from around 2023. Was it Afropop, Gengetone, or Gospel?',
+        smart_chips: ['Afropop', 'Gengetone', 'Gospel', 'R&B']
+      })
+    }]
+  });
+  const rpc = jest.fn().mockReturnValue({ abortSignal: async () => ({ data: [] }) });
+  jest.spyOn(graph, 'getGraphDb').mockReturnValue({ rpc } as any);
+
+  const res = await run({
+    mode_hint: 'lyrics',
+    message: '',
+    detective: { clue_audio_base64: fakeClueAudio, clue_audio_mime: 'audio/m4a' }
+  });
+
+  expect(res.detective_result?.heard_clue_text).toBe('It is a Kenyan male singer around 2023');
+  expect(res.detective_result?.extracted_clues).toEqual({ country: 'Kenya', vocals: 'Male solo', year: '2023' });
+  expect(res.detective_result?.followup_question).toContain('Kenyan male artist');
+  expect(res.detective_result?.smart_chips).toEqual(['Afropop', 'Gengetone', 'Gospel', 'R&B']);
+});

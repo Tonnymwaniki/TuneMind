@@ -247,6 +247,11 @@ export interface ChatAgentResponse {
     next_clue?: string;
     heard_lyrics?: string;
     detected_language?: string;
+    followup_question?: string;
+    smart_chips?: string[];
+    matched_engines?: string[];
+    extracted_clues?: Record<string, string>;
+    heard_clue_text?: string;
   };
   google_research?: ResearchAnswer;
   status: 'ok' | 'error';
