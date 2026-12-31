@@ -58,8 +58,14 @@ fun TuneMindPremiumWelcomeDialog(
     onTryForYou: () -> Unit
 ) {
     val theme = LocalAdaptiveTheme.current
+    val isTrialWelcome = billingState.hasActiveTrial && !billingState.hasPaidAccess
     val tierName = if (billingState.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"
     val touchBlocker = remember { MutableInteractionSource() }
+    val trialDays = billingState.trialDaysRemaining.coerceAtLeast(1)
+    val trialVoiceDaily = billingState.dailyVoiceMinutesLimit.coerceAtLeast(3)
+    val trialVoiceTotal = billingState.weeklyVoiceMinutesLimit.coerceAtLeast(12)
+    val trialChatDaily = billingState.dailyAgentLimit.coerceAtLeast(10)
+    val trialChatTotal = billingState.weeklyAgentLimit.coerceAtLeast(45)
 
     BackHandler(onBack = onDismiss)
 
@@ -88,13 +94,11 @@ fun TuneMindPremiumWelcomeDialog(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .clip(CircleShape)
-                        .background(theme.cardSurface)
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+                        .sereneGlassSurface(shape = CircleShape, accentTint = theme.primaryAccent, elevated = true),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
+                        imageVector = if (isTrialWelcome) Icons.Rounded.AutoAwesome else Icons.Rounded.CheckCircle,
                         contentDescription = null,
                         tint = theme.primaryAccent,
                         modifier = Modifier.size(26.dp)
@@ -102,15 +106,28 @@ fun TuneMindPremiumWelcomeDialog(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isTrialWelcome) {
+                        Text(
+                            text = "7-DAY FREE TRIAL · NO CARD NEEDED",
+                            color = theme.primaryAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                    }
                     Text(
-                        text = "Welcome to $tierName",
+                        text = if (isTrialWelcome) "Your 7-Day TuneMind AI Trial is Live" else "Welcome to $tierName",
                         color = theme.primaryText,
-                        fontSize = 28.sp,
-                        lineHeight = 34.sp,
+                        fontSize = 27.sp,
+                        lineHeight = 33.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "All three TuneMind AI features are now unlocked on this account (${billingState.monthlyVoiceMinutesLimit} Voice min · ${billingState.monthlyAgentLimit} Chat queries · ${billingState.monthlyForYouLimit} For You drops/mo).",
+                        text = if (isTrialWelcome) {
+                            "Enjoy all 3 TuneMind AI features free for $trialDays ${if (trialDays == 1) "day" else "days"} — 17 daily For You songs, $trialVoiceDaily min/day AI Voice ($trialVoiceTotal min total), and $trialChatDaily/day Chat & Lyrics ($trialChatTotal total)."
+                        } else {
+                            "All three TuneMind AI features are now unlocked on this account (${billingState.monthlyVoiceMinutesLimit} Voice min · ${billingState.monthlyAgentLimit} Chat queries · 17 daily For You songs)."
+                        },
                         color = theme.secondaryText,
                         fontSize = 14.5.sp,
                         lineHeight = 21.sp
@@ -120,24 +137,26 @@ fun TuneMindPremiumWelcomeDialog(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     StudioHairlineDivider()
                     WelcomeFeatureActionRow(
+                        icon = Icons.Rounded.Explore,
+                        title = "Explore 17 Daily For You Songs",
+                        subtitle = "5 Familiar · 5 Balanced · 5 Explore + 2 World Wildcards curated fresh every day",
+                        onClick = onTryForYou
+                    )
+                    StudioHairlineDivider()
+                    WelcomeFeatureActionRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = "Try Autonomous AI Voice",
-                        subtitle = "Play local phone audio inside TuneMind or open tracks in your preferred player",
+                        subtitle = if (isTrialWelcome) "$trialVoiceDaily min/day ($trialVoiceTotal min across 7 days) — hands-free music companion"
+                        else "Play local phone audio or open tracks in your preferred music player",
                         onClick = onTryVoice
                     )
                     StudioHairlineDivider()
                     WelcomeFeatureActionRow(
                         icon = Icons.Rounded.AutoAwesome,
-                        title = "Open Music Research Chat",
-                        subtitle = "Synced live with Voice — lyrics search, Song Cards, Vault & custom playlists",
+                        title = "Open Music Research & Lyrics Singing",
+                        subtitle = if (isTrialWelcome) "$trialChatDaily/day ($trialChatTotal across 7 days) — sing any song, Idol Pulse & deep research"
+                        else "Synced live with Voice — sing lyrics, Song Cards, Idol Pulse & custom playlists",
                         onClick = onTryChat
-                    )
-                    StudioHairlineDivider()
-                    WelcomeFeatureActionRow(
-                        icon = Icons.Rounded.Explore,
-                        title = "Explore For You & Wildcards",
-                        subtitle = "Daily calibrated drops & 48-hour regional World Chart Wildcards",
-                        onClick = onTryForYou
                     )
                     StudioHairlineDivider()
                 }
@@ -154,7 +173,11 @@ fun TuneMindPremiumWelcomeDialog(
                     contentColor = Color(0xFF0B0B0F)
                 )
             ) {
-                Text("Start exploring", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(
+                    text = if (isTrialWelcome) "Explore my 7-day free trial" else "Start exploring",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp
+                )
             }
         }
     }

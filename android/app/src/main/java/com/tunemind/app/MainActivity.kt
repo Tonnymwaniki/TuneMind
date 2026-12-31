@@ -480,18 +480,24 @@ open class MainActivity : ComponentActivity() {
             authSession.userId,
             billingState.entitlementConfirmed,
             billingState.hasPaidAccess,
+            billingState.hasActiveTrial,
             billingState.tier,
-            billingState.premiumAccessUntilMs
+            billingState.premiumAccessUntilMs,
+            billingState.trialEndsAtMs
         ) {
-            if (authSession.isSupabaseAuthenticated &&
-                billingState.entitlementConfirmed &&
-                billingState.hasPaidAccess &&
-                billingState.premiumAccessUntilMs > 0L
-            ) {
-                val periodKey = "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
-                val welcomedKey = playerPrefs.getString("welcomed_premium_period", null)
-                if (welcomedKey != periodKey) {
-                    showPremiumWelcomeDialog = true
+            if (authSession.isSupabaseAuthenticated && billingState.entitlementConfirmed) {
+                val periodKey = when {
+                    billingState.hasPaidAccess && billingState.premiumAccessUntilMs > 0L ->
+                        "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
+                    billingState.hasActiveTrial && billingState.trialEndsAtMs > 0L ->
+                        "TRIAL_${billingState.trialEndsAtMs}"
+                    else -> null
+                }
+                if (periodKey != null) {
+                    val welcomedKey = playerPrefs.getString("welcomed_premium_period", null)
+                    if (welcomedKey != periodKey) {
+                        showPremiumWelcomeDialog = true
+                    }
                 }
             }
         }
@@ -2725,9 +2731,13 @@ open class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (showPremiumWelcomeDialog && billingState.hasPaidAccess) {
+                if (showPremiumWelcomeDialog && (billingState.hasPaidAccess || billingState.hasActiveTrial)) {
                     val markPremiumWelcomed = {
-                        val periodKey = "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
+                        val periodKey = if (billingState.hasPaidAccess) {
+                            "${billingState.tier.name}_${billingState.premiumAccessUntilMs}"
+                        } else {
+                            "TRIAL_${billingState.trialEndsAtMs}"
+                        }
                         playerPrefs.edit().putString("welcomed_premium_period", periodKey).apply()
                         showPremiumWelcomeDialog = false
                     }

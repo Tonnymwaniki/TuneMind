@@ -33,9 +33,11 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
   test('For You, Wildcard, Chat and Voice require premium when the launch paywall is enabled', async () => {
     const originalSecret = process.env.SUPABASE_JWT_SECRET;
     const originalFlag = process.env.ENFORCE_PRO_PAYWALL;
+    const originalTrialFlag = process.env.FREE_TRIAL_ENABLED;
     const secret = 'test-persistent-premium-gate';
     process.env.SUPABASE_JWT_SECRET = secret;
     process.env.ENFORCE_PRO_PAYWALL = 'true';
+    process.env.FREE_TRIAL_ENABLED = 'false';
     try {
       const app = createApp();
       const userId = randomUUID();
@@ -69,6 +71,8 @@ describe('TuneMind Monetization, Pro/Ultra Tiers, Top-Ups & Cost Protection', ()
       else process.env.SUPABASE_JWT_SECRET = originalSecret;
       if (originalFlag === undefined) delete process.env.ENFORCE_PRO_PAYWALL;
       else process.env.ENFORCE_PRO_PAYWALL = originalFlag;
+      if (originalTrialFlag === undefined) delete process.env.FREE_TRIAL_ENABLED;
+      else process.env.FREE_TRIAL_ENABLED = originalTrialFlag;
     }
   });
 

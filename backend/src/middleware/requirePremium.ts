@@ -1,11 +1,16 @@
 import { Request, Response, NextFunction } from 'express';
 import { validReviewerGrant } from '../domain/billing/ReviewerAccess';
+import { validDiscoveryTrial } from '../domain/billing/DiscoveryTrial';
 import { SubscriptionEntitlementStore } from '../domain/billing/SubscriptionEntitlementStore';
 import { canUseAiWithoutSubscription, isHostedAiTesting, isPremiumAiEnabled } from '../config/premiumLaunch';
 
 export function hasActivePremiumAccess(entitlement: Awaited<ReturnType<typeof SubscriptionEntitlementStore.getEntitlement>>): boolean {
   if (entitlement.effectiveTier === 'ULTRA' && entitlement.hasUltraAccess &&
       validReviewerGrant(entitlement.userId, entitlement.reviewerGrant)) return true;
+  if (entitlement.billingSource === 'discovery_trial' &&
+      entitlement.verificationMode === 'discovery_trial_verified' &&
+      entitlement.isTrial && entitlement.hasProAccess &&
+      validDiscoveryTrial(entitlement.userId, entitlement.discoveryTrial)) return true;
   return entitlement.billingSource === 'google_play' &&
     entitlement.verificationMode === 'google_play_v2_verified' &&
     !entitlement.isTrial && entitlement.hasProAccess &&
@@ -45,7 +50,8 @@ export async function requirePremium(req: Request, res: Response, next: NextFunc
     return;
   }
   try {
-    const entitlement = await SubscriptionEntitlementStore.getEntitlement(req.authUser.id);
+    const rawDeviceId = req.header('x-tunemind-device-id') || undefined;
+    const entitlement = await SubscriptionEntitlementStore.getEntitlement(req.authUser.id, { rawDeviceId });
     if (!hasActivePremiumAccess(entitlement)) {
       res.status(402).json({
         status: 'upgrade_required',

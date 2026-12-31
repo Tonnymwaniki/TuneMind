@@ -1,5 +1,14 @@
 import crypto from 'crypto';
 import { activeReviewerGrant, ReviewerGrant, validReviewerGrant } from './ReviewerAccess';
+import {
+  DISCOVERY_TRIAL_DAYS,
+  DISCOVERY_TRIAL_LIMITS,
+  DiscoveryTrialGrant,
+  isDiscoveryTrialEnabled,
+  resolveOrClaimDiscoveryTrial,
+  trialDaysRemainingFromEnd,
+  validDiscoveryTrial,
+} from './DiscoveryTrial';
 import fs from 'fs';
 import path from 'path';
 import { getSupabaseAdminClient } from '../../config/supabase';
@@ -67,6 +76,7 @@ export interface BoostWalletBalance {
 
 export interface UserEntitlementSnapshot {
   reviewerGrant?: ReviewerGrant | null;
+  discoveryTrial?: DiscoveryTrialGrant | null;
   effectiveTier?: SubscriptionTier;
   userId: string;
   paywallEnforced: boolean;
@@ -77,7 +87,7 @@ export interface UserEntitlementSnapshot {
   hasUltraAccess: boolean;
   isTrial: boolean;
   planId: SubscriptionPlanId | null;
-  billingSource: 'google_play' | 'none';
+  billingSource: 'google_play' | 'discovery_trial' | 'none';
   playPurchasesEnabled: boolean;
   trialEndsAtMs: number | null;
   currentPeriodEndMs: number | null;
@@ -446,7 +456,10 @@ export class SubscriptionEntitlementStore {
     return true;
   }
 
-  public static async getEntitlement(userId: string): Promise<UserEntitlementSnapshot> {
+  public static async getEntitlement(
+    userId: string,
+    options?: { rawDeviceId?: string | null; autoClaimTrial?: boolean }
+  ): Promise<UserEntitlementSnapshot> {
     const cleanId = this.normalizeUserId(userId);
     const play = this.isDurableBilling() ? await activePlaySubscription(cleanId) : null;
     // Keep tier, plan, expiry and renewal strictly about Play for old clients and revenue reporting.
@@ -458,26 +471,71 @@ export class SubscriptionEntitlementStore {
 
     const reviewerGrant = this.isDurableBilling() && paidTier !== 'ULTRA'
       ? await activeReviewerGrant(cleanId) : null;
-    const effectiveTier = reviewerGrant ? 'ULTRA' : paidTier;
-    const limits = this.resolveLimitsForTier(effectiveTier);
+
+    // 7-Day No-Card Discovery Trial for all new & existing non-subscribed accounts when paywall is active
+    const discoveryTrial =
+      paidTier === 'FREE' &&
+      !reviewerGrant &&
+      this.isPaywallEnforced() &&
+      !canUseAiWithoutSubscription() &&
+      isDiscoveryTrialEnabled()
+        ? await resolveOrClaimDiscoveryTrial(cleanId, {
+            rawDeviceId: options?.rawDeviceId,
+            autoClaim: options?.autoClaimTrial !== false,
+          })
+        : null;
+    const trialActive = validDiscoveryTrial(cleanId, discoveryTrial);
+
+    const effectiveTier: SubscriptionTier = reviewerGrant
+      ? 'ULTRA'
+      : paidTier !== 'FREE'
+      ? paidTier
+      : trialActive
+      ? 'PRO'
+      : 'FREE';
+
+    const limits = trialActive
+      ? {
+          dailyAgentLimit: DISCOVERY_TRIAL_LIMITS.dailyAgentLimit,
+          weeklyAgentLimit: DISCOVERY_TRIAL_LIMITS.weeklyAgentLimit,
+          monthlyAgentLimit: DISCOVERY_TRIAL_LIMITS.monthlyAgentLimit,
+          dailyVoiceMinutesLimit: DISCOVERY_TRIAL_LIMITS.dailyVoiceMinutesLimit,
+          weeklyVoiceMinutesLimit: DISCOVERY_TRIAL_LIMITS.weeklyVoiceMinutesLimit,
+          monthlyVoiceMinutesLimit: DISCOVERY_TRIAL_LIMITS.monthlyVoiceMinutesLimit,
+          maxContinuousVoiceMinutes: DISCOVERY_TRIAL_LIMITS.maxContinuousVoiceMinutes,
+          monthlyDeepResearchLimit: DISCOVERY_TRIAL_LIMITS.monthlyDeepResearchLimit,
+          dailyForYouLimit: DISCOVERY_TRIAL_LIMITS.dailyForYouLimit,
+          monthlyForYouLimit: DISCOVERY_TRIAL_LIMITS.monthlyForYouLimit,
+        }
+      : this.resolveLimitsForTier(effectiveTier);
+
+    const trialEndsAtMs = trialActive && discoveryTrial ? discoveryTrial.endsAtMs : null;
+    const trialDaysRemaining = trialActive ? trialDaysRemainingFromEnd(trialEndsAtMs) : 0;
+
     return {
       userId: cleanId,
-      reviewerGrant, effectiveTier,
+      reviewerGrant,
+      discoveryTrial: trialActive ? discoveryTrial : null,
+      effectiveTier,
       paywallEnforced: this.isPaywallEnforced(),
       premiumAiEnabled: isPremiumAiEnabled(),
       aiOpenAccess: canUseAiWithoutSubscription(),
       tier: paidTier,
       hasProAccess: effectiveTier === 'PRO' || effectiveTier === 'ULTRA',
       hasUltraAccess: effectiveTier === 'ULTRA',
-      isTrial: false,
+      isTrial: trialActive,
       planId: play?.product ?? null,
-      billingSource: play ? 'google_play' : 'none',
+      billingSource: play ? 'google_play' : trialActive ? 'discovery_trial' : 'none',
       playPurchasesEnabled: arePlayPurchasesEnabled() && playConfigured(),
-      trialEndsAtMs: null,
-      currentPeriodEndMs: play?.expiry ?? null,
-      trialDaysRemaining: 0,
+      trialEndsAtMs,
+      currentPeriodEndMs: play?.expiry ?? trialEndsAtMs,
+      trialDaysRemaining,
       autoRenewing: play?.renew ?? false,
-      verificationMode: play ? 'google_play_v2_verified' : 'none',
+      verificationMode: play
+        ? 'google_play_v2_verified'
+        : trialActive
+        ? 'discovery_trial_verified'
+        : 'none',
       dailyAgentLimit: limits.dailyAgentLimit,
       dailyAgentUsed: usage.agentDailyUsed,
       dailyAgentRemaining: Math.max(0, limits.dailyAgentLimit - usage.agentDailyUsed),
@@ -502,7 +560,7 @@ export class SubscriptionEntitlementStore {
       monthlyForYouLimit: limits.monthlyForYouLimit,
       monthlyForYouUsed: usage.forYouMonthlyUsed,
       boostWallet,
-      freeForYouDailyPicks: 0,
+      freeForYouDailyPicks: trialActive ? DISCOVERY_TRIAL_LIMITS.songsPerDailyDrop : 0,
       usdToKesRate: USD_TO_KES_RATE,
       updatedAtMs: play?.checked ?? Date.now(),
     };
@@ -598,7 +656,13 @@ export class SubscriptionEntitlementStore {
         allowed: false,
         entitlement: ent,
         code: 'PRO_FAIR_USE_REACHED',
-        message: 'You reached your current AI allowance. Upgrade to Ultra, add a Boost Pack, or wait for your next reset.',
+        message: ent.isTrial
+          ? feature === 'voice' || feature === 'voice_sec'
+            ? `You've used today's Free Trial Voice allowance (${ent.dailyVoiceMinutesLimit} min/day · ${ent.weeklyVoiceMinutesLimit} min across ${DISCOVERY_TRIAL_DAYS} days). Resets tomorrow, or subscribe to TuneMind Pro/Ultra to keep going right now.`
+            : feature === 'for_you'
+            ? `You've already unlocked today's 17 For You songs! Your next fresh 17-song drop arrives tomorrow.`
+            : `You've used today's Free Trial Chat & Lyrics allowance (${ent.dailyAgentLimit}/day · ${ent.weeklyAgentLimit} across ${DISCOVERY_TRIAL_DAYS} days). Resets tomorrow, or subscribe to TuneMind Pro/Ultra to keep going.`
+          : 'You reached your current AI allowance. Upgrade to Ultra, add a Boost Pack, or wait for your next reset.',
       };
     }
     const usage = this.getUsageBucket(cleanId);

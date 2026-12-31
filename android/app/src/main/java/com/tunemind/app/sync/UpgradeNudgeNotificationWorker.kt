@@ -81,12 +81,46 @@ class UpgradeNudgeNotificationWorker(
             val isQuiet = VaultDigestPlanner.isWithinQuietHours(hourOfDay)
 
             val billingState = TuneMindBillingManager.getInstance(ctx).refreshEntitlementFromBackend()
-            if (!billingState.hasConfirmedPaywall || !billingState.playPurchasesEnabled) return Result.success()
+            if (!billingState.hasConfirmedPaywall) return Result.success()
+
+            // 1. Notify all existing & new users when their 7-Day Free Discovery Trial unlocks (once per trial)
+            if (billingState.hasActiveTrial && !billingState.hasPaidAccess && !isQuiet) {
+                val trialKey = billingState.trialEndsAtMs.toString()
+                val notifiedUnlock = prefs.getString(KEY_NOTIFIED_TRIAL_UNLOCK, null)
+                if (notifiedUnlock != trialKey) {
+                    postUpgradeNotification(
+                        ctx = ctx,
+                        notificationId = NOTIF_ID_TRIAL_UNLOCK,
+                        focusTopUps = false,
+                        openPricing = false,
+                        title = "Your 7-Day Free TuneMind AI Trial is live",
+                        body = "No card needed — enjoy 17 daily For You songs, AI Voice & Lyrics Singing free for 7 days. Tap to open TuneMind."
+                    )
+                    prefs.edit().putString(KEY_NOTIFIED_TRIAL_UNLOCK, trialKey).apply()
+                    return Result.success()
+                }
+                // 2. Final 24-hour gentle reminder before the 7-day trial ends
+                val notifiedEnding = prefs.getString(KEY_NOTIFIED_TRIAL_ENDING, null)
+                if (billingState.trialDaysRemaining <= 1 && notifiedEnding != trialKey) {
+                    postUpgradeNotification(
+                        ctx = ctx,
+                        notificationId = NOTIF_ID_TRIAL_ENDING,
+                        focusTopUps = false,
+                        openPricing = true,
+                        title = "1 day left on your TuneMind AI Free Trial",
+                        body = "Keep your 17 daily For You songs, AI Voice & Lyrics Studio — subscribe to TuneMind Pro or Ultra anytime."
+                    )
+                    prefs.edit().putString(KEY_NOTIFIED_TRIAL_ENDING, trialKey).apply()
+                    return Result.success()
+                }
+            }
+
+            if (!billingState.playPurchasesEnabled) return Result.success()
             val lastFreeSentAt = prefs.getLong(KEY_LAST_FREE_NUDGE_MS, 0L)
             val lastBoostSentAt = prefs.getLong(KEY_LAST_BOOST_NUDGE_MS, 0L)
 
             if (UpgradeNudgePlanner.shouldSendBoostNudge(
-                    hasActivePremium = billingState.hasActivePremiumAccess,
+                    hasActivePremium = billingState.hasPaidAccess,
                     isNearDailyLimit = billingState.isNearDailyLimit,
                     hasAnyBoostBalance = billingState.hasAnyBoostBalance,
                     isQuietHours = isQuiet,
@@ -98,8 +132,9 @@ class UpgradeNudgeNotificationWorker(
                     ctx = ctx,
                     notificationId = NOTIF_ID_BOOST,
                     focusTopUps = true,
+                    openPricing = true,
                     title = "Close to today's AI limit",
-                    body = "Keep going seamlessly — add a +15 Voice or Research Boost (KSh 99)."
+                    body = "Keep going seamlessly — add a Voice or Chat Boost pack."
                 )
                 prefs.edit().putLong(KEY_LAST_BOOST_NUDGE_MS, nowMs).apply()
                 return Result.success()
@@ -121,8 +156,9 @@ class UpgradeNudgeNotificationWorker(
                     ctx = ctx,
                     notificationId = NOTIF_ID_UPGRADE,
                     focusTopUps = false,
+                    openPricing = true,
                     title = "Your listening profile is ready for TuneMind AI",
-                    body = "Unlock Live Voice DJ, AI Research & Daily For You Drops — Pro from KSh 249."
+                    body = "Unlock Live AI Voice, Lyrics Singing & 17 Daily For You songs with TuneMind Pro & Ultra."
                 )
                 prefs.edit().putLong(KEY_LAST_FREE_NUDGE_MS, nowMs).apply()
             }
@@ -137,6 +173,7 @@ class UpgradeNudgeNotificationWorker(
         ctx: Context,
         notificationId: Int,
         focusTopUps: Boolean,
+        openPricing: Boolean = true,
         title: String,
         body: String
     ) {
@@ -147,16 +184,18 @@ class UpgradeNudgeNotificationWorker(
                 "TuneMind Plans & Boost Alerts",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Optional upgrade offers and low AI allowance alerts"
+                description = "Optional upgrade offers, 7-day free trial updates and AI allowance alerts"
             }
             nm.createNotificationChannel(channel)
         }
 
         val intent = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_OPEN_PRICING_SCREEN, true)
-            putExtra(EXTRA_OPEN_TOPUP_TAB, focusTopUps)
-            putExtra(EXTRA_PRICING_REASON, body)
+            if (openPricing) {
+                putExtra(EXTRA_OPEN_PRICING_SCREEN, true)
+                putExtra(EXTRA_OPEN_TOPUP_TAB, focusTopUps)
+                putExtra(EXTRA_PRICING_REASON, body)
+            }
         }
         val pi = PendingIntent.getActivity(
             ctx,
@@ -182,9 +221,13 @@ class UpgradeNudgeNotificationWorker(
         private const val PREFS_NAME = "tunemind_upgrade_nudges_v1"
         private const val KEY_LAST_FREE_NUDGE_MS = "last_free_upgrade_nudge_ms"
         private const val KEY_LAST_BOOST_NUDGE_MS = "last_boost_nudge_ms"
+        private const val KEY_NOTIFIED_TRIAL_UNLOCK = "notified_trial_unlock_key"
+        private const val KEY_NOTIFIED_TRIAL_ENDING = "notified_trial_ending_key"
         private const val CHANNEL_ID = "tunemind_plans_v1"
         private const val NOTIF_ID_UPGRADE = 4501
         private const val NOTIF_ID_BOOST = 4502
+        private const val NOTIF_ID_TRIAL_UNLOCK = 4503
+        private const val NOTIF_ID_TRIAL_ENDING = 4504
 
         const val EXTRA_OPEN_PRICING_SCREEN = "tunemind_extra_open_pricing"
         const val EXTRA_OPEN_TOPUP_TAB = "tunemind_extra_open_topups"

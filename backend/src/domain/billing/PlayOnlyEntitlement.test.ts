@@ -14,7 +14,8 @@ test.each([
   ['verified Pro', 'tunemind_pro', true, 60000, 'PRO'],
   ['verified Ultra', 'tunemind_ultra', true, 60000, 'ULTRA'],
 ] as const)('%s uses only Play purchase data', async (_, product, acknowledged, delta, tier) => {
-  process.env = { ...original, NODE_ENV: 'production', GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '{}',
+  process.env = { ...original, NODE_ENV: 'production', FREE_TRIAL_ENABLED: 'false',
+    GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '{}',
     GOOGLE_PLAY_TOKEN_ENCRYPTION_KEY: '31'.repeat(32), TUNEMIND_PLAY_PURCHASES_APPROVED: 'true' };
   const now = new Date().toISOString();
   const from = jest.fn((table: string) => {

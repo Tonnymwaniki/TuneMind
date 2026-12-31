@@ -78,6 +78,7 @@ internal fun PremiumAccessPage(
     var refreshFeedback by remember { mutableStateOf<String?>(null) }
 
     val isSubscribed = billingState.hasPaidAccess
+    val isActiveTrial = billingState.hasActiveTrial && !isSubscribed
     val isUltra = isSubscribed && billingState.tier == TuneMindTier.ULTRA
     val isPro = isSubscribed && billingState.tier == TuneMindTier.PRO
 
@@ -105,6 +106,7 @@ internal fun PremiumAccessPage(
     val headline = when {
         !signedIn -> "Sign in to unlock TuneMind AI"
         billingState.hasReviewerAccess -> "Complimentary Ultra access"
+        isActiveTrial -> "7-Day Free Trial active"
         isUltra -> "You're on TuneMind Ultra"
         isPro -> "Upgrade for more AI usage"
         !billingState.premiumAiEnabled -> "TuneMind AI is opening soon"
@@ -112,8 +114,9 @@ internal fun PremiumAccessPage(
     }
 
     val subtitle = when {
-        !signedIn -> "Sign in to link your subscription to your TuneMind account."
+        !signedIn -> "Sign in to start your 7-day free trial — no card needed."
         billingState.hasReviewerAccess -> "Reviewer access expires automatically. Google Play subscriptions are separate."
+        isActiveTrial -> "${billingState.trialDaysRemaining} ${if (billingState.trialDaysRemaining == 1) "day" else "days"} remaining · Subscribe anytime to keep 17 daily For You songs and unlock full monthly AI limits."
         isPro -> "Switch to Ultra anytime for 2.4× more monthly Voice minutes and Research Chat."
         isUltra -> "Your account has full access to our highest monthly AI allowance."
         else -> "Listening stats, Song Cards, Vault & Wraps stay free forever."
@@ -136,6 +139,8 @@ internal fun PremiumAccessPage(
                                     updated.hasReviewerAccess -> "Complimentary Ultra reviewer access is active."
                                     updated.hasPaidAccess ->
                                         "${if (updated.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"} is active."
+                                    updated.hasActiveTrial ->
+                                        "7-Day Free Trial active (${updated.trialDaysRemaining} ${if (updated.trialDaysRemaining == 1) "day" else "days"} left)."
                                     else -> "No active membership found yet."
                                 }
                             } finally {
@@ -175,6 +180,7 @@ internal fun PremiumAccessPage(
                 val badgeText = when {
                     isUltra -> "ULTRA ACTIVE"
                     isPro -> "PRO ACTIVE"
+                    isActiveTrial -> "FREE TRIAL · ${billingState.trialDaysRemaining}D LEFT"
                     else -> "TUNEMIND AI"
                 }
                 Row(
@@ -226,13 +232,43 @@ internal fun PremiumAccessPage(
                 }
             }
 
+            // Active 7-Day No-Card Discovery Trial Allowance Card
+            if (isActiveTrial) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sereneGlassSurface(shape = RoundedCornerShape(16.dp), accentTint = theme.primaryAccent, elevated = true)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "FREE TRIAL ALLOWANCE · NO CARD REQUIRED",
+                        color = theme.primaryAccent,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = "17 For You songs every day  ·  ${billingState.dailyVoiceMinutesUsed}/${billingState.dailyVoiceMinutesLimit} min Voice today  ·  ${billingState.dailyAgentUsed}/${billingState.dailyAgentLimit} Chat & Lyrics today",
+                        color = theme.primaryText,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "7-day totals: ${billingState.weeklyVoiceMinutesLimit} Voice min · ${billingState.weeklyAgentLimit} Chat & Lyrics · 119 curated For You songs.",
+                        color = theme.secondaryText,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+
             // 2. Concise Feature Highlights (3 crisp rows, zero wall-of-text)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(theme.cardSurface.copy(alpha = 0.55f))
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    .sereneGlassSurface(shape = RoundedCornerShape(16.dp), accentTint = theme.primaryAccent, elevated = false)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -271,6 +307,7 @@ internal fun PremiumAccessPage(
                     val isPlanUltra = plan.tier == TuneMindTier.ULTRA
                     val badge = when {
                         isCurrent -> "Current plan"
+                        plan.hasFreeTrialOffer && !plan.trialOfferLabel.isNullOrBlank() -> plan.trialOfferLabel
                         isPlanUltra -> "2.4× more usage"
                         else -> "Popular"
                     }
@@ -328,6 +365,8 @@ internal fun PremiumAccessPage(
                         else "Upgrade to TuneMind Ultra"
                     isUltra && selectedPlan.tier == TuneMindTier.PRO ->
                         "Switch to Pro next cycle"
+                    selectedPlan.isPlayProductReady && selectedPlan.hasFreeTrialOffer ->
+                        "Start ${selectedPlan.trialOfferLabel ?: "Free Trial"} · then ${selectedPlan.formattedPrice}/mo"
                     selectedPlan.isPlayProductReady ->
                         "Continue with ${selectedPlan.title.removePrefix("TuneMind ")} · ${selectedPlan.formattedPrice}/mo"
                     else -> "Subscribe to ${selectedPlan.title}"
@@ -374,6 +413,8 @@ internal fun PremiumAccessPage(
                         "Upgrades immediately with prorated billing in Google Play. Cancel anytime."
                     isUltra && selectedPlan.tier == TuneMindTier.PRO ->
                         "Takes effect on your next renewal date in Google Play."
+                    selectedPlan.hasFreeTrialOffer && selectedPlan.isPlayProductReady ->
+                        "${selectedPlan.trialOfferLabel ?: "Free trial"} via Google Play, then ${selectedPlan.formattedPrice}/mo. Cancel anytime in Play Store."
                     else ->
                         "Renews monthly via Google Play. Cancel anytime in Play Store."
                 }

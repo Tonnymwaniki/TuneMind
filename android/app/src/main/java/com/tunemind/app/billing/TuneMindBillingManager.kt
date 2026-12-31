@@ -60,6 +60,7 @@ data class PlayPlanUiModel(
     val researchAllowanceSummary: String,
     val forYouAllowanceSummary: String,
     val hasFreeTrialOffer: Boolean = false,
+    val trialOfferLabel: String? = null,
     val isPlayProductReady: Boolean = false
 )
 
@@ -87,6 +88,7 @@ data class BillingUiState(
     val isTrial: Boolean = false,
     val activePlanId: String? = null,
     val billingSource: String = "none",
+    val trialEndsAtMs: Long = 0L,
     val trialDaysRemaining: Int = 0,
     val dailyAgentLimit: Int = 0,
     val dailyAgentUsed: Int = 0,
@@ -136,10 +138,14 @@ data class BillingUiState(
 
     val hasReviewerAccess: Boolean
         get() = entitlementConfirmed && reviewer?.activeFor(entitlementOwner) == true
+    val hasActiveTrial: Boolean
+        get() = entitlementConfirmed && isTrial && billingSource == "discovery_trial" &&
+            trialDaysRemaining > 0 && trialEndsAtMs > System.currentTimeMillis()
     val hasActivePremiumAccess: Boolean
-        get() = hasPaidAccess || hasReviewerAccess
+        get() = hasPaidAccess || hasReviewerAccess || hasActiveTrial
     val hasPaidAccess: Boolean
         get() = hasProAccess && tier != TuneMindTier.FREE &&
+            billingSource == "google_play" &&
             premiumAccessUntilMs > System.currentTimeMillis()
 
     val hasConfirmedPaywall: Boolean
@@ -435,8 +441,23 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             PRODUCT_ULTRA_MONTHLY -> "ultra-monthly"
             else -> return null
         }
-        return subscriptionOfferDetails.orEmpty().firstOrNull { offer ->
-            offer.basePlanId == basePlan && offer.offerId == null &&
+        val matchingOffers = subscriptionOfferDetails.orEmpty().filter { it.basePlanId == basePlan }
+        // 1. Prefer an eligible Google Play Free Trial offer (0-price intro phase -> P1M recurring) when configured in Play Console
+        val playTrialOffer = matchingOffers.firstOrNull { offer ->
+            val phases = offer.pricingPhases.pricingPhaseList
+            phases.size >= 2 &&
+                phases.first().priceAmountMicros == 0L &&
+                phases.last().let {
+                    it.billingPeriod == "P1M" &&
+                        it.recurrenceMode == ProductDetails.RecurrenceMode.INFINITE_RECURRING &&
+                        it.priceAmountMicros > 0L
+                }
+        }
+        if (playTrialOffer != null) return playTrialOffer
+
+        // 2. Fallback to the standard monthly base plan
+        return matchingOffers.firstOrNull { offer ->
+            offer.offerId == null &&
                 offer.pricingPhases.pricingPhaseList.singleOrNull()?.let {
                     it.billingPeriod == "P1M" &&
                         it.recurrenceMode == ProductDetails.RecurrenceMode.INFINITE_RECURRING &&
@@ -445,10 +466,27 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }
     }
 
+    private fun formatPlayTrialPeriod(isoPeriod: String): String = when (isoPeriod.uppercase(Locale.US)) {
+        "P7D", "P1W" -> "7 days free"
+        "P14D", "P2W" -> "14 days free"
+        "P3D" -> "3 days free"
+        else -> "Free trial"
+    }
+
     private fun buildPlansFromPlayDetails(details: Map<String, ProductDetails>): List<PlayPlanUiModel> =
         defaultFallbackPlans().map { plan ->
-            val phase = details[plan.productId]?.monthlyOffer()?.pricingPhases?.pricingPhaseList?.singleOrNull()
-            plan.copy(formattedPrice = phase?.formattedPrice ?: plan.formattedPrice, isPlayProductReady = phase != null)
+            val offer = details[plan.productId]?.monthlyOffer()
+            val phases = offer?.pricingPhases?.pricingPhaseList.orEmpty()
+            val recurringPhase = phases.lastOrNull { it.priceAmountMicros > 0L }
+            val freePhase = phases.firstOrNull { it.priceAmountMicros == 0L }
+            val hasTrial = freePhase != null && recurringPhase != null
+            val trialLabel = if (hasTrial) formatPlayTrialPeriod(freePhase!!.billingPeriod) else null
+            plan.copy(
+                formattedPrice = recurringPhase?.formattedPrice ?: plan.formattedPrice,
+                hasFreeTrialOffer = hasTrial,
+                trialOfferLabel = trialLabel,
+                isPlayProductReady = recurringPhase != null
+            )
         }
 
     fun launchSubscriptionPurchase(activity: Activity, productId: String) {
@@ -750,6 +788,19 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
 
     private val refreshSequence = java.util.concurrent.atomic.AtomicLong()
 
+    private fun computeHashedDeviceId(): String? {
+        return runCatching {
+            val raw = android.provider.Settings.Secure.getString(
+                appContext.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID
+            )?.trim().orEmpty()
+            if (raw.length < 4) return null
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("tunemind:android:$raw".toByteArray(Charsets.UTF_8))
+            digest.joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
     suspend fun refreshEntitlementFromBackend(): BillingUiState = withContext(Dispatchers.IO) {
         val generation = refreshSequence.incrementAndGet()
         var accepted = false
@@ -764,6 +815,9 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             val accessToken = authMgr.ensureFreshAccessToken()
             if (accessToken.isBlank() || authMgr.sessionFlow.value.userId != authSession.userId) return@withContext _state.value
             reqBuilder.header("Authorization", "Bearer $accessToken")
+            computeHashedDeviceId()?.let { devHash ->
+                reqBuilder.header("X-TuneMind-Device-Id", devHash)
+            }
 
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 Log.d(TAG, "Entitlement request returned HTTP ${resp.code}")
@@ -805,6 +859,12 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val verifiedPlay = entJson.optString("billingSource") == "google_play" &&
             entJson.optString("verificationMode") == "google_play_v2_verified" &&
             entJson.optLong("currentPeriodEndMs") > System.currentTimeMillis()
+        val trialEnds = entJson.optLong("trialEndsAtMs", 0L)
+        val verifiedTrial = !verifiedPlay &&
+            entJson.optBoolean("isTrial", false) &&
+            entJson.optString("billingSource") == "discovery_trial" &&
+            entJson.optString("verificationMode") == "discovery_trial_verified" &&
+            trialEnds > System.currentTimeMillis()
         val tierStr = entJson.optString("tier", "FREE").uppercase(Locale.US)
         val tier = if (!verifiedPlay) TuneMindTier.FREE else when (tierStr) {
             "ULTRA" -> TuneMindTier.ULTRA
@@ -820,17 +880,22 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 },
                 tier = tier,
                 playPurchasesEnabled = entJson.optBoolean("playPurchasesEnabled", false),
-                billingSource = if (verifiedPlay) "google_play" else "none",
+                billingSource = when {
+                    verifiedPlay -> "google_play"
+                    verifiedTrial -> "discovery_trial"
+                    else -> "none"
+                },
                 premiumAiEnabled = entJson.optBoolean("premiumAiEnabled", false),
                 aiOpenAccess = entJson.optBoolean("aiOpenAccess",
                     com.tunemind.app.BuildConfig.DEBUG && com.tunemind.app.BuildConfig.TUNEMIND_USB_BACKEND),
                 paywallEnforced = entJson.optBoolean("paywallEnforced", true),
                 entitlementConfirmed = true,
-                hasProAccess = tier != TuneMindTier.FREE,
+                hasProAccess = tier != TuneMindTier.FREE || verifiedTrial,
                 hasUltraAccess = tier == TuneMindTier.ULTRA,
-                isTrial = false,
+                isTrial = verifiedTrial,
                 activePlanId = entJson.optString("planId", "").takeIf { it.isNotBlank() && it != "null" },
-                trialDaysRemaining = 0,
+                trialEndsAtMs = if (verifiedTrial) trialEnds else 0L,
+                trialDaysRemaining = if (verifiedTrial) entJson.optInt("trialDaysRemaining", 0).coerceAtLeast(1) else 0,
                 dailyAgentLimit = entJson.optInt("dailyAgentLimit", 0),
                 dailyAgentUsed = entJson.optInt("dailyAgentUsed", 0),
                 dailyAgentRemaining = entJson.optInt("dailyAgentRemaining", 0),
@@ -859,9 +924,13 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 boostDeepResearchRemaining = boostJson?.optInt("deepResearchRemaining", 0) ?: 0,
                 boostForYouRemaining = boostJson?.optInt("forYouRemaining", 0) ?: 0,
                 boostExpiresAtMs = boostJson?.optLong("expiresAtMs", 0L) ?: 0L,
-                freeForYouDailyPicks = 0,
+                freeForYouDailyPicks = if (verifiedTrial) entJson.optInt("freeForYouDailyPicks", 17) else 0,
                 usdToKesRate = entJson.optDouble("usdToKesRate", 130.15),
-                premiumAccessUntilMs = if (tier == TuneMindTier.FREE) 0L else entJson.optLong("currentPeriodEndMs"),
+                premiumAccessUntilMs = when {
+                    verifiedPlay -> entJson.optLong("currentPeriodEndMs")
+                    verifiedTrial -> trialEnds
+                    else -> 0L
+                },
                 autoRenewing = entJson.optBoolean("autoRenewing", false)
             )
         }
@@ -889,6 +958,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 put("paywallEnforced", s.paywallEnforced)
                 put("hasProAccess", s.hasProAccess)
                 put("hasUltraAccess", s.hasUltraAccess)
+                put("isTrial", s.isTrial)
+                put("trialEndsAtMs", s.trialEndsAtMs)
+                put("trialDaysRemaining", s.trialDaysRemaining)
+                put("freeForYouDailyPicks", s.freeForYouDailyPicks)
                 put("planId", s.activePlanId ?: "")
                 put("dailyAgentLimit", s.dailyAgentLimit)
                 put("dailyAgentUsed", s.dailyAgentUsed)
@@ -932,15 +1005,27 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             val obj = JSONObject(raw)
             val tierStr = obj.optString("tier", "FREE")
             val tier = runCatching { TuneMindTier.valueOf(tierStr) }.getOrDefault(TuneMindTier.FREE)
-            if (tier != TuneMindTier.FREE && (obj.optString("billingSource") != "google_play" ||
+            val cachedSource = obj.optString("billingSource", "none")
+            val cachedTrialEnds = obj.optLong("trialEndsAtMs", 0L)
+            val cachedTrialActive = obj.optBoolean("isTrial", false) &&
+                cachedSource == "discovery_trial" &&
+                cachedTrialEnds > System.currentTimeMillis()
+            if (tier != TuneMindTier.FREE && (cachedSource != "google_play" ||
                     obj.optLong("premiumAccessUntilMs") <= System.currentTimeMillis())) return BillingUiState()
             BillingUiState(
-                billingSource = if (tier == TuneMindTier.FREE) "none" else "google_play",
+                billingSource = when {
+                    tier != TuneMindTier.FREE -> "google_play"
+                    cachedTrialActive -> "discovery_trial"
+                    else -> "none"
+                },
                 tier = tier,
                 paywallEnforced = obj.optBoolean("paywallEnforced", true),
-                hasProAccess = tier != TuneMindTier.FREE,
+                hasProAccess = tier != TuneMindTier.FREE || cachedTrialActive,
                 hasUltraAccess = tier == TuneMindTier.ULTRA,
-                isTrial = false,
+                isTrial = cachedTrialActive,
+                trialEndsAtMs = if (cachedTrialActive) cachedTrialEnds else 0L,
+                trialDaysRemaining = if (cachedTrialActive) obj.optInt("trialDaysRemaining", 1).coerceAtLeast(1) else 0,
+                freeForYouDailyPicks = if (cachedTrialActive) obj.optInt("freeForYouDailyPicks", 17) else 0,
                 activePlanId = obj.optString("planId", "").takeIf { it.isNotBlank() },
                 dailyAgentLimit = obj.optInt("dailyAgentLimit", 0),
                 dailyAgentUsed = obj.optInt("dailyAgentUsed", 0),

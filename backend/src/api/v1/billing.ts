@@ -3,6 +3,7 @@ import { snapshot } from '../../domain/analytics/product';
 import { z } from 'zod';
 import { requireAuth } from '../../middleware/authMiddleware';
 import { SubscriptionEntitlementStore, TUNEMIND_BILLING_PLANS, TUNEMIND_PLAY_BOOST_PACKS } from '../../domain/billing/SubscriptionEntitlementStore';
+import { DISCOVERY_TRIAL_DAYS, DISCOVERY_TRIAL_LIMITS, isDiscoveryTrialEnabled } from '../../domain/billing/DiscoveryTrial';
 import { arePlayPurchasesEnabled, isPremiumAiEnabled } from '../../config/premiumLaunch';
 import {
   authenticatePlayPush, PLAY_PACKAGE, playConfigured, preparePlayAccount, reconcileDuePlayPurchases, syncPlayPurchase, verifyPlayBoostPurchase,
@@ -16,12 +17,31 @@ const purchaseToken = z.string().trim().min(16).max(4096);
 router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 router.get('/plans', (_req, res) => {
   const enabled = arePlayPurchasesEnabled() && playConfigured();
-  res.json({ status: 'ok', billingProvider: 'google_play', premiumAiEnabled: isPremiumAiEnabled(), playPurchasesEnabled: enabled,
-    trialDays: 0, plans: enabled ? TUNEMIND_BILLING_PLANS : [], boostPacks: enabled ? TUNEMIND_PLAY_BOOST_PACKS : [] });
+  const trialEnabled = isDiscoveryTrialEnabled();
+  res.json({
+    status: 'ok',
+    billingProvider: 'google_play',
+    premiumAiEnabled: isPremiumAiEnabled(),
+    playPurchasesEnabled: enabled,
+    trialDays: trialEnabled ? DISCOVERY_TRIAL_DAYS : 0,
+    trialAllowances: trialEnabled
+      ? {
+          days: DISCOVERY_TRIAL_LIMITS.days,
+          dailyVoiceMinutes: DISCOVERY_TRIAL_LIMITS.dailyVoiceMinutesLimit,
+          totalVoiceMinutes: DISCOVERY_TRIAL_LIMITS.weeklyVoiceMinutesLimit,
+          dailyChatRequests: DISCOVERY_TRIAL_LIMITS.dailyAgentLimit,
+          totalChatRequests: DISCOVERY_TRIAL_LIMITS.weeklyAgentLimit,
+          dailyForYouSongs: DISCOVERY_TRIAL_LIMITS.songsPerDailyDrop,
+        }
+      : null,
+    plans: enabled ? TUNEMIND_BILLING_PLANS : [],
+    boostPacks: enabled ? TUNEMIND_PLAY_BOOST_PACKS : [],
+  });
 });
 router.get('/entitlement', requireAuth, async (req, res) => {
   try {
-    const entitlement = await SubscriptionEntitlementStore.getEntitlement(req.authUser!.id);
+    const rawDeviceId = req.header('x-tunemind-device-id') || undefined;
+    const entitlement = await SubscriptionEntitlementStore.getEntitlement(req.authUser!.id, { rawDeviceId });
     res.json({ status: 'ok', entitlement });
     snapshot(req.authUser!.id, entitlement.billingSource === 'google_play' ? entitlement.tier : 'FREE');
   } catch {
