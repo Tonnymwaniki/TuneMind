@@ -89,6 +89,7 @@ import com.tunemind.app.domain.voice.ChatListeningLifeCard
 import com.tunemind.app.domain.voice.ChatNewsWireCard
 import com.tunemind.app.domain.voice.ChatVerifiedSource
 import com.tunemind.app.provider.RecordingLinks
+import com.tunemind.app.ui.components.sereneGlassSurface
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
@@ -170,9 +171,11 @@ internal fun ListeningLifeVisualCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(colors.cardSurface.copy(alpha = 0.92f))
-            .border(1.dp, colors.primaryAccent.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
+            .sereneGlassSurface(
+                shape = RoundedCornerShape(20.dp),
+                accentTint = colors.primaryAccent,
+                elevated = false
+            )
             .padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -357,9 +360,12 @@ private fun TelemetryStatBox(value: String, label: String, modifier: Modifier = 
     val colors = LocalAdaptiveTheme.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
-            .background(colors.elevatedSurface.copy(alpha = 0.86f))
-            .border(0.75.dp, colors.border.copy(alpha = 0.35f), RoundedCornerShape(13.dp))
+            .sereneGlassSurface(
+                shape = RoundedCornerShape(13.dp),
+                accentTint = colors.primaryAccent,
+                elevated = false,
+                borderWidth = 0.7.dp
+            )
             .padding(vertical = 10.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -605,9 +611,7 @@ internal fun NewsChartsRadarPanel(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(CircleShape)
-                .background(colors.cardSurface.copy(alpha = 0.88f))
-                .border(0.85.dp, colors.border.copy(alpha = 0.42f), CircleShape)
+                .sereneGlassSurface(shape = CircleShape, accentTint = colors.primaryAccent, elevated = false)
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -727,9 +731,7 @@ internal fun NewsChartsRadarPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.cardSurface.copy(alpha = 0.88f))
-                        .border(0.85.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+                        .sereneGlassSurface(shape = RoundedCornerShape(16.dp), accentTint = colors.primaryAccent, elevated = false)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp)
@@ -887,9 +889,7 @@ internal fun NewsChartsRadarPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.cardSurface.copy(alpha = 0.88f))
-                        .border(0.85.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(18.dp))
+                        .sereneGlassSurface(shape = RoundedCornerShape(18.dp), accentTint = colors.primaryAccent, elevated = false)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1094,9 +1094,11 @@ internal fun ChatBreakingWireCardStack(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(colors.cardSurface.copy(alpha = 0.90f))
-                    .border(0.85.dp, colors.border.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .sereneGlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        accentTint = catColor,
+                        elevated = false
+                    )
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1389,9 +1391,11 @@ internal fun ChatIdolPulseCardStack(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(colors.cardSurface.copy(alpha = 0.90f))
-                    .border(0.85.dp, colors.border.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .sereneGlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        accentTint = badgeColor,
+                        elevated = false
+                    )
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
@@ -2039,9 +2043,11 @@ internal fun ArtistRadarModalSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(colors.cardSurface.copy(alpha = 0.90f))
-                                .border(0.85.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(18.dp))
+                                .sereneGlassSurface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    accentTint = badgeColor,
+                                    elevated = false
+                                )
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {

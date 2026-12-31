@@ -1494,6 +1494,19 @@ class TuneMindViewModel : ViewModel() {
     private val _themePreferences = MutableStateFlow(com.tunemind.app.ui.theme.ThemePreferences())
     val themePreferences: StateFlow<com.tunemind.app.ui.theme.ThemePreferences> = _themePreferences.asStateFlow()
 
+    @Volatile
+    private var sessionVisitPaletteId: String? = null
+    @Volatile
+    private var liveSongAccentHex: String? = null
+    @Volatile
+    private var lastLiveSongAtmosphereKey: String? = null
+    @Volatile
+    private var lastLiveSongArtUrl: String? = null
+    @Volatile
+    private var lastForegroundActiveAtMs: Long = System.currentTimeMillis()
+    private var liveSongPaletteJob: kotlinx.coroutines.Job? = null
+    private var liveAtmosphereObserverStarted: Boolean = false
+
     private val _adaptiveThemeState = MutableStateFlow(
         com.tunemind.app.ui.theme.AdaptiveThemeEngine.composeTheme(
             preferences = _themePreferences.value
@@ -1509,35 +1522,163 @@ class TuneMindViewModel : ViewModel() {
 
     fun resetThemePreferencesToDefaults() {
         val defaults = themePrefsRepo?.resetToDefaults() ?: com.tunemind.app.ui.theme.ThemePreferences()
+        liveSongAccentHex = null
         _themePreferences.value = defaults
+        rotateAtmosphereForNewVisit(force = true)
+    }
+
+    /**
+     * Welcomes the user with a fresh curated serene atmosphere on each new app visit
+     * (cold start or returning after being away) without disabling live song adaptation.
+     */
+    fun rotateAtmosphereForNewVisit(force: Boolean = false, minAwayMs: Long = 10 * 60 * 1000L) {
+        val now = System.currentTimeMillis()
+        val prefs = _themePreferences.value
+        val previousId = sessionVisitPaletteId ?: prefs.lastVisitPaletteId ?: _adaptiveThemeState.value.activePalette.id
+        val elapsedSinceLastVisit = now - lastForegroundActiveAtMs
+        if (!force && elapsedSinceLastVisit < minAwayMs && !sessionVisitPaletteId.isNullOrBlank()) {
+            lastForegroundActiveAtMs = now
+            recomputeAdaptiveTheme()
+            return
+        }
+        lastForegroundActiveAtMs = now
+        val nextPalette = com.tunemind.app.ui.theme.TuneMindPalettes.nextVisitPalette(previousId, now)
+        sessionVisitPaletteId = nextPalette.id
+        themePrefsRepo?.recordVisitPalette(nextPalette.id, now)
+        // Migrate legacy FIXED-without-custom-accent state so fresh visits + live song shifts work automatically
+        if (prefs.behavior == com.tunemind.app.ui.theme.ThemeBehavior.FIXED && prefs.customAccentHex.isNullOrBlank()) {
+            val adaptivePrefs = prefs.copy(
+                behavior = com.tunemind.app.ui.theme.ThemeBehavior.ADAPTIVE,
+                enableMoodAdaptation = true,
+                lastVisitPaletteId = nextPalette.id,
+                lastVisitTimestampMs = now
+            )
+            _themePreferences.value = adaptivePrefs
+            themePrefsRepo?.savePreferences(adaptivePrefs)
+        } else {
+            _themePreferences.value = prefs.copy(
+                lastVisitPaletteId = nextPalette.id,
+                lastVisitTimestampMs = now
+            )
+        }
         recomputeAdaptiveTheme()
     }
 
-    fun recomputeAdaptiveTheme(overrideTitle: String? = null, overrideArtist: String? = null) {
+    fun onAppBackgrounded() {
+        lastForegroundActiveAtMs = System.currentTimeMillis()
+    }
+
+    fun onAppReturnedToForeground() {
+        rotateAtmosphereForNewVisit(force = false, minAwayMs = 10 * 60 * 1000L)
+    }
+
+    private fun startLiveSongAtmosphereObserver() {
+        if (liveAtmosphereObserverStarted) return
+        liveAtmosphereObserverStarted = true
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(_homeState, _trackVisuals) { home, visuals ->
+                home.nowPlaying to visuals
+            }.collect { (np, visuals) ->
+                val title = np?.title?.trim().orEmpty()
+                val artist = np?.artist?.trim().orEmpty()
+                if (title.isBlank()) {
+                    if (lastLiveSongAtmosphereKey != null || liveSongAccentHex != null) {
+                        lastLiveSongAtmosphereKey = null
+                        lastLiveSongArtUrl = null
+                        liveSongAccentHex = null
+                        recomputeAdaptiveTheme(isTrackActiveOverride = false)
+                    }
+                    return@collect
+                }
+                val matchKey = TrackIdentityResolver.buildNormalizedMatchKey(title, artist)
+                val artUrl = visuals[matchKey]?.albumArtUrl?.takeIf { it.isNotBlank() }
+                    ?: _crossAppLibraryTracks.value.firstOrNull { it.canonicalTrackKey == matchKey }?.albumArtUrl?.takeIf { it.isNotBlank() }
+                val trackChanged = matchKey != lastLiveSongAtmosphereKey
+                val artArrived = !artUrl.isNullOrBlank() && artUrl != lastLiveSongArtUrl
+
+                if (trackChanged) {
+                    lastLiveSongAtmosphereKey = matchKey
+                    lastLiveSongArtUrl = null
+                    liveSongAccentHex = null
+                    recomputeAdaptiveTheme(
+                        overrideTitle = title,
+                        overrideArtist = artist,
+                        isTrackActiveOverride = true
+                    )
+                    if (artUrl.isNullOrBlank()) {
+                        visualRepo?.enqueueVisualEnrichment(listOf(title to artist))
+                    }
+                }
+                if ((trackChanged || artArrived) && !artUrl.isNullOrBlank()) {
+                    lastLiveSongArtUrl = artUrl
+                    extractSereneSongAtmosphereAsync(matchKey, artUrl, title, artist)
+                }
+            }
+        }
+    }
+
+    private fun extractSereneSongAtmosphereAsync(
+        expectedKey: String,
+        artUrl: String,
+        title: String,
+        artist: String
+    ) {
+        val ctx = AppHolder.context ?: return
+        liveSongPaletteJob?.cancel()
+        liveSongPaletteJob = viewModelScope.launch {
+            val hex = com.tunemind.app.ui.theme.AlbumArtPaletteExtractor.extractDominantAccentHex(ctx, artUrl)
+            if (!hex.isNullOrBlank() && lastLiveSongAtmosphereKey == expectedKey) {
+                liveSongAccentHex = hex
+                recomputeAdaptiveTheme(
+                    overrideTitle = title,
+                    overrideArtist = artist,
+                    isTrackActiveOverride = true
+                )
+            }
+        }
+    }
+
+    fun recomputeAdaptiveTheme(
+        overrideTitle: String? = null,
+        overrideArtist: String? = null,
+        isTrackActiveOverride: Boolean? = null
+    ) {
         val currentNowPlaying = _homeState.value.nowPlaying
         val latestRecent = _homeState.value.recentTracks.firstOrNull()
         val effectiveTitle = overrideTitle ?: currentNowPlaying?.title ?: latestRecent?.title
         val effectiveArtist = overrideArtist ?: currentNowPlaying?.artist ?: latestRecent?.artist
+        val trackActive = isTrackActiveOverride ?: (currentNowPlaying != null && !currentNowPlaying.title.isNullOrBlank())
         _adaptiveThemeState.value = com.tunemind.app.ui.theme.AdaptiveThemeEngine.composeTheme(
             preferences = _themePreferences.value,
             trackTitle = effectiveTitle,
             trackArtist = effectiveArtist,
-            trackEnergy = if (currentNowPlaying?.isPlaying == true) 0.78f else 0.55f
+            trackEnergy = if (currentNowPlaying?.isPlaying == true) 0.72f else 0.50f,
+            sessionPaletteId = sessionVisitPaletteId,
+            liveSongAccentHex = if (trackActive) liveSongAccentHex else null,
+            isTrackActive = trackActive
         )
     }
 
     fun cycleAtmospherePalette() {
-        val cycleOrder = listOf("morning", "afternoon", "evening", "night")
-        val currentId = _adaptiveThemeState.value.activePalette.id
+        val cycleOrder = com.tunemind.app.ui.theme.TuneMindPalettes.AllPalettes.map { it.id }
+        val currentId = sessionVisitPaletteId ?: _adaptiveThemeState.value.activePalette.id
         val nextIndex = (cycleOrder.indexOf(currentId) + 1) % cycleOrder.size
         val nextId = cycleOrder[nextIndex]
+        sessionVisitPaletteId = nextId
+        // Shift base serene palette immediately while keeping automatic song adaptation alive
+        liveSongAccentHex = null
+        themePrefsRepo?.recordVisitPalette(nextId, System.currentTimeMillis())
         val updated = _themePreferences.value.copy(
-            behavior = com.tunemind.app.ui.theme.ThemeBehavior.FIXED,
+            behavior = com.tunemind.app.ui.theme.ThemeBehavior.ADAPTIVE,
             fixedPaletteId = nextId,
             customAccentHex = null,
-            enableMoodAdaptation = true
+            enableMoodAdaptation = true,
+            lastVisitPaletteId = nextId,
+            lastVisitTimestampMs = System.currentTimeMillis()
         )
-        updateThemePreferences(updated)
+        _themePreferences.value = updated
+        themePrefsRepo?.savePreferences(updated)
+        recomputeAdaptiveTheme(isTrackActiveOverride = false)
     }
 
     fun setAtmospherePaletteById(paletteId: String) {
@@ -1553,18 +1694,27 @@ class TuneMindViewModel : ViewModel() {
         }
         val targetId = when {
             clean.contains("morning") || clean.contains("glacier") || clean.contains("cyan") -> "morning"
+            clean.contains("teal") || clean.contains("mist") || clean.contains("ocean") -> "mist_teal"
             clean.contains("afternoon") || clean.contains("emerald") || clean.contains("green") -> "afternoon"
-            clean.contains("evening") || clean.contains("solar") || clean.contains("amber") || clean.contains("gold") -> "evening"
+            clean.contains("evening") || clean.contains("solar") || clean.contains("amber") || clean.contains("gold") || clean.contains("ember") -> "evening"
+            clean.contains("rose") || clean.contains("dusk") || clean.contains("pink") -> "dusk_rose"
+            clean.contains("slate") || clean.contains("moon") || clean.contains("silver") -> "moonlit_slate"
             clean.contains("night") || clean.contains("violet") || clean.contains("purple") -> "night"
             else -> "night"
         }
+        sessionVisitPaletteId = targetId
+        liveSongAccentHex = null
         val updated = _themePreferences.value.copy(
-            behavior = com.tunemind.app.ui.theme.ThemeBehavior.FIXED,
+            behavior = com.tunemind.app.ui.theme.ThemeBehavior.ADAPTIVE,
             fixedPaletteId = targetId,
             customAccentHex = null,
-            enableMoodAdaptation = true
+            enableMoodAdaptation = true,
+            lastVisitPaletteId = targetId,
+            lastVisitTimestampMs = System.currentTimeMillis()
         )
-        updateThemePreferences(updated)
+        _themePreferences.value = updated
+        themePrefsRepo?.savePreferences(updated)
+        recomputeAdaptiveTheme(isTrackActiveOverride = false)
     }
 
     fun setCustomThemeAccentHex(hex: String?, behavior: com.tunemind.app.ui.theme.ThemeBehavior? = null) {
@@ -1585,39 +1735,27 @@ class TuneMindViewModel : ViewModel() {
     }
 
     fun syncAtmosphereToTrack(title: String, artist: String, explicitArtworkUrl: String? = null) {
-        val mood = com.tunemind.app.ui.theme.AdaptiveThemeEngine.resolveTrackMood(title, artist)
-        val targetPaletteId = when (mood) {
-            com.tunemind.app.ui.theme.MusicalMood.CALM -> "morning"
-            com.tunemind.app.ui.theme.MusicalMood.ENERGETIC -> "afternoon"
-            com.tunemind.app.ui.theme.MusicalMood.UPLIFTING -> "evening"
-            com.tunemind.app.ui.theme.MusicalMood.REFLECTIVE,
-            com.tunemind.app.ui.theme.MusicalMood.INTENSE -> "night"
-            com.tunemind.app.ui.theme.MusicalMood.UNKNOWN -> _adaptiveThemeState.value.activePalette.id
-        }
-        val updated = _themePreferences.value.copy(
-            behavior = com.tunemind.app.ui.theme.ThemeBehavior.FIXED,
-            fixedPaletteId = targetPaletteId,
-            enableMoodAdaptation = true
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        if (cleanTitle.isBlank()) return
+        val matchKey = TrackIdentityResolver.buildNormalizedMatchKey(cleanTitle, cleanArtist)
+        lastLiveSongAtmosphereKey = matchKey
+        liveSongAccentHex = null
+        recomputeAdaptiveTheme(
+            overrideTitle = cleanTitle,
+            overrideArtist = cleanArtist,
+            isTrackActiveOverride = true
         )
-        _themePreferences.value = updated
-        themePrefsRepo?.savePreferences(updated)
-        recomputeAdaptiveTheme(overrideTitle = title, overrideArtist = artist)
 
-        // Zero-token Chromatic Sync from album cover artwork
-        val ctx = AppHolder.context ?: return
-        viewModelScope.launch {
-            val key = TrackIdentityResolver.buildNormalizedMatchKey(title, artist)
-            val artUrl = explicitArtworkUrl?.takeIf { it.isNotBlank() }
-                ?: _trackVisuals.value[key]?.albumArtUrl
-                ?: _crossAppLibraryTracks.value.firstOrNull { it.canonicalTrackKey == key }?.albumArtUrl
-            if (!artUrl.isNullOrBlank()) {
-                val hex = com.tunemind.app.ui.theme.AlbumArtPaletteExtractor.extractDominantAccentHex(ctx, artUrl)
-                if (!hex.isNullOrBlank()) {
-                    setCustomThemeAccentHex(hex, com.tunemind.app.ui.theme.ThemeBehavior.FIXED)
-                }
-            } else {
-                visualRepo?.enqueueVisualEnrichment(listOf(title to artist))
-            }
+        // Zero-token serene chromatic sync from album cover artwork without locking out future songs
+        val artUrl = explicitArtworkUrl?.takeIf { it.isNotBlank() }
+            ?: _trackVisuals.value[matchKey]?.albumArtUrl
+            ?: _crossAppLibraryTracks.value.firstOrNull { it.canonicalTrackKey == matchKey }?.albumArtUrl
+        if (!artUrl.isNullOrBlank()) {
+            lastLiveSongArtUrl = artUrl
+            extractSereneSongAtmosphereAsync(matchKey, artUrl, cleanTitle, cleanArtist)
+        } else {
+            visualRepo?.enqueueVisualEnrichment(listOf(cleanTitle to cleanArtist))
         }
     }
 
@@ -2644,10 +2782,9 @@ class TuneMindViewModel : ViewModel() {
                 _hasCompletedOnboarding.value = loadOnboardingState()
                 val loadedTheme = themePrefsRepo?.loadPreferences() ?: com.tunemind.app.ui.theme.ThemePreferences()
                 _themePreferences.value = loadedTheme
-                _adaptiveThemeState.value = com.tunemind.app.ui.theme.AdaptiveThemeEngine.composeTheme(
-                    preferences = loadedTheme
-                )
+                rotateAtmosphereForNewVisit(force = true)
             }
+            startLiveSongAtmosphereObserver()
             registerForegroundHearingMonitor()
             refreshHearingInsights()
             kotlinx.coroutines.delay(350L)

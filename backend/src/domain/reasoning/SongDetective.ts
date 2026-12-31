@@ -56,7 +56,7 @@ const ALLOWED_AUDIO_MIMES: Record<string, string> = {
   'audio/ogg': 'audio/ogg',
   'audio/webm': 'audio/webm'
 };
-const MAX_AUDIO_BASE64_LEN = 420_000; // ~315 KB decoded, enough for 15-20s mono AAC singing
+const MAX_AUDIO_BASE64_LEN = 1_200_000; // ~900 KB decoded, allows free-form singing up to 90s+ mono AAC
 
 function sanitizeAudioInput(rawB64: unknown, rawMime: unknown): { data: string; mimeType: string } | null {
   if (typeof rawB64 !== 'string') return null;

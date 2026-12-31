@@ -1,6 +1,7 @@
 package com.tunemind.app.ui.theme
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -143,10 +144,11 @@ fun TuneMindTheme(
     content: @Composable () -> Unit
 ) {
     val animDuration = adaptiveState.animationDurationMs
-    val animSpec = tween<Color>(durationMillis = animDuration)
+    val animSpec = tween<Color>(durationMillis = animDuration, easing = FastOutSlowInEasing)
 
     val animatedBg = animateColorAsState(targetValue = adaptiveState.primaryBackground, animationSpec = animSpec, label = "bg").value
     val animatedSecondaryBg = animateColorAsState(targetValue = adaptiveState.secondaryBackground, animationSpec = animSpec, label = "secBg").value
+    val animatedRecessedBg = animateColorAsState(targetValue = adaptiveState.recessedBackground, animationSpec = animSpec, label = "recessedBg").value
     val animatedCard = animateColorAsState(targetValue = adaptiveState.cardSurface, animationSpec = animSpec, label = "card").value
     val animatedElevated = animateColorAsState(targetValue = adaptiveState.elevatedSurface, animationSpec = animSpec, label = "elevated").value
     val animatedTextPrimary = animateColorAsState(targetValue = adaptiveState.primaryText, animationSpec = animSpec, label = "textPrimary").value
@@ -155,10 +157,12 @@ fun TuneMindTheme(
     val animatedAccentSecondary = animateColorAsState(targetValue = adaptiveState.secondaryAccent, animationSpec = animSpec, label = "accentSecondary").value
     val animatedHighlight = animateColorAsState(targetValue = adaptiveState.highlight, animationSpec = animSpec, label = "highlight").value
     val animatedBorder = animateColorAsState(targetValue = adaptiveState.border, animationSpec = animSpec, label = "border").value
+    val animatedAccentSoft = animateColorAsState(targetValue = adaptiveState.accentSoft, animationSpec = animSpec, label = "accentSoft").value
 
     val animatedState = adaptiveState.copy(
         primaryBackground = animatedBg,
         secondaryBackground = animatedSecondaryBg,
+        recessedBackground = animatedRecessedBg,
         cardSurface = animatedCard,
         elevatedSurface = animatedElevated,
         primaryText = animatedTextPrimary,
@@ -166,6 +170,10 @@ fun TuneMindTheme(
         primaryAccent = animatedAccentPrimary,
         secondaryAccent = animatedAccentSecondary,
         highlight = animatedHighlight,
+        surfaceHighlight = animatedHighlight,
+        copperAccent = animatedAccentPrimary,
+        accentLight = animatedAccentSecondary,
+        accentSoft = animatedAccentSoft,
         border = animatedBorder
     )
 

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -33,9 +34,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -47,8 +50,47 @@ import androidx.compose.ui.unit.sp
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 /**
- * Dimensional frosted tonal card that adapts seamlessly to the active palette
- * while maintaining crisp edge definition and clean readability.
+ * Shared serene smoked-glass surface modifier used across both the main environment
+ * and Chat Studio cards so the live song ambient mist breathes gently through every surface
+ * with crisp top-lit glass edges and calm readability.
+ */
+fun Modifier.sereneGlassSurface(
+    shape: Shape = RoundedCornerShape(20.dp),
+    accentTint: Color? = null,
+    elevated: Boolean = false,
+    borderWidth: Dp = 0.8.dp
+): Modifier = composed {
+    val theme = LocalAdaptiveTheme.current
+    val rimAccent = accentTint ?: theme.primaryAccent
+    val topAlpha = if (elevated) 0.72f else 0.62f
+    val bottomAlpha = if (elevated) 0.82f else 0.74f
+    val accentMix = if (elevated) 0.08f else 0.05f
+
+    val bgBrush = remember(theme.elevatedSurface, theme.cardSurface, theme.primaryBackground, rimAccent, topAlpha, bottomAlpha, accentMix) {
+        val topSurface = lerp(theme.elevatedSurface, rimAccent, accentMix).copy(alpha = topAlpha)
+        val bottomSurface = lerp(theme.cardSurface, theme.primaryBackground, 0.24f).copy(alpha = bottomAlpha)
+        Brush.verticalGradient(colors = listOf(topSurface, bottomSurface))
+    }
+
+    val rimBrush = remember(rimAccent, theme.border, elevated) {
+        Brush.verticalGradient(
+            colors = listOf(
+                lerp(Color.White.copy(alpha = if (elevated) 0.16f else 0.12f), rimAccent.copy(alpha = 0.24f), 0.42f),
+                theme.border.copy(alpha = if (elevated) 0.26f else 0.18f),
+                Color.White.copy(alpha = 0.03f)
+            )
+        )
+    }
+
+    this
+        .clip(shape)
+        .background(brush = bgBrush)
+        .border(width = borderWidth, brush = rimBrush, shape = shape)
+}
+
+/**
+ * Dimensional frosted smoked-glass card that adapts magically to the active serene
+ * atmosphere and live playing song while maintaining crisp edge definition and readability.
  */
 @Composable
 fun SoftGlassCard(
@@ -58,20 +100,15 @@ fun SoftGlassCard(
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable () -> Unit
 ) {
-    val theme = LocalAdaptiveTheme.current
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val rimAccent = accentTint ?: theme.primaryAccent
-
-    val bgBrush = remember(theme.elevatedSurface, theme.cardSurface, theme.primaryBackground, rimAccent) {
-        val topSurface = lerp(theme.elevatedSurface, rimAccent, 0.03f).copy(alpha = 0.92f)
-        val bottomSurface = lerp(theme.cardSurface, theme.primaryBackground, 0.16f).copy(alpha = 0.96f)
-        Brush.verticalGradient(colors = listOf(topSurface, bottomSurface))
-    }
 
     Box(
         modifier = modifier
-            .clip(shape)
-            .background(brush = bgBrush)
+            .sereneGlassSurface(
+                shape = shape,
+                accentTint = accentTint,
+                elevated = false
+            )
             .padding(contentPadding)
     ) {
         content()

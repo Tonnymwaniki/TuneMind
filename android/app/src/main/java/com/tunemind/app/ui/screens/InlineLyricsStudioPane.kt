@@ -104,6 +104,7 @@ import com.tunemind.app.domain.model.TrackIdentityResolver
 import com.tunemind.app.domain.voice.AgentVoiceManager
 import com.tunemind.app.domain.voice.DetectiveAnswer
 import com.tunemind.app.domain.voice.DetectiveError
+import com.tunemind.app.ui.components.sereneGlassSurface
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import com.tunemind.app.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.CancellationException
@@ -119,8 +120,15 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.sin
 
-private const val MAX_SING_SECONDS = 15
-private const val MAX_CLUE_SECONDS = 10
+private const val MAX_SING_SAFETY_SECONDS = 90
+private const val MAX_CLUE_SAFETY_SECONDS = 45
+
+private fun formatElapsedDuration(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
 
 private enum class MicCaptureMode {
     NONE,
@@ -161,7 +169,7 @@ private class StudioSingingRecorder(private val context: Context) {
     private var tempFile: File? = null
     private var startedAtMs: Long = 0L
 
-    fun start(maxSeconds: Int = MAX_SING_SECONDS): Boolean {
+    fun start(maxSeconds: Int = MAX_SING_SAFETY_SECONDS): Boolean {
         cancel()
         val file = File(context.cacheDir, "tm_sing_${System.currentTimeMillis()}.m4a")
         val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -212,7 +220,7 @@ private class StudioSingingRecorder(private val context: Context) {
             runCatching { mr.stop() }
             runCatching { mr.reset() }
             runCatching { mr.release() }
-            if (!file.exists() || file.length() < 600L || file.length() > 300_000L) {
+            if (!file.exists() || file.length() < 600L || file.length() > 900_000L) {
                 null
             } else {
                 val bytes = file.readBytes()
@@ -508,7 +516,7 @@ internal fun InlineLyricsStudioPane(
         stopPreview()
         cancelRecording()
         errorMsg = null
-        val maxSec = if (mode == MicCaptureMode.SINGING) MAX_SING_SECONDS else MAX_CLUE_SECONDS
+        val maxSec = if (mode == MicCaptureMode.SINGING) MAX_SING_SAFETY_SECONDS else MAX_CLUE_SAFETY_SECONDS
         if (!recorder.start(maxSec)) {
             errorMsg = "Could not open the microphone. Check if another app is using it."
             return
@@ -600,30 +608,20 @@ internal fun InlineLyricsStudioPane(
         // STATE A: LIVE SINGING STUDIO (Stitch Screen 11 — Initial or Re-Singing)
         // =========================================================================
         if (activeAnswer == null || isRecordingSinging) {
-            val heroBorder by animateColorAsState(
-                targetValue = if (isRecordingSinging) colors.primaryAccent.copy(alpha = 0.78f)
-                else colors.border.copy(alpha = 0.45f),
-                animationSpec = tween(220),
-                label = "SingCardBorder"
-            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                colors.cardSurface.copy(alpha = 0.94f),
-                                colors.elevatedSurface.copy(alpha = 0.72f)
-                            )
-                        )
+                    .sereneGlassSurface(
+                        shape = RoundedCornerShape(24.dp),
+                        accentTint = colors.primaryAccent,
+                        elevated = isRecordingSinging,
+                        borderWidth = if (isRecordingSinging) 1.1.dp else 0.8.dp
                     )
-                    .border(1.dp, heroBorder, RoundedCornerShape(24.dp))
                     .padding(horizontal = 18.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Multilingual pill
+                // Multilingual pill — free-form elapsed timer (no 15s cutoff!)
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -631,7 +629,7 @@ internal fun InlineLyricsStudioPane(
                         .padding(horizontal = 11.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (isRecordingSinging) "LISTENING · 0:${elapsedSec.toString().padStart(2, '0')} / 0:$MAX_SING_SECONDS"
+                        text = if (isRecordingSinging) "LISTENING · ${formatElapsedDuration(elapsedSec)} · TAP STOP WHEN DONE"
                         else "ANY LANGUAGE · SWAHILI, ENGLISH, SHENG & MORE",
                         color = colors.primaryAccent,
                         fontSize = 10.sp,
@@ -813,9 +811,11 @@ internal fun InlineLyricsStudioPane(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(colors.cardSurface.copy(alpha = 0.90f))
-                    .border(0.85.dp, colors.border.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .sereneGlassSurface(
+                        shape = RoundedCornerShape(18.dp),
+                        accentTint = colors.primaryAccent,
+                        elevated = false
+                    )
                     .padding(13.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -967,12 +967,11 @@ internal fun InlineLyricsStudioPane(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(colors.cardSurface.copy(alpha = 0.94f))
-                        .border(
-                            width = if (isStrong) 1.2.dp else 0.85.dp,
-                            color = if (isStrong) colors.primaryAccent.copy(alpha = 0.65f) else colors.border.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(20.dp)
+                        .sereneGlassSurface(
+                            shape = RoundedCornerShape(20.dp),
+                            accentTint = colors.primaryAccent,
+                            elevated = isStrong,
+                            borderWidth = if (isStrong) 1.05.dp else 0.8.dp
                         )
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1181,9 +1180,12 @@ internal fun InlineLyricsStudioPane(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.cardSurface.copy(alpha = 0.84f))
-                                    .border(0.75.dp, colors.border.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                    .sereneGlassSurface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        accentTint = colors.primaryAccent,
+                                        elevated = false,
+                                        borderWidth = 0.75.dp
+                                    )
                                     .clickable {
                                         stopPreview()
                                         confirmed = track
@@ -1268,9 +1270,11 @@ internal fun InlineLyricsStudioPane(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(colors.cardSurface.copy(alpha = 0.88f))
-                        .border(0.85.dp, colors.primaryAccent.copy(alpha = 0.34f), RoundedCornerShape(20.dp))
+                        .sereneGlassSurface(
+                            shape = RoundedCornerShape(20.dp),
+                            accentTint = colors.primaryAccent,
+                            elevated = false
+                        )
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -1394,7 +1398,7 @@ internal fun InlineLyricsStudioPane(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Listening to your clue… 0:${elapsedSec.toString().padStart(2, '0')} / 0:$MAX_CLUE_SECONDS",
+                                text = "Listening to your clue… ${formatElapsedDuration(elapsedSec)}",
                                 color = colors.primaryAccent,
                                 fontSize = 11.5.sp,
                                 fontFamily = FontFamily.Monospace,

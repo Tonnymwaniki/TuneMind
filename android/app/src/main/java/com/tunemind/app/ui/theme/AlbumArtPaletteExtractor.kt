@@ -38,13 +38,14 @@ object AlbumArtPaletteExtractor {
                 val bitmap = (result.drawable as? BitmapDrawable)?.bitmap ?: return@withContext null
                 val palette = Palette.from(bitmap).maximumColorCount(12).generate()
 
-                val rawRgb = palette.vibrantSwatch?.rgb
-                    ?: palette.lightVibrantSwatch?.rgb
+                val rawRgb = palette.mutedSwatch?.rgb
+                    ?: palette.vibrantSwatch?.rgb
+                    ?: palette.lightMutedSwatch?.rgb
                     ?: palette.dominantSwatch?.rgb
-                    ?: palette.mutedSwatch?.rgb
+                    ?: palette.lightVibrantSwatch?.rgb
                     ?: return@withContext null
 
-                val tunedRgb = ensureReadableDarkUiAccent(rawRgb)
+                val tunedRgb = ensureSereneDarkUiAccent(rawRgb)
                 val hex = String.format("#%06X", 0xFFFFFF and tunedRgb)
                 hexCache[cleanUrl] = hex
                 hex
@@ -54,21 +55,25 @@ object AlbumArtPaletteExtractor {
         }
     }
 
-    private fun ensureReadableDarkUiAccent(rgb: Int): Int {
-        val hsl = FloatArray(3)
+    /**
+     * Serenity Clamp: preserves the album cover's authentic hue while stripping harsh
+     * neon saturation so the whole TuneMind studio feels calm, refined, and atmospheric.
+     */
+    private fun ensureSereneDarkUiAccent(rgb: Int): Int {
+        val hsv = FloatArray(3)
         AndroidColor.RGBToHSV(
             AndroidColor.red(rgb),
             AndroidColor.green(rgb),
             AndroidColor.blue(rgb),
-            hsl
+            hsv
         )
-        // Lift dark swatches so text, icons, and glow borders remain luminous on obsidian backgrounds
-        if (hsl[2] < 0.62f) {
-            hsl[2] = 0.72f
+        // If artwork is nearly monochrome, preserve a quiet silver-slate mineral tint
+        hsv[1] = if (hsv[1] < 0.08f) {
+            0.14f
+        } else {
+            hsv[1].coerceIn(0.28f, 0.48f)
         }
-        if (hsl[1] in 0.05f..0.42f) {
-            hsl[1] = 0.58f
-        }
-        return AndroidColor.HSVToColor(hsl)
+        hsv[2] = hsv[2].coerceIn(0.70f, 0.84f)
+        return AndroidColor.HSVToColor(hsv)
     }
 }

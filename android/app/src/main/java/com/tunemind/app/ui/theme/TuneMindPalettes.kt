@@ -50,130 +50,203 @@ object TuneMindPalettes {
     val Morning = PaletteColors(
         id = "morning",
         name = "Glacier",
-        description = "Deep arctic obsidian canvas with crisp glacier sky lighting for morning clarity.",
-        primaryBackground = Color(0xFF070D14),
-        secondaryBackground = Color(0xFF0B1522),
-        cardSurface = Color(0xFF101B29),
-        elevatedSurface = Color(0xFF162334),
-        primaryText = Color(0xFFFAFAFA),
+        description = "Deep arctic obsidian canvas with serene mist-blue studio lighting.",
+        primaryBackground = Color(0xFF070C12),
+        secondaryBackground = Color(0xFF0B131D),
+        cardSurface = Color(0xFF101A26),
+        elevatedSurface = Color(0xFF162332),
+        primaryText = Color(0xFFF8FAFC),
         secondaryText = Color(0xFF94A3B8),
-        primaryAccent = Color(0xFF38BDF8),
-        secondaryAccent = Color(0xFF7DD3FC),
-        highlight = Color(0xFF38BDF8).copy(alpha = 0.16f),
-        border = Color(0xFF1F3248),
-        recessedBackground = Color(0xFF04080D),
-        copperAccent = Color(0xFF38BDF8)
+        primaryAccent = Color(0xFF67B8E8),
+        secondaryAccent = Color(0xFF93CDE9),
+        highlight = Color(0xFF67B8E8).copy(alpha = 0.14f),
+        border = Color(0xFF1F3042),
+        recessedBackground = Color(0xFF04070B),
+        copperAccent = Color(0xFF67B8E8)
     )
 
     val Afternoon = PaletteColors(
         id = "afternoon",
         name = "Emerald",
-        description = "Deep forest obsidian canvas with crisp emerald lighting for midday focus.",
-        primaryBackground = Color(0xFF07100D),
-        secondaryBackground = Color(0xFF0A1813),
-        cardSurface = Color(0xFF0F201A),
-        elevatedSurface = Color(0xFF152B23),
-        primaryText = Color(0xFFFAFAFA),
+        description = "Deep forest obsidian canvas with calm sage-emerald studio lighting.",
+        primaryBackground = Color(0xFF070E0C),
+        secondaryBackground = Color(0xFF0B1613),
+        cardSurface = Color(0xFF101F1A),
+        elevatedSurface = Color(0xFF162923),
+        primaryText = Color(0xFFF8FAFC),
         secondaryText = Color(0xFF94A3B8),
-        primaryAccent = Color(0xFF10B981),
-        secondaryAccent = Color(0xFF34D399),
-        highlight = Color(0xFF10B981).copy(alpha = 0.16f),
-        border = Color(0xFF1E3A2F),
-        recessedBackground = Color(0xFF040A08),
-        copperAccent = Color(0xFF34D399)
+        primaryAccent = Color(0xFF4CC39B),
+        secondaryAccent = Color(0xFF7FD7B8),
+        highlight = Color(0xFF4CC39B).copy(alpha = 0.14f),
+        border = Color(0xFF1E362D),
+        recessedBackground = Color(0xFF040907),
+        copperAccent = Color(0xFF4CC39B)
     )
 
     val Evening = PaletteColors(
         id = "evening",
         name = "Ember",
-        description = "Smoked obsidian espresso canvas with warm amber studio lighting for evening unwind.",
-        primaryBackground = Color(0xFF110B08),
-        secondaryBackground = Color(0xFF18100C),
-        cardSurface = Color(0xFF1F1510),
-        elevatedSurface = Color(0xFF291C16),
-        primaryText = Color(0xFFFAFAFA),
+        description = "Smoked obsidian espresso canvas with serene warm amber studio lighting.",
+        primaryBackground = Color(0xFF100B08),
+        secondaryBackground = Color(0xFF17100C),
+        cardSurface = Color(0xFF1F1611),
+        elevatedSurface = Color(0xFF281D17),
+        primaryText = Color(0xFFF8FAFC),
         secondaryText = Color(0xFFA8A29E),
-        primaryAccent = Color(0xFFF59E0B),
-        secondaryAccent = Color(0xFFFB923C),
-        highlight = Color(0xFFF59E0B).copy(alpha = 0.16f),
-        border = Color(0xFF38261E),
-        recessedBackground = Color(0xFF0A0604),
-        copperAccent = Color(0xFFFB923C)
+        primaryAccent = Color(0xFFE5A454),
+        secondaryAccent = Color(0xFFE8B97E),
+        highlight = Color(0xFFE5A454).copy(alpha = 0.14f),
+        border = Color(0xFF35261E),
+        recessedBackground = Color(0xFF090604),
+        copperAccent = Color(0xFFE5A454)
     )
 
     val Night = PaletteColors(
         id = "night",
         name = "Violet",
-        description = "Deep midnight indigo canvas with soft violet studio lighting for late-night flow.",
+        description = "Deep midnight indigo canvas with soft lavender-violet studio lighting.",
         primaryBackground = Color(0xFF0B0912),
-        secondaryBackground = Color(0xFF110E1C),
-        cardSurface = Color(0xFF161224),
-        elevatedSurface = Color(0xFF1E1830),
-        primaryText = Color(0xFFFAFAFA),
+        secondaryBackground = Color(0xFF110E1B),
+        cardSurface = Color(0xFF171324),
+        elevatedSurface = Color(0xFF1F1A30),
+        primaryText = Color(0xFFF8FAFC),
         secondaryText = Color(0xFFA1A1AA),
-        primaryAccent = Color(0xFFA78BFA),
-        secondaryAccent = Color(0xFF818CF8),
-        highlight = Color(0xFFA78BFA).copy(alpha = 0.16f),
-        border = Color(0xFF2C2346),
+        primaryAccent = Color(0xFFA794E8),
+        secondaryAccent = Color(0xFFC0B1F2),
+        highlight = Color(0xFFA794E8).copy(alpha = 0.14f),
+        border = Color(0xFF2B2342),
         recessedBackground = Color(0xFF06050A),
-        copperAccent = Color(0xFFA78BFA)
+        copperAccent = Color(0xFFA794E8)
     )
 
-    val AllPalettes = listOf(Morning, Afternoon, Evening, Night)
+    val MistTeal = PaletteColors(
+        id = "mist_teal",
+        name = "Mist Teal",
+        description = "Abyssal charcoal-teal sanctuary with tranquil seafoam ambient mist.",
+        primaryBackground = Color(0xFF060E0F),
+        secondaryBackground = Color(0xFF0A1618),
+        cardSurface = Color(0xFF0F2022),
+        elevatedSurface = Color(0xFF152A2D),
+        primaryText = Color(0xFFF8FAFC),
+        secondaryText = Color(0xFF94A7AA),
+        primaryAccent = Color(0xFF56C2C0),
+        secondaryAccent = Color(0xFF88D7D5),
+        highlight = Color(0xFF56C2C0).copy(alpha = 0.14f),
+        border = Color(0xFF1D3639),
+        recessedBackground = Color(0xFF04090A),
+        copperAccent = Color(0xFF56C2C0)
+    )
+
+    val DuskRose = PaletteColors(
+        id = "dusk_rose",
+        name = "Dusk Rose",
+        description = "Smoked plum-obsidian studio with muted rose-quartz serenity.",
+        primaryBackground = Color(0xFF10090E),
+        secondaryBackground = Color(0xFF170E15),
+        cardSurface = Color(0xFF20141D),
+        elevatedSurface = Color(0xFF2A1B26),
+        primaryText = Color(0xFFF8FAFC),
+        secondaryText = Color(0xFFA99DA6),
+        primaryAccent = Color(0xFFD98FA4),
+        secondaryAccent = Color(0xFFE7B2C1),
+        highlight = Color(0xFFD98FA4).copy(alpha = 0.14f),
+        border = Color(0xFF382433),
+        recessedBackground = Color(0xFF090508),
+        copperAccent = Color(0xFFD98FA4)
+    )
+
+    val MoonlitSlate = PaletteColors(
+        id = "moonlit_slate",
+        name = "Moonlit Slate",
+        description = "Cool graphite obsidian canvas with quiet silver-periwinkle radiance.",
+        primaryBackground = Color(0xFF090B10),
+        secondaryBackground = Color(0xFF0F121A),
+        cardSurface = Color(0xFF151924),
+        elevatedSurface = Color(0xFF1C2230),
+        primaryText = Color(0xFFF8FAFC),
+        secondaryText = Color(0xFF9AA3B5),
+        primaryAccent = Color(0xFF8FA6D6),
+        secondaryAccent = Color(0xFFB3C3E6),
+        highlight = Color(0xFF8FA6D6).copy(alpha = 0.14f),
+        border = Color(0xFF273042),
+        recessedBackground = Color(0xFF05070A),
+        copperAccent = Color(0xFF8FA6D6)
+    )
+
+    val AllPalettes = listOf(Morning, MistTeal, Afternoon, Evening, DuskRose, Night, MoonlitSlate)
 
     fun forId(id: String): PaletteColors = when (id.lowercase()) {
-        "morning" -> Morning
-        "afternoon", "midday" -> Afternoon
-        "evening" -> Evening
-        "night" -> Night
+        "morning", "glacier" -> Morning
+        "mist_teal", "teal", "ocean" -> MistTeal
+        "afternoon", "midday", "emerald" -> Afternoon
+        "evening", "ember", "amber" -> Evening
+        "dusk_rose", "rose", "dusk" -> DuskRose
+        "night", "violet" -> Night
+        "moonlit_slate", "slate", "moonlit" -> MoonlitSlate
         else -> Night
+    }
+
+    /**
+     * Picks the next serene atmosphere for a fresh app visit without repeating the previous one.
+     */
+    fun nextVisitPalette(previousId: String?, seedMillis: Long = System.currentTimeMillis()): PaletteColors {
+        val candidates = AllPalettes.filterNot { it.id.equals(previousId, ignoreCase = true) }
+        if (candidates.isEmpty()) return Night
+        val previousIdx = AllPalettes.indexOfFirst { it.id.equals(previousId, ignoreCase = true) }
+        return if (previousIdx >= 0) {
+            // Gently advance through curated serene moods on each visit
+            AllPalettes[(previousIdx + 1) % AllPalettes.size]
+        } else {
+            val idx = ((seedMillis / 1000L) % candidates.size).toInt().let { if (it < 0) 0 else it }
+            candidates[idx]
+        }
     }
 
     val MoodProfiles: Map<MusicalMood, MoodProfile> = mapOf(
         MusicalMood.CALM to MoodProfile(
             mood = MusicalMood.CALM,
-            moodAccent = Color(0xFF00E5FF),
-            secondaryAccent = Color(0xFF38BDF8),
-            backgroundTint = Color(0xFF061826),
+            moodAccent = Color(0xFF63B8CF),
+            secondaryAccent = Color(0xFF8FD0E0),
+            backgroundTint = Color(0xFF08141B),
             visualMovement = "Slow & Weightless",
-            gradientIntensity = 0.35f,
+            gradientIntensity = 0.36f,
             animationSpeedFactor = 0.85f
         ),
         MusicalMood.ENERGETIC to MoodProfile(
             mood = MusicalMood.ENERGETIC,
-            moodAccent = Color(0xFF10B981),
-            secondaryAccent = Color(0xFFFFB000),
-            backgroundTint = Color(0xFF062019),
+            moodAccent = Color(0xFF52BD98),
+            secondaryAccent = Color(0xFFDAB066),
+            backgroundTint = Color(0xFF081713),
             visualMovement = "Kinetic Groove",
-            gradientIntensity = 0.50f,
-            animationSpeedFactor = 1.20f
+            gradientIntensity = 0.44f,
+            animationSpeedFactor = 1.15f
         ),
         MusicalMood.REFLECTIVE to MoodProfile(
             mood = MusicalMood.REFLECTIVE,
-            moodAccent = Color(0xFFA855F7),
-            secondaryAccent = Color(0xFF6366F1),
-            backgroundTint = Color(0xFF120926),
+            moodAccent = Color(0xFFA08CE0),
+            secondaryAccent = Color(0xFF899CE0),
+            backgroundTint = Color(0xFF100B1D),
             visualMovement = "Nocturnal Depth",
             gradientIntensity = 0.40f,
             animationSpeedFactor = 0.90f
         ),
         MusicalMood.UPLIFTING to MoodProfile(
             mood = MusicalMood.UPLIFTING,
-            moodAccent = Color(0xFFFFB000),
-            secondaryAccent = Color(0xFF00E5FF),
-            backgroundTint = Color(0xFF1C1206),
+            moodAccent = Color(0xFFE0A458),
+            secondaryAccent = Color(0xFF7EC2D4),
+            backgroundTint = Color(0xFF161009),
             visualMovement = "Radiant Horizon",
-            gradientIntensity = 0.45f,
-            animationSpeedFactor = 1.10f
+            gradientIntensity = 0.42f,
+            animationSpeedFactor = 1.05f
         ),
         MusicalMood.INTENSE to MoodProfile(
             mood = MusicalMood.INTENSE,
-            moodAccent = Color(0xFFFF2A55),
-            secondaryAccent = Color(0xFFFFB000),
-            backgroundTint = Color(0xFF220710),
-            visualMovement = "High-Voltage Pulse",
-            gradientIntensity = 0.55f,
-            animationSpeedFactor = 1.25f
+            moodAccent = Color(0xFFD67A8E),
+            secondaryAccent = Color(0xFFDFA66A),
+            backgroundTint = Color(0xFF180A10),
+            visualMovement = "Deep Resonance",
+            gradientIntensity = 0.46f,
+            animationSpeedFactor = 1.15f
         )
     )
 }

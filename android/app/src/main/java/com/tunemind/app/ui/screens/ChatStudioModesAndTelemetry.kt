@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.tunemind.app.ui.components.sereneGlassSurface
 import com.tunemind.app.domain.execution.PlaylistTrackInput
 import com.tunemind.app.domain.voice.AgentReasoningStep
 import com.tunemind.app.ui.components.SpotifyAttributionBadge
@@ -438,23 +439,16 @@ internal fun ChatModeRail(
     ) {
         ChatStudioMode.primaryModes.forEach { mode ->
             val selected = activeMode == mode
-            val bg by animateColorAsState(
-                targetValue = if (selected) colors.primaryAccent.copy(alpha = 0.18f) else colors.cardSurface.copy(alpha = 0.78f),
-                animationSpec = tween(140),
-                label = "ModePillBg"
-            )
-            val borderColor by animateColorAsState(
-                targetValue = if (selected) colors.primaryAccent.copy(alpha = 0.68f) else colors.border.copy(alpha = 0.42f),
-                animationSpec = tween(140),
-                label = "ModePillBorder"
-            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(bg)
-                    .border(1.dp, borderColor, CircleShape)
+                    .sereneGlassSurface(
+                        shape = CircleShape,
+                        accentTint = colors.primaryAccent,
+                        elevated = selected,
+                        borderWidth = if (selected) 1.0.dp else 0.75.dp
+                    )
                     .clickable(enabled = enabled) {
                         onSelectMode(if (selected) ChatStudioMode.AUTO else mode)
                     }
@@ -548,16 +542,11 @@ internal fun ChatModeDrawerSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            if (isSelected) colors.primaryAccent.copy(alpha = 0.10f)
-                            else colors.cardSurface.copy(alpha = 0.78f)
-                        )
-                        .border(
-                            1.dp,
-                            if (isSelected) colors.primaryAccent.copy(alpha = 0.45f)
-                            else colors.border.copy(alpha = 0.35f),
-                            RoundedCornerShape(18.dp)
+                        .sereneGlassSurface(
+                            shape = RoundedCornerShape(18.dp),
+                            accentTint = colors.primaryAccent,
+                            elevated = isSelected,
+                            borderWidth = if (isSelected) 1.0.dp else 0.75.dp
                         )
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -721,9 +710,11 @@ internal fun KineticToolTelemetryCard(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize()
-            .clip(RoundedCornerShape(18.dp))
-            .background(colors.cardSurface.copy(alpha = 0.88f))
-            .border(1.dp, colors.primaryAccent.copy(alpha = 0.34f), RoundedCornerShape(18.dp))
+            .sereneGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = colors.primaryAccent,
+                elevated = true
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -822,9 +813,12 @@ internal fun StudioCompletedTelemetryPill(steps: List<String>) {
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.cardSurface.copy(alpha = 0.72f))
-            .border(1.dp, colors.border.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+            .sereneGlassSurface(
+                shape = RoundedCornerShape(14.dp),
+                accentTint = colors.primaryAccent,
+                elevated = false,
+                borderWidth = 0.75.dp
+            )
             .clickable { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -926,13 +920,11 @@ internal fun UpgradedPlayableSongCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.cardSurface.copy(alpha = 0.88f))
-            .border(
-                1.dp,
-                if (badgeText == "Strong match") colors.primaryAccent.copy(alpha = 0.55f)
-                else colors.border.copy(alpha = 0.45f),
-                RoundedCornerShape(16.dp)
+            .sereneGlassSurface(
+                shape = RoundedCornerShape(16.dp),
+                accentTint = if (badgeText == "Strong match") colors.success else colors.primaryAccent,
+                elevated = badgeText == "Strong match",
+                borderWidth = if (badgeText == "Strong match") 1.0.dp else 0.75.dp
             )
             .clickable(onClick = onPlay)
             .padding(horizontal = 11.dp, vertical = 10.dp),

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tunemind.app.ui.components.sereneGlassSurface
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 
 @Composable
@@ -109,12 +110,11 @@ internal fun AgentChatComposer(
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .widthIn(max = 720.dp)
             .fillMaxWidth()
-            .clip(shape)
-            .background(colors.elevatedSurface.copy(alpha = 0.94f))
-            .border(
-                1.dp,
-                if (studioMode != ChatStudioMode.AUTO) accent.copy(alpha = 0.48f) else colors.border.copy(alpha = 0.48f),
-                shape
+            .sereneGlassSurface(
+                shape = shape,
+                accentTint = accent,
+                elevated = true,
+                borderWidth = if (studioMode != ChatStudioMode.AUTO) 1.0.dp else 0.8.dp
             )
             .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)

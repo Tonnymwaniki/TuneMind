@@ -74,6 +74,7 @@ import com.tunemind.app.domain.voice.AgentVoiceManager
 import com.tunemind.app.domain.voice.ArtistRadarStore
 import com.tunemind.app.provider.MusicProviderRegistry
 import com.tunemind.app.ui.components.StudioFeaturePage
+import com.tunemind.app.ui.components.sereneGlassSurface
 import com.tunemind.app.ui.theme.LocalAdaptiveTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -328,9 +329,7 @@ internal fun ChatStudioSidebarDrawer(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(CircleShape)
-                        .background(colors.cardSurface.copy(alpha = 0.90f))
-                        .border(0.75.dp, colors.border.copy(alpha = 0.35f), CircleShape)
+                        .sereneGlassSurface(shape = CircleShape, accentTint = primaryAccent, elevated = false, borderWidth = 0.75.dp)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -358,8 +357,7 @@ internal fun ChatStudioSidebarDrawer(
                     },
                     modifier = Modifier
                         .size(38.dp)
-                        .clip(CircleShape)
-                        .background(colors.cardSurface.copy(alpha = 0.90f))
+                        .sereneGlassSurface(shape = CircleShape, accentTint = primaryAccent, elevated = false, borderWidth = 0.75.dp)
                 ) {
                     Icon(Icons.Rounded.Edit, "New chat", tint = primaryAccent, modifier = Modifier.size(18.dp))
                 }

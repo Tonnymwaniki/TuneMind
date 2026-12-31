@@ -145,6 +145,7 @@ import com.tunemind.app.provider.TuneMindInAppPlayer
 import com.tunemind.app.ui.components.MusicPlayerChooserSheet
 import com.tunemind.app.ui.components.MusicPlayerUiHelper
 import com.tunemind.app.ui.components.SoftGlassCard
+import com.tunemind.app.ui.components.sereneGlassSurface
 import com.tunemind.app.ui.components.SpotifyAttributionBadge
 import com.tunemind.app.ui.components.StudioFeaturePage
 import com.tunemind.app.ui.components.rememberResolvedTrackMedia
@@ -443,9 +444,7 @@ fun AgentChatTabContent(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .clip(CircleShape)
-                        .background(glassFill)
-                        .border(1.dp, glassBorder, CircleShape),
+                        .sereneGlassSurface(shape = CircleShape, accentTint = primaryAccent, elevated = true),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.size(28.dp)) {
@@ -521,9 +520,7 @@ fun AgentChatTabContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(glassFill)
-                            .border(1.dp, glassBorder, CircleShape)
+                            .sereneGlassSurface(shape = CircleShape, accentTint = primaryAccent, elevated = false)
                             .clickable(enabled = !isThinking) {
                                 val about = if (cleanArtist != null) "$currentTrackName by $cleanArtist" else currentTrackName
                                 sendMessage("Tell me about \"$about\" and suggest 3 fresh tracks with a similar groove.")
@@ -598,9 +595,7 @@ fun AgentChatTabContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(glassFill)
-                                .border(0.85.dp, glassBorder, RoundedCornerShape(14.dp))
+                                .sereneGlassSurface(shape = RoundedCornerShape(16.dp), accentTint = primaryAccent, elevated = false)
                                 .heightIn(min = 52.dp)
                                 .clickable { handleSubAction(sub) }
                                 .padding(horizontal = 13.dp, vertical = 10.dp)
@@ -704,8 +699,12 @@ fun AgentChatTabContent(
                                     Row(
                                         modifier = Modifier.weight(1f, fill = false)
                                             .widthIn(max = 440.dp)
-                                            .clip(bubble)
-                                            .background(primaryAccent.copy(alpha = 0.12f))
+                                            .sereneGlassSurface(
+                                                shape = bubble,
+                                                accentTint = primaryAccent,
+                                                elevated = true,
+                                                borderWidth = 0.75.dp
+                                            )
                                             .combinedClickable(
                                                 onClick = { menuOpen = true },
                                                 onLongClickLabel = "Message actions",
@@ -1735,9 +1734,7 @@ private fun CompletedReasoningTracePill(steps: List<String>) {
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize()
-            .clip(RoundedCornerShape(16.dp))
-            .background(glassFill)
-            .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+            .sereneGlassSurface(shape = RoundedCornerShape(16.dp), accentTint = primaryAccent, elevated = false)
             .clickable { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1915,9 +1912,7 @@ private fun StitchPlaylistDraftCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(glassFill)
-            .border(1.dp, primaryAccent.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
+            .sereneGlassSurface(shape = RoundedCornerShape(20.dp), accentTint = primaryAccent, elevated = false)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -2177,7 +2172,6 @@ private fun ChatUniversalSongCardView(
         contentPadding = PaddingValues(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(0.8.dp, colors.border.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
             .clickable { onInspect() }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2377,9 +2371,7 @@ private fun ChatChartListCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(glassFill)
-            .border(1.dp, glassBorder, RoundedCornerShape(22.dp))
+            .sereneGlassSurface(shape = RoundedCornerShape(22.dp), accentTint = primaryAccent, elevated = false)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {

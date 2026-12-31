@@ -16,7 +16,9 @@ data class ThemePreferences(
     val highContrast: Boolean = false,
     // Personal Visual Intelligence (Explicit vs Inferred separation)
     val observedWarmCoolBias: Float = 0.0f, // -1.0 (cool) to +1.0 (warm)
-    val confirmedPreferredAccent: String? = null
+    val confirmedPreferredAccent: String? = null,
+    val lastVisitPaletteId: String? = null,
+    val lastVisitTimestampMs: Long = 0L
 )
 
 class ThemePreferencesRepository(context: Context) {
@@ -44,7 +46,9 @@ class ThemePreferencesRepository(context: Context) {
             reducedMotion = prefs.getBoolean(KEY_REDUCED_MOTION, false),
             highContrast = prefs.getBoolean(KEY_HIGH_CONTRAST, false),
             observedWarmCoolBias = prefs.getFloat(KEY_WARM_COOL_BIAS, 0.0f),
-            confirmedPreferredAccent = prefs.getString(KEY_CONFIRMED_ACCENT, null)
+            confirmedPreferredAccent = prefs.getString(KEY_CONFIRMED_ACCENT, null),
+            lastVisitPaletteId = prefs.getString(KEY_LAST_VISIT_PALETTE, null),
+            lastVisitTimestampMs = prefs.getLong(KEY_LAST_VISIT_TS, 0L)
         )
     }
 
@@ -60,6 +64,15 @@ class ThemePreferencesRepository(context: Context) {
             .putBoolean(KEY_HIGH_CONTRAST, p.highContrast)
             .putFloat(KEY_WARM_COOL_BIAS, p.observedWarmCoolBias)
             .putString(KEY_CONFIRMED_ACCENT, p.confirmedPreferredAccent)
+            .putString(KEY_LAST_VISIT_PALETTE, p.lastVisitPaletteId)
+            .putLong(KEY_LAST_VISIT_TS, p.lastVisitTimestampMs)
+            .apply()
+    }
+
+    fun recordVisitPalette(paletteId: String, timestampMs: Long = System.currentTimeMillis()) {
+        prefs.edit()
+            .putString(KEY_LAST_VISIT_PALETTE, paletteId)
+            .putLong(KEY_LAST_VISIT_TS, timestampMs)
             .apply()
     }
 
@@ -87,5 +100,7 @@ class ThemePreferencesRepository(context: Context) {
         private const val KEY_HIGH_CONTRAST = "high_contrast"
         private const val KEY_WARM_COOL_BIAS = "observed_warm_cool_bias"
         private const val KEY_CONFIRMED_ACCENT = "confirmed_preferred_accent"
+        private const val KEY_LAST_VISIT_PALETTE = "last_visit_palette_id"
+        private const val KEY_LAST_VISIT_TS = "last_visit_timestamp_ms"
     }
 }

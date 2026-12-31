@@ -338,6 +338,21 @@ open class MainActivity : ComponentActivity() {
         val adaptiveState by vm.adaptiveThemeState.collectAsState()
         val themePreferences by vm.themePreferences.collectAsState()
 
+        val shellLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(shellLifecycleOwner, vm) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> vm.onAppReturnedToForeground()
+                    else -> Unit
+                }
+            }
+            shellLifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                shellLifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
         val listeningStats by vm.listeningStats.collectAsState()
         val cleanPlayHistory by vm.cleanPlayHistory.collectAsState()
         val crossAppLibraryTracks by vm.crossAppLibraryTracks.collectAsState()

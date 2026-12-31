@@ -38,35 +38,46 @@ fun StudioAmbientBackground(
         lerp(midBg, theme.recessedBackground, 0.42f)
     }
 
-    val topGlowAlpha = if (isActivePulse) (0.20f * intensity).coerceIn(0.10f, 0.24f)
-    else (0.14f * intensity).coerceIn(0.07f, 0.17f)
-    val bottomGlowAlpha = if (isActivePulse) (0.11f * intensity).coerceIn(0.05f, 0.14f)
-    else (0.07f * intensity).coerceIn(0.03f, 0.10f)
+    val topGlowAlpha = if (isActivePulse) (0.24f * intensity).coerceIn(0.11f, 0.24f)
+    else (0.19f * intensity).coerceIn(0.08f, 0.19f)
+    val bottomGlowAlpha = if (isActivePulse) (0.14f * intensity).coerceIn(0.06f, 0.14f)
+    else (0.10f * intensity).coerceIn(0.04f, 0.11f)
+    val midMistAlpha = (0.08f * intensity).coerceIn(0.03f, 0.08f)
 
     val isLowTier = rememberIsLowTierDevice()
     val bgBrush = remember(topBg, midBg, deepBg) {
         Brush.verticalGradient(colors = listOf(topBg, midBg, deepBg))
     }
 
-    val glowModifier = remember(topAccent, bottomAccent, topGlowAlpha, bottomGlowAlpha, isLowTier) {
+    val glowModifier = remember(topAccent, bottomAccent, topGlowAlpha, bottomGlowAlpha, midMistAlpha, isLowTier) {
         Modifier
             .fillMaxSize()
             .drawWithCache {
                 val w = size.width
                 val h = size.height
-                val topCenter = Offset(w * 0.50f, h * 0.08f)
-                val topRadius = (w * 1.05f).coerceAtLeast(1f)
+                val topCenter = Offset(w * 0.48f, h * 0.07f)
+                val topRadius = (w * 1.15f).coerceAtLeast(1f)
                 val topBrush = Brush.radialGradient(
                     colors = listOf(
                         topAccent.copy(alpha = topGlowAlpha),
-                        topAccent.copy(alpha = topGlowAlpha * 0.32f),
+                        topAccent.copy(alpha = topGlowAlpha * 0.36f),
                         Color.Transparent
                     ),
                     center = topCenter,
                     radius = topRadius
                 )
-                val lowerCenter = Offset(w * 0.82f, h * 0.84f)
-                val lowerRadius = (w * 0.90f).coerceAtLeast(1f)
+                val midCenter = Offset(w * 0.12f, h * 0.46f)
+                val midRadius = (w * 0.92f).coerceAtLeast(1f)
+                val midBrush = if (isLowTier) null else Brush.radialGradient(
+                    colors = listOf(
+                        bottomAccent.copy(alpha = midMistAlpha),
+                        Color.Transparent
+                    ),
+                    center = midCenter,
+                    radius = midRadius
+                )
+                val lowerCenter = Offset(w * 0.86f, h * 0.84f)
+                val lowerRadius = (w * 0.96f).coerceAtLeast(1f)
                 val lowerBrush = if (isLowTier) null else Brush.radialGradient(
                     colors = listOf(
                         bottomAccent.copy(alpha = bottomGlowAlpha),
@@ -77,6 +88,9 @@ fun StudioAmbientBackground(
                 )
                 onDrawBehind {
                     drawCircle(brush = topBrush, center = topCenter, radius = topRadius)
+                    if (midBrush != null) {
+                        drawCircle(brush = midBrush, center = midCenter, radius = midRadius)
+                    }
                     if (lowerBrush != null) {
                         drawCircle(brush = lowerBrush, center = lowerCenter, radius = lowerRadius)
                     }
