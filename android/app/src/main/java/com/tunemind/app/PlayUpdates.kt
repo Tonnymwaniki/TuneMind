@@ -32,9 +32,8 @@ internal fun updateMode(
 ): Int? = when {
     continuing -> AppUpdateType.IMMEDIATE
     alreadyOffered -> null
-    priority == 5 && immediate -> AppUpdateType.IMMEDIATE
-    flexible -> AppUpdateType.FLEXIBLE
     immediate -> AppUpdateType.IMMEDIATE
+    flexible -> AppUpdateType.FLEXIBLE
     else -> null
 }
 
@@ -55,20 +54,46 @@ internal fun PlayUpdates(activity: MainActivity, canPrompt: Boolean) {
         runCatching { AppUpdateManagerFactory.create(activity) }.getOrNull()
     } ?: return
     var downloaded by remember { mutableStateOf(false) }
+    var completing by remember { mutableStateOf(false) }
     var deferred by remember { mutableStateOf(false) }
     var launching by remember { mutableStateOf(false) }
     var offeredVersion by rememberSaveable { mutableIntStateOf(0) }
     var resume by remember { mutableIntStateOf(0) }
     var checkedResume by remember { mutableIntStateOf(-1) }
+
+    fun finishDownloadedUpdate() {
+        if (completing) return
+        completing = true
+        manager.completeUpdate()
+            .addOnFailureListener { err ->
+                Log.w("PlayUpdates", "completeUpdate failed: " + err.javaClass.simpleName)
+                completing = false
+                deferred = false
+            }
+    }
+
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
         launching = false
-        if (it.resultCode != Activity.RESULT_OK && it.resultCode != Activity.RESULT_CANCELED) {
+        if (it.resultCode == Activity.RESULT_OK) {
+            // Re-check once Play returns so any in-progress or downloaded update completes cleanly.
+            checkedResume = -1
+        } else if (it.resultCode != Activity.RESULT_CANCELED) {
             Log.w("PlayUpdates", "Play update returned " + it.resultCode)
         }
     }
     DisposableEffect(manager) {
         val listener = InstallStateUpdatedListener { state ->
-            downloaded = state.installStatus() == InstallStatus.DOWNLOADED
+            when (state.installStatus()) {
+                InstallStatus.DOWNLOADED -> {
+                    downloaded = true
+                    finishDownloadedUpdate()
+                }
+                InstallStatus.INSTALLED, InstallStatus.CANCELED, InstallStatus.FAILED -> {
+                    downloaded = false
+                    completing = false
+                }
+                else -> Unit
+            }
         }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) resume++
@@ -85,9 +110,9 @@ internal fun PlayUpdates(activity: MainActivity, canPrompt: Boolean) {
             manager.unregisterListener(listener)
         }
     }
-    LaunchedEffect(canPrompt, resume) {
+    LaunchedEffect(canPrompt, resume, launching) {
         if (!canPrompt || launching || checkedResume == resume) return@LaunchedEffect
-        delay(800)
+        delay(350)
         if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
         val info = try {
             manager.checkPlay()
@@ -102,7 +127,10 @@ internal fun PlayUpdates(activity: MainActivity, canPrompt: Boolean) {
         if (info == null) return@LaunchedEffect
         if (launching || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
         downloaded = info.installStatus() == InstallStatus.DOWNLOADED
-        if (downloaded) return@LaunchedEffect
+        if (downloaded) {
+            finishDownloadedUpdate()
+            return@LaunchedEffect
+        }
         val continuing = info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS
         if (!continuing && info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE) return@LaunchedEffect
         if (!continuing && info.installStatus() in listOf(
@@ -116,20 +144,30 @@ internal fun PlayUpdates(activity: MainActivity, canPrompt: Boolean) {
             version == offeredVersion
         ) ?: return@LaunchedEffect
         launching = runCatching {
-            manager.startUpdateFlowForResult(info, launcher, AppUpdateOptions.newBuilder(mode).build())
+            manager.startUpdateFlowForResult(
+                info,
+                launcher,
+                AppUpdateOptions.newBuilder(mode)
+                    .setAllowAssetPackDeletion(true)
+                    .build()
+            )
         }.getOrDefault(false)
         if (launching) offeredVersion = version
         else Log.w("PlayUpdates", "Play did not start the update flow")
     }
-    if (downloaded && !deferred && canPrompt) {
+    if (downloaded && !completing && !deferred && canPrompt) {
         val theme = LocalAdaptiveTheme.current
         Snackbar(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
-            containerColor = theme.elevatedSurface, contentColor = theme.primaryText,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 96.dp),
+            containerColor = theme.elevatedSurface,
+            contentColor = theme.primaryText,
             action = {
                 TextButton(onClick = {
                     deferred = true
-                    manager.completeUpdate().addOnFailureListener { deferred = false }
+                    finishDownloadedUpdate()
                 }) { Text("Restart", color = theme.primaryAccent) }
             },
             dismissAction = { TextButton(onClick = { deferred = true }) { Text("Later", color = theme.secondaryText) } }

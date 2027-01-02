@@ -6,9 +6,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlayUpdatesTest {
-    @Test fun preferFlexibleAndUseImmediateWhenOnlyOption() {
-        assertEquals(AppUpdateType.FLEXIBLE, updateMode(false, 2, true, true, false))
+    @Test fun preferImmediateAndFallbackToFlexibleOnlyWhenImmediateDisallowed() {
+        assertEquals(AppUpdateType.IMMEDIATE, updateMode(false, 0, true, true, false))
+        assertEquals(AppUpdateType.IMMEDIATE, updateMode(false, 2, true, true, false))
         assertEquals(AppUpdateType.IMMEDIATE, updateMode(false, 2, true, false, false))
+        assertEquals(AppUpdateType.FLEXIBLE, updateMode(false, 2, false, true, false))
         assertNull(updateMode(false, 2, false, false, false))
         assertNull(updateMode(false, 2, true, true, true))
     }
