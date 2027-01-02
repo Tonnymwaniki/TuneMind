@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AcquisitionTest {
+    @Test fun pendingConfirmationAndLoginAreSeparateFromCompletedSignups() {
+        val events = mutableListOf<String>()
+        val flow = SignupDiagnostics { events.add(it) }
+        flow.choose(true, false)
+        flow.startEmail(true)
+        flow.finish(false, pending = true)
+        flow.startEmail(false)
+        flow.finish(false)
+        flow.startEmail(false)
+        flow.finish(true)
+        flow.start(true)
+        flow.finish(false, cancelled = true)
+        flow.start(true)
+        flow.finish(false, interrupted = true)
+        flow.startEmail(true)
+        flow.choose(false, false)
+        flow.finish(true)
+        assertEquals(listOf("welcome_viewed", "registration_started", "registration_confirmation_required",
+            "email_login_started", "email_login_failed", "email_login_started", "email_login_completed",
+            "google_auth_started", "google_auth_cancelled", "google_auth_started", "google_auth_interrupted",
+            "registration_started"), events)
+    }
+
     @Test fun incompleteSuccessNeverStartsSession() {
         for (bad in listOf("", " ", "null")) {
             assertEquals(EmailOutcome.Invalid, emailOutcome(false, bad, "access", "refresh"))

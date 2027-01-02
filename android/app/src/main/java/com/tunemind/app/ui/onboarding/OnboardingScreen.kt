@@ -232,7 +232,7 @@ private fun AuthFlowContainer(
                         authManager.lastAuthErrorFlow.value.isNullOrBlank()
                     ) {
                         awaitingGoogleOAuthCallback = false
-                        diagnostics.finish(false, cancelled = true)
+                        diagnostics.finish(false, interrupted = true)
                         authInfoNotice = "Google sign-in didn't finish. You can try again or use email."
                     }
                 }
@@ -310,7 +310,7 @@ private fun AuthFlowContainer(
         isSubmitting = true
         focusManager.clearFocus()
         scope.launch {
-            if (isSignUp) diagnostics.start(false)
+            diagnostics.startEmail(isSignUp)
             val res = authManager.signInOrSignUpWithEmail(
                 email = cleanEmail,
                 password = passwordInput,
@@ -318,7 +318,7 @@ private fun AuthFlowContainer(
                 isSignUp = isSignUp
             )
             isSubmitting = false
-            if (isSignUp) diagnostics.finish(res.isSuccess, cancelled = res.exceptionOrNull() is com.tunemind.app.ConfirmationPending)
+            diagnostics.finish(res.isSuccess, pending = res.exceptionOrNull() is com.tunemind.app.ConfirmationPending)
             res.onSuccess {
                 enterApp()
             }.onFailure { err ->
@@ -368,9 +368,9 @@ private fun AuthFlowContainer(
                 var expanded by remember { mutableStateOf(false) }
                 if (com.tunemind.app.BuildConfig.POSTHOG_PROJECT_TOKEN.isNotBlank()) {
                     if (expanded) StudioCheckboxRow(shareSetup, changeSharing,
-                        "Optional: share preview and sign-up steps with PostHog (US) this session. No email or music.")
+                        "Optional: share preview, sign-up and sign-in steps with PostHog (US) this session. No email or music.")
                     else TextButton(onClick = { expanded = true }) {
-                        Text(if (shareSetup) "Analytics on · Manage" else "Privacy options", color = theme.secondaryText)
+                        Text(if (shareSetup) "Setup analytics on · Manage" else "Optional setup analytics", color = theme.secondaryText)
                     }
                 }
             }
@@ -577,7 +577,7 @@ private fun AuthFlowContainer(
                             StudioCheckboxRow(
                                 checked = shareSetup,
                                 onCheckedChange = changeSharing,
-                                text = "Optional: share opening, preview and sign-up steps for this session with PostHog (US). No email or music."
+                                text = "Optional: share opening, preview, sign-up and sign-in steps for this session with PostHog (US). No email or music."
                             )
                         }
 

@@ -41,15 +41,25 @@ internal class SignupDiagnostics(private val emit: (String) -> Unit) {
     fun previewSolved() = once("preview_solved")
     fun enteredApp() = once("onboarding_completed")
 
-    fun start(google: Boolean) {
+    fun start(google: Boolean) = startAttempt(if (google) "google_auth" else "registration")
+    fun startEmail(signUp: Boolean) = startAttempt(if (signUp) "registration" else "email_login")
+
+    private fun startAttempt(name: String) {
         if (id == null || attempt != null) return
-        attempt = if (google) "google_auth" else "registration"
+        attempt = name
         emit("${attempt}_started")
     }
 
-    fun finish(success: Boolean, cancelled: Boolean = false) {
+    fun finish(success: Boolean, cancelled: Boolean = false, pending: Boolean = false, interrupted: Boolean = false) {
         val active = attempt ?: return
         attempt = null
-        if (!cancelled) emit(active + if (success) "_completed" else "_failed")
+        val outcome = when {
+            pending && active == "registration" -> "confirmation_required"
+            interrupted -> "interrupted"
+            cancelled -> "cancelled"
+            success -> "completed"
+            else -> "failed"
+        }
+        emit("${active}_$outcome")
     }
 }

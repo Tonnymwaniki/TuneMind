@@ -78,6 +78,8 @@ class TuneMindApplication : Application(), ImageLoaderFactory {
 
         // Bind user ID + ensure media observer is alive + pre-warm Render instance off the main thread
         Thread {
+            // A listener can start the process without MainActivity or Firebase.
+            runCatching { TuneMindAuthSessionManager.getInstance(applicationContext).ensureFastInitialized() }
             runCatching {
                 com.tunemind.app.service.ListeningRecovery.schedule(applicationContext)
                 com.tunemind.app.service.TuneMindListenerService.ensureObserverRunning(applicationContext)
@@ -93,7 +95,6 @@ class TuneMindApplication : Application(), ImageLoaderFactory {
             runCatching {
                 if (FirebaseApp.getApps(this).isNotEmpty()) {
                     val sessionMgr = TuneMindAuthSessionManager.getInstance(applicationContext)
-                    sessionMgr.ensureFastInitialized()
                     sessionMgr.sessionFlow.value.userId
                         .takeIf { it.isNotBlank() }
                         ?.let { FirebaseCrashlytics.getInstance().setUserId(it) }

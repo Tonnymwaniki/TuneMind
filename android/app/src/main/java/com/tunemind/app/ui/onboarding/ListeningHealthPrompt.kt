@@ -6,6 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.tunemind.app.ProductAnalytics
+import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -79,6 +82,7 @@ internal fun ListeningHealthPrompt(showOptional: Boolean = false) {
         }
         StudioFeatureWindow(onBack = close) { ListeningSetupScreen(onFinish = close) }
     }
+    if (!showOptional && !open) OptionalAnalyticsChoice()
     val health = status.health(PermissionUtils.hasXiaomiAutostart, confirmed)
     if (health.complete && status.optionalMissing == 0) return
     if (health.complete && reviewed) {
@@ -106,5 +110,33 @@ internal fun ListeningHealthPrompt(showOptional: Boolean = false) {
             else -> "Your listening setup is ready. Choose which optional features to enable."
         }, color = t.secondaryText, fontSize = 14.sp, lineHeight = 19.sp)
         Text("Review permissions  ›", fontSize = 14.sp, color = t.primaryAccent, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+internal const val analyticsDisclosure =
+    "Share usage, setup, music detection status, device and subscription activity with PostHog (US). " +
+    "No song details, audio or chat text. Paused in Private Session. Change anytime in Settings."
+
+/** Independent of the session-only choice in the welcome flow and the listening health score. */
+@Composable
+private fun OptionalAnalyticsChoice() {
+    val context = LocalContext.current
+    val theme = LocalAdaptiveTheme.current
+    val session by TuneMindAuthSessionManager.getInstance(context).sessionFlow.collectAsState()
+    var undecided by remember(session.userId, session.isSupabaseAuthenticated, session.isLoggedIn) {
+        mutableStateOf(ProductAnalytics.needsChoice(context))
+    }
+    if (!undecided || !ProductAnalytics.needsChoice(context)) return
+    fun decide(value: Boolean) {
+        ProductAnalytics.choose(context, value)
+        undecided = false
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Text("Help improve TuneMind · Optional", color = theme.primaryText, fontWeight = FontWeight.SemiBold)
+        Text(analyticsDisclosure, color = theme.secondaryText, fontSize = 13.sp, lineHeight = 18.sp)
+        Row {
+            TextButton(onClick = { decide(false) }) { Text("No thanks", color = theme.primaryAccent) }
+            TextButton(onClick = { decide(true) }) { Text("Share analytics", color = theme.primaryAccent) }
+        }
     }
 }

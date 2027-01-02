@@ -529,6 +529,7 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
         )
 
         val recordingDao = dao
+        val onSaved = if (inMemoryAllowsIncrement) com.tunemind.app.ProductAnalytics.onPlaySaved(appContext) else null
         scope.launch {
             runCatching {
                 // Persistent DB dedupe guard across process restarts: prevents resuming a paused
@@ -587,6 +588,8 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                             measuredPlaybackMs = session.measuredMs.takeIf { it > 0 }
                         )
                     )
+                    // Room succeeded. Optional artwork, library and sync work must not gate activation.
+                    onSaved?.invoke()
                 }
 
                 upsertLibraryMergeSync(
@@ -615,7 +618,6 @@ class CrossAppPlayRecorder private constructor(private val context: Context) {
                     trackId = session.trackId
                 )
                 if (shouldIncrementCount) {
-                    com.tunemind.app.ProductAnalytics.firstRecordedPlay(appContext)
                     com.tunemind.app.data.supabase.SupabaseIntelligenceSyncManager
                         .triggerRelationalTrackCardsSyncAsync(appContext)
                 }

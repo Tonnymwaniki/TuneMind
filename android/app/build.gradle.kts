@@ -95,6 +95,21 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     rootProject.file(releaseStoreFilePath).exists()
 
+val projectToken = System.getenv("POSTHOG_PROJECT_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: dotEnvProps.getProperty("POSTHOG_PROJECT_TOKEN", "").trim()
+require(projectToken.isBlank() || projectToken.matches(Regex("phc_[A-Za-z0-9_-]+"))) {
+    "POSTHOG_PROJECT_TOKEN must be a public project token"
+}
+val verifyAnalyticsConfig by tasks.registering {
+    val configured = projectToken.isNotBlank()
+    doLast {
+        check(configured) {
+            "Release requires POSTHOG_PROJECT_TOKEN in the build environment or .env.posthog.local"
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(verifyAnalyticsConfig) }
+
 android {
     namespace = "com.tunemind.app"
 
@@ -110,8 +125,6 @@ android {
         applicationId = "com.tunemind.app"
         minSdk = 26
         targetSdk = 36
-        val projectToken = System.getenv("POSTHOG_PROJECT_TOKEN") ?: dotEnvProps.getProperty("POSTHOG_PROJECT_TOKEN", "")
-        require(projectToken.isBlank() || projectToken.matches(Regex("phc_[A-Za-z0-9_-]+")))
         buildConfigField("String", "POSTHOG_PROJECT_TOKEN", "\"$projectToken\"")
         versionCode = 18
         versionName = "1.1.1"

@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +23,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
+import com.tunemind.app.ProductAnalytics
+import com.tunemind.app.ProductAnalytics.Event
+import com.tunemind.app.data.auth.TuneMindAuthSessionManager
 import com.tunemind.app.service.ListeningPolicy
 import com.tunemind.app.service.ListeningRecovery
 import com.tunemind.app.service.TuneMindListenerService
@@ -40,6 +44,9 @@ internal object ListeningSetup {
     var revision by mutableIntStateOf(0)
         private set
     fun finish(context: Context) {
+        if (!PermissionUtils.hasNotificationListenerPermission(context)) {
+            ProductAnalytics.track(context, Event.detection_setup_skipped)
+        }
         prefs(context).edit().putBoolean("listening_reviewed_v1", true).apply()
         revision++
     }
@@ -120,6 +127,14 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
     }
 
     val health = status.health(xiaomi, confirmed)
+    val session by TuneMindAuthSessionManager.getInstance(context).sessionFlow.collectAsState()
+    var analytics by remember(session.userId, refresh) { mutableStateOf(ProductAnalytics.enabled(context)) }
+    LaunchedEffect(session.userId, analytics, status.detection) {
+        if (analytics) {
+            ProductAnalytics.track(context, Event.permissions_explained)
+            if (status.detection) ProductAnalytics.track(context, Event.permissions_granted)
+        }
+    }
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
             Text("Listening setup", color = theme.primaryText, fontSize = 30.sp, fontWeight = FontWeight.Bold)
@@ -131,7 +146,22 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             HealthMeter(health)
             AccessRow("Music detection", "Allow notification access to identify songs from music players, even when TuneMind is closed. Titles, artists and play times are saved on this phone and synced to your account.",
-                status.detection) { PermissionUtils.openNotificationListenerSettings(context) }
+                status.detection) {
+                ProductAnalytics.track(context, Event.detection_settings_opened)
+                PermissionUtils.openNotificationListenerSettings(context)
+            }
+            if (ProductAnalytics.configured && session.isSupabaseAuthenticated && session.isLoggedIn) {
+                Row(Modifier.fillMaxWidth().toggleable(analytics, role = Role.Checkbox) {
+                    ProductAnalytics.choose(context, it)
+                    analytics = ProductAnalytics.enabled(context)
+                }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = analytics, onCheckedChange = null)
+                    Column(Modifier.padding(start = 14.dp)) {
+                        Text("Optional analytics", color = theme.primaryText, fontWeight = FontWeight.SemiBold)
+                        Text(analyticsDisclosure, color = theme.secondaryText, fontSize = 13.sp, lineHeight = 18.sp)
+                    }
+                }
+            }
             AccessRow("Background battery use", "Find TuneMind in battery settings and allow unrestricted use to reduce gaps when the screen is off.",
                 status.battery, "Review") { PermissionUtils.openBatteryOptimizationSettings(context) }
             if (xiaomi) {
@@ -173,24 +203,6 @@ internal fun ListeningSetupScreen(onFinish: () -> Unit) {
             }
             AccessRow("Return from Spotify", "Display over other apps lets TuneMind return to the foreground after starting playback in Spotify.",
                 status.overlay, "Review") { PermissionUtils.openOverlayPermissionSettings(context) }
-            var analytics by remember { mutableStateOf(com.tunemind.app.ProductAnalytics.enabled(context)) }
-            LaunchedEffect(analytics) {
-                if (analytics) com.tunemind.app.ProductAnalytics.track(context,
-                    com.tunemind.app.ProductAnalytics.Event.permissions_explained)
-            }
-            LaunchedEffect(analytics, status.detection) {
-                if (analytics && status.detection) com.tunemind.app.ProductAnalytics.track(context,
-                    com.tunemind.app.ProductAnalytics.Event.permissions_granted)
-            }
-            Spacer(Modifier.height(16.dp))
-            Text("Optional analytics", color = theme.primaryAccent, fontWeight = FontWeight.SemiBold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = analytics, onCheckedChange = {
-                    com.tunemind.app.ProductAnalytics.choose(context, it)
-                    analytics = com.tunemind.app.ProductAnalytics.enabled(context)
-                })
-                Text("Share optional usage, setup, music detection status, device and subscription analytics with PostHog (US). No music history, audio or chat text. Change anytime in Settings.", color = theme.primaryText, fontSize = 14.sp)
-            }
         }
         Button(onClick = onFinish, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(min = 52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.primaryText, contentColor = theme.cardSurface)) {

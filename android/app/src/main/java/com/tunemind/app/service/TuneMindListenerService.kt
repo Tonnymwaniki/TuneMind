@@ -39,6 +39,7 @@ class TuneMindListenerService : NotificationListenerService() {
         stopEmitted.set(false)
         isConnected = true
         instance = this
+        com.tunemind.app.ProductAnalytics.track(applicationContext, com.tunemind.app.ProductAnalytics.Event.listener_connected)
         Log.i(TAG, "Notification listener connected; ensuring shared media observer is active")
 
         serviceScope.launch {
