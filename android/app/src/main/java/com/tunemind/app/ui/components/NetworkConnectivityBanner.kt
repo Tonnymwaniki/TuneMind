@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -34,6 +33,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -131,6 +133,7 @@ object TuneMindNetworkState {
 fun rememberIsNetworkOnline(): Pair<Boolean, () -> Unit> {
     val context = LocalContext.current
     var isOnline by remember { mutableStateOf(TuneMindNetworkState.checkNow(context)) }
+    val scope = rememberCoroutineScope()
 
     DisposableEffect(context) {
         val cm = runCatching {
@@ -140,37 +143,35 @@ fun rememberIsNetworkOnline(): Pair<Boolean, () -> Unit> {
         if (cm == null) {
             onDispose { }
         } else {
+            // A Wi-Fi/cellular handover can briefly have no validated route. Coalesce callbacks
+            // and re-read the default network instead of trusting the previous network's state.
+            val changes = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val observer = scope.launch {
+                changes.receiveAsFlow().collectLatest {
+                    delay(650L)
+                    isOnline = TuneMindNetworkState.checkNow(context)
+                }
+            }
             val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    val online = TuneMindNetworkState.checkNow(context)
-                    isOnline = online
-                }
-
-                override fun onLost(network: Network) {
-                    val online = TuneMindNetworkState.checkNow(context)
-                    isOnline = online
-                }
+                override fun onAvailable(network: Network) { changes.trySend(Unit) }
+                override fun onLost(network: Network) { changes.trySend(Unit) }
 
                 override fun onCapabilitiesChanged(
                     network: Network,
                     networkCapabilities: NetworkCapabilities
                 ) {
-                    val tier = TuneMindNetworkState.classifyCapabilities(context, networkCapabilities)
-                    val online = tier != NetworkQualityTier.OFFLINE
-                    TuneMindNetworkState.update(online, tier)
-                    isOnline = online
+                    changes.trySend(Unit)
                 }
             }
 
             runCatching {
-                val request = NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .build()
-                cm.registerNetworkCallback(request, callback)
+                cm.registerDefaultNetworkCallback(callback)
             }
 
             onDispose {
                 runCatching { cm.unregisterNetworkCallback(callback) }
+                changes.close()
+                observer.cancel()
             }
         }
     }

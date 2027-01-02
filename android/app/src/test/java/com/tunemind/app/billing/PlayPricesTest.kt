@@ -20,6 +20,7 @@ class PlayPricesTest {
     @Test fun partialCatalogDoesNotBlockSecondPlanOrChangeMembership() {
         val plans = defaultFallbackPlans().map { it.copy(isPlayProductReady = true) }
         val active = BillingUiState(isPlayBillingReady = true, plans = plans,
+            billingSource = "google_play", entitlementConfirmed = true,
             hasProAccess = true, tier = TuneMindTier.PRO, premiumAccessUntilMs = Long.MAX_VALUE)
         assertTrue(active.hasAllPrices)
         val partial = active.copy(plans = listOf(plans.first(), defaultFallbackPlans().last()))

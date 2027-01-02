@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -144,7 +146,7 @@ data class BillingUiState(
     val hasActivePremiumAccess: Boolean
         get() = hasPaidAccess || hasReviewerAccess || hasActiveTrial
     val hasPaidAccess: Boolean
-        get() = hasProAccess && tier != TuneMindTier.FREE &&
+        get() = entitlementConfirmed && hasProAccess && tier != TuneMindTier.FREE &&
             billingSource == "google_play" &&
             premiumAccessUntilMs > System.currentTimeMillis()
 
@@ -235,12 +237,18 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     private val _state = MutableStateFlow(loadCachedState())
     val state: StateFlow<BillingUiState> = _state.asStateFlow()
 
-    fun reloadForActiveAccount() {
+    @Synchronized fun reloadForActiveAccount() {
+        val owner = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value.userId
+        if (owner.isBlank() || owner != refreshOwner) {
+            refreshSequence.incrementAndGet()
+            inFlight = null
+        }
         catalogGeneration.incrementAndGet()
         subsDetailsMap = emptyMap()
         inAppDetailsMap = emptyMap()
         activePurchases = emptyList()
-        _state.value = loadCachedState()
+        val cached = loadCachedState()
+        _state.update { it.forAccountReload(owner, cached) }
         scope.launch {
             refreshEntitlementFromBackend()
             withContext(Dispatchers.Main) {
@@ -307,7 +315,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     fun clearStatusMessage() {
-        _state.value = _state.value.copy(statusMessage = null)
+        _state.update { it.copy(statusMessage = null) }
     }
 
     private fun ensurePlayConnection(onConnected: (() -> Unit)? = null) {
@@ -408,17 +416,17 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }
         val details = inAppDetailsMap[productId]
         if (!billingClient.isReady || details == null) {
-            _state.value = _state.value.copy(statusMessage = "Connecting to Google Play. Try again when pricing is available.")
+            _state.update { it.copy(statusMessage = "Connecting to Google Play. Try again when pricing is available.") }
             if (billingClient.isReady) queryPlayProducts() else ensurePlayConnection()
             return
         }
         scope.launch {
-            _state.value = _state.value.copy(isLoading = true, statusMessage = null)
+            _state.update { it.copy(isLoading = true, statusMessage = null) }
             val auth = TuneMindAuthSessionManager.getInstance(appContext)
             val user = auth.sessionFlow.value.userId
             val accountId = preparePlayAccount()
             if (accountId == null || auth.sessionFlow.value.userId != user || activity.isFinishing || activity.isDestroyed) {
-                _state.value = _state.value.copy(isLoading = false, statusMessage = "Google Play could not start checkout. Refresh access and try again.")
+                _state.update { it.copy(isLoading = false, statusMessage = "Google Play could not start checkout. Refresh access and try again.") }
                 return@launch
             }
             val params = BillingFlowParams.ProductDetailsParams.newBuilder()
@@ -430,7 +438,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 .build()
             val result = withContext(Dispatchers.Main) { billingClient.launchBillingFlow(activity, checkout) }
             if (result.responseCode != BillingClient.BillingResponseCode.OK) {
-                _state.value = _state.value.copy(isLoading = false, statusMessage = "Google Play checkout could not open. Try again.")
+                _state.update { it.copy(isLoading = false, statusMessage = "Google Play checkout could not open. Try again.") }
             }
         }
     }
@@ -497,17 +505,17 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         val details = subsDetailsMap[productId]
         val offer = details?.monthlyOffer()
         if (!billingClient.isReady || details == null || offer == null) {
-            _state.value = _state.value.copy(statusMessage = "Connecting to Google Play. Try again when pricing is available.")
+            _state.update { it.copy(statusMessage = "Connecting to Google Play. Try again when pricing is available.") }
             if (billingClient.isReady) queryPlayProducts() else ensurePlayConnection()
             return
         }
         scope.launch {
-            _state.value = _state.value.copy(isLoading = true, statusMessage = null)
+            _state.update { it.copy(isLoading = true, statusMessage = null) }
             val auth = TuneMindAuthSessionManager.getInstance(appContext)
             val user = auth.sessionFlow.value.userId
             val accountId = preparePlayAccount()
             if (accountId == null || auth.sessionFlow.value.userId != user || activity.isFinishing || activity.isDestroyed) {
-                _state.value = _state.value.copy(isLoading = false, statusMessage = "Google Play could not start checkout. Refresh access and try again.")
+                _state.update { it.copy(isLoading = false, statusMessage = "Google Play could not start checkout. Refresh access and try again.") }
                 return@launch
             }
             val current = _state.value.activePlanId
@@ -516,14 +524,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             val flow = BillingFlowParams.newBuilder().setObfuscatedAccountId(accountId)
             if (_state.value.hasPaidAccess && current != null) {
                 if (current == productId) {
-                    _state.value = _state.value.copy(isLoading = false)
+                    _state.update { it.copy(isLoading = false) }
                     return@launch
                 }
                 val existing = activePurchases.firstOrNull {
                     current in it.products && it.accountIdentifiers?.obfuscatedAccountId == accountId
                 }
                 if (existing == null) {
-                    _state.value = _state.value.copy(isLoading = false, statusMessage = "Restore your purchase using the original Google Play account before switching plans.")
+                    _state.update { it.copy(isLoading = false, statusMessage = "Restore your purchase using the original Google Play account before switching plans.") }
                     return@launch
                 }
                 val mode = if (productId == PRODUCT_ULTRA_MONTHLY) {
@@ -550,7 +558,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 val message = if (result.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED)
                     "Google Play already has this purchase. Tap Restore purchases."
                 else "Google Play checkout could not open. Try again."
-                _state.value = _state.value.copy(isLoading = false, statusMessage = message)
+                _state.update { it.copy(isLoading = false, statusMessage = message) }
             }
         }
     }
@@ -573,14 +581,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     fun restorePurchases() {
-        _state.value = _state.value.copy(isLoading = true, statusMessage = null)
+        _state.update { it.copy(isLoading = true, statusMessage = null) }
         if (!billingClient.isReady) {
             ensurePlayConnection {
                 queryAndRestoreActivePurchases(silent = false)
             }
             scope.launch {
                 refreshEntitlementFromBackend()
-                _state.value = _state.value.copy(isLoading = false)
+                _state.update { it.copy(isLoading = false) }
             }
             return
         }
@@ -596,10 +604,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         billingClient.queryPurchasesAsync(params) { billingResult, purchasesList ->
             if (billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
                 if (!silent) {
-                    _state.value = _state.value.copy(
+                    _state.update { current -> current.copy(
                         isLoading = false,
                         statusMessage = "Could not query Google Play purchases right now."
-                    )
+                    ) }
                 }
                 return@queryPurchasesAsync
             }
@@ -610,11 +618,15 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 scope.launch {
                     refreshEntitlementFromBackend()
                     if (!silent) {
-                        val hasPro = _state.value.hasProAccess
-                        _state.value = _state.value.copy(
-                            isLoading = false,
-                            statusMessage = if (hasPro) "Subscription restored." else "No active Google Play subscription found for this account."
-                        )
+                        _state.update { current ->
+                            current.copy(isLoading = false, statusMessage = when {
+                                current.hasPaidAccess -> "Your Google Play subscription is active."
+                                current.hasActiveTrial -> "Your free trial is active."
+                                current.hasReviewerAccess -> "Your reviewer access is active."
+                                !current.entitlementConfirmed -> "Couldn’t verify access. Check your connection and retry."
+                                else -> "No active Google Play subscription found for this account."
+                            })
+                        }
                     }
                 }
                 return@queryPurchasesAsync
@@ -625,12 +637,12 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 for (purchase in purchased) {
                     if (verifyAndHandlePurchase(purchase)) restoredAny = true
                 }
-                _state.value = _state.value.copy(
+                _state.update { current -> current.copy(
                     isLoading = false,
                     statusMessage = if (!silent) {
                         if (restoredAny) "Subscription restored successfully." else "Could not verify active Google Play subscription."
-                    } else _state.value.statusMessage
-                )
+                    } else current.statusMessage
+                ) }
             }
         }
     }
@@ -640,7 +652,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
             BillingClient.BillingResponseCode.OK -> {
                 val list = purchases.orEmpty()
                 if (list.isEmpty()) return
-                _state.value = _state.value.copy(isLoading = true, statusMessage = null)
+                _state.update { it.copy(isLoading = true, statusMessage = null) }
                 scope.launch {
                     var anySuccess = false
                     var lastProductId = ""
@@ -651,10 +663,10 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                                 anySuccess = true
                             }
                         } else if (purchase.purchaseState == Purchase.PurchaseState.PENDING) {
-                            _state.value = _state.value.copy(
+                            _state.update { current -> current.copy(
                                 isLoading = false,
                                 statusMessage = "Payment pending in Google Play. Access unlocks automatically once confirmed."
-                            )
+                            ) }
                         }
                     }
                     val successLabel = when {
@@ -662,23 +674,23 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                         lastProductId == PRODUCT_ULTRA_MONTHLY -> "TuneMind Ultra is active."
                         else -> "Google Play confirmed the purchase. Check your current plan below."
                     }
-                    _state.value = _state.value.copy(
+                    _state.update { current -> current.copy(
                         isLoading = false,
                         statusMessage = successLabel
-                    )
+                    ) }
                 }
             }
             BillingClient.BillingResponseCode.USER_CANCELED -> {
-                _state.value = _state.value.copy(
+                _state.update { current -> current.copy(
                     isLoading = false,
                     statusMessage = "Purchase cancelled."
-                )
+                ) }
             }
             else -> {
-                _state.value = _state.value.copy(
+                _state.update { current -> current.copy(
                     isLoading = false,
                     statusMessage = "Purchase could not be completed (Google Play code ${billingResult.responseCode})."
-                )
+                ) }
             }
         }
     }
@@ -729,7 +741,7 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful || text.isBlank()) return@withContext false
                 val root = JSONObject(text)
-                root.optJSONObject("entitlement")?.let { applyEntitlementJson(it) }
+                if (root.optBoolean("verified")) root.optJSONObject("entitlement")?.let { applyPurchase(it) }
                 root.optBoolean("verified", false)
             }
         } catch (e: Exception) {
@@ -769,14 +781,14 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful || text.isBlank() || authManager.sessionFlow.value.userId != authSession.userId) {
                     if (authManager.sessionFlow.value.userId == authSession.userId) {
-                        _state.value = _state.value.copy(statusMessage = "Purchase verification is pending. Tap Restore purchases to retry.")
+                        _state.update { it.copy(statusMessage = "Purchase verification is pending. Tap Restore purchases to retry.") }
                     }
                     return@withContext false
                 }
                 val root = JSONObject(text)
                 val entJson = root.optJSONObject("entitlement")
-                if (entJson != null) {
-                    applyEntitlementJson(entJson)
+                if (entJson != null && root.optBoolean("verified")) {
+                    applyPurchase(entJson)
                 }
                 root.optBoolean("verified", false)
             }
@@ -787,6 +799,25 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
     }
 
     private val refreshSequence = java.util.concurrent.atomic.AtomicLong()
+    private var refreshOwner = ""
+    private var inFlight: Deferred<BillingUiState>? = null
+
+    // Play restore, foreground and the first tap can all ask at startup. Share only
+    // concurrent requests for the same account. A newer purchase supersedes a GET.
+    @Synchronized private fun refreshFor(account: String): Deferred<BillingUiState> {
+        inFlight?.takeIf { it.isActive && refreshOwner == account }?.let { return it }
+        refreshOwner = account
+        val generation = refreshSequence.incrementAndGet()
+        return scope.async { fetchEntitlement(account, generation) }.also { inFlight = it }
+    }
+
+    @Synchronized private fun applyPurchase(snapshot: JSONObject) {
+        val account = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value.userId
+        if (!snapshot.isBillingSnapshotFor(account)) return
+        refreshSequence.incrementAndGet()
+        inFlight = null
+        applyServerSnapshot(snapshot, fromBilling = false)
+    }
 
     private fun computeHashedDeviceId(): String? {
         return runCatching {
@@ -801,13 +832,20 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         }.getOrNull()
     }
 
-    suspend fun refreshEntitlementFromBackend(): BillingUiState = withContext(Dispatchers.IO) {
-        val generation = refreshSequence.incrementAndGet()
+    suspend fun refreshEntitlementFromBackend(): BillingUiState {
+        val session = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value
+        if (!session.isSupabaseAuthenticated || session.userId.isBlank()) return BillingUiState()
+        val current = refreshFor(session.userId).await()
+        return if (current.entitlementOwner == session.userId) current else BillingUiState()
+    }
+
+    private suspend fun fetchEntitlement(account: String, generation: Long): BillingUiState = withContext(Dispatchers.IO) {
         var accepted = false
         try {
             val baseUrl = BackendEndpointManager.getActiveHttpBaseUrl(appContext).trimEnd('/')
             val authMgr = TuneMindAuthSessionManager.getInstance(appContext)
             val authSession = authMgr.sessionFlow.value
+            if (authSession.userId != account || !authSession.isSupabaseAuthenticated) return@withContext BillingUiState()
             val reqBuilder = Request.Builder()
                 .url("$baseUrl/api/v1/billing/entitlement?userId=${Uri.encode(authSession.userId)}")
                 .get()
@@ -825,10 +863,13 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
                 if (resp.isSuccessful && text.isNotBlank() && authMgr.sessionFlow.value.userId == authSession.userId) {
                     val root = JSONObject(text)
                     val entJson = root.optJSONObject("entitlement")
-                    if (entJson != null && generation == refreshSequence.get() &&
-                        authSession.isSupabaseAuthenticated && entJson.optString("userId") == authSession.userId) {
-                        applyServerSnapshot(entJson, fromBilling = true)
-                        accepted = true
+                    if (entJson != null && entJson.isBillingSnapshotFor(account)) {
+                        synchronized(this@TuneMindBillingManager) {
+                            if (generation == refreshSequence.get() && authMgr.sessionFlow.value.userId == account) {
+                                applyServerSnapshot(entJson, fromBilling = true)
+                                accepted = true
+                            }
+                        }
                     }
                 }
             }
@@ -837,17 +878,22 @@ class TuneMindBillingManager private constructor(context: Context) : PurchasesUp
         } finally {
             if (!accepted && generation == refreshSequence.get()) {
                 val state = _state.value
-                if (state.reviewer != null) _state.compareAndSet(state, state.copy(reviewer = null))
+                if (state.entitlementOwner == account && state.reviewer != null && !state.hasReviewerAccess)
+                    _state.compareAndSet(state, state.copy(reviewer = null))
             }
         }
         _state.value
     }
 
     fun showPurchasesUnavailable() {
-        _state.value = _state.value.copy(statusMessage = "Subscriptions are not yet available.")
+        _state.update { it.copy(statusMessage = "Subscriptions are not yet available.") }
     }
 
-    fun applyEntitlementJson(entJson: JSONObject) = applyServerSnapshot(entJson, fromBilling = false)
+    fun applyEntitlementJson(entJson: JSONObject) {
+        val session = TuneMindAuthSessionManager.getInstance(appContext).sessionFlow.value
+        if (!session.isSupabaseAuthenticated) return
+        _state.update { it.withUsageFrom(entJson, session.userId) }
+    }
 
     @Synchronized
     private fun applyServerSnapshot(entJson: JSONObject, fromBilling: Boolean) {

@@ -105,6 +105,7 @@ internal fun PremiumAccessPage(
 
     val headline = when {
         !signedIn -> "Sign in to unlock TuneMind AI"
+        !billingState.entitlementConfirmed -> "Checking your access"
         billingState.hasReviewerAccess -> "Complimentary Ultra access"
         isActiveTrial -> "7-Day Free Trial active"
         isUltra -> "You're on TuneMind Ultra"
@@ -115,6 +116,7 @@ internal fun PremiumAccessPage(
 
     val subtitle = when {
         !signedIn -> "Sign in to start your 7-day free trial — no card needed."
+        !billingState.entitlementConfirmed -> "Connect to the internet to verify your current plan."
         billingState.hasReviewerAccess -> "Reviewer access expires automatically. Google Play subscriptions are separate."
         isActiveTrial -> "${billingState.trialDaysRemaining} ${if (billingState.trialDaysRemaining == 1) "day" else "days"} remaining · Subscribe anytime to keep 17 daily For You songs and unlock full monthly AI limits."
         isPro -> "Switch to Ultra anytime for 2.4× more monthly Voice minutes and Research Chat."
@@ -136,6 +138,7 @@ internal fun PremiumAccessPage(
                             try {
                                 val updated = onCheckAccess()
                                 refreshFeedback = when {
+                                    !updated.entitlementConfirmed -> "Couldn’t verify access. Check your connection and try again."
                                     updated.hasReviewerAccess -> "Complimentary Ultra reviewer access is active."
                                     updated.hasPaidAccess ->
                                         "${if (updated.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"} is active."

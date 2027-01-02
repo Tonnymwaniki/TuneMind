@@ -215,6 +215,8 @@ fun SettingsScreen(
 
             val settingsSubSubtitle = when {
                 billingState.hasReviewerAccess -> "Ultra · Complimentary reviewer access"
+                billingState.hasActiveTrial -> "7-day free trial · View usage"
+                !billingState.entitlementConfirmed -> "Check your plan and usage"
                 billingState.hasActivePremiumAccess && billingState.tier == com.tunemind.app.billing.TuneMindTier.ULTRA ->
                     "TuneMind Ultra active · Monthly usage & billing"
                 billingState.hasActivePremiumAccess ->

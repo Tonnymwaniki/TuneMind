@@ -40,20 +40,20 @@ class AdaptiveThemeEngineTest {
     @Test
     fun testTimeBasedAtmospheresExposeTheirBackgroundAndAccent() {
         val expected = listOf(
-            Triple(8, Color(0xFF070D14), Color(0xFF38BDF8)),
-            Triple(14, Color(0xFF07100D), Color(0xFF10B981)),
-            Triple(19, Color(0xFF110B08), Color(0xFFF59E0B)),
-            Triple(23, Color(0xFF0B0912), Color(0xFFA78BFA))
+            8 to TuneMindPalettes.Morning,
+            14 to TuneMindPalettes.Afternoon,
+            19 to TuneMindPalettes.Evening,
+            23 to TuneMindPalettes.Night
         )
         val preferences = ThemePreferences(behavior = ThemeBehavior.TIME_BASED)
-        for ((hour, background, accent) in expected) {
+        for ((hour, palette) in expected) {
             val calendar = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, hour)
                 set(Calendar.MINUTE, 0)
             }
             val state = AdaptiveThemeEngine.composeTheme(preferences, calendar)
-            assertEquals(background, state.primaryBackground)
-            assertEquals(accent, state.primaryAccent)
+            assertEquals(palette.primaryBackground, state.primaryBackground)
+            assertEquals(palette.primaryAccent, state.primaryAccent)
         }
     }
 

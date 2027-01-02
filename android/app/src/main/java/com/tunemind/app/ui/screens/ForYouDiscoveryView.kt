@@ -77,6 +77,7 @@ fun LazyListScope.forYouDiscoveryItems(
     recommendations: List<AiRecommendationEntity>,
     mode: DiscoveryMode,
     hasPremium: Boolean,
+    accessPending: Boolean = false,
     premiumAiEnabled: Boolean,
     aiOpenAccess: Boolean = true,
     enabled: Boolean,
@@ -94,6 +95,17 @@ fun LazyListScope.forYouDiscoveryItems(
     isWildcardSaved: (String, String) -> Boolean = { _, _ -> false },
     onSaveWildcard: (title: String, artist: String, chart: String?, year: Int?, save: Boolean) -> Unit = { _, _, _, _, _ -> }
 ) {
+    if (accessPending) {
+        item("for_you_verifying") {
+            val theme = LocalAdaptiveTheme.current
+            Column(Modifier.fillMaxWidth().padding(vertical = 20.dp)) {
+                Text("Checking For You access", color = theme.primaryText)
+                Text("An internet connection is needed to verify your plan.", color = theme.secondaryText)
+                TextButton(onClick = onUpgrade) { Text("Check again", color = theme.primaryAccent) }
+            }
+        }
+        return
+    }
     if (!hasPremium) {
         item("for_you_pro") {
             val theme = LocalAdaptiveTheme.current

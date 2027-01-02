@@ -350,16 +350,23 @@ fun PulseAgentScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                // Equal space above and below the chat section, even when either slot is empty.
+                // Short screens and large text get a single accessible scrolling column.
+                val compact = maxHeight < 460.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = maxHeight)
-                        .verticalScroll(scrollState)
+                    modifier = Modifier.fillMaxSize()
+                        .then(if (compact) Modifier.verticalScroll(scrollState) else Modifier)
                         .padding(horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.Center
+                ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (compact) Modifier else Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    )
                 ) {
                     com.tunemind.app.ui.onboarding.ListeningHealthPrompt()
+                }
 
                 // Centered Hero + Premium SoftGlass "Ask Chat" Portal
                 Column(
@@ -441,12 +448,17 @@ fun PulseAgentScreen(
                             fontSize = 28.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 34.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             letterSpacing = (-0.15).sp,
                             color = colors.primaryText,
                             textAlign = TextAlign.Center
                         )
                         Text(
                             text = dailyGreeting.second,
+                            minLines = 3,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                             color = colors.secondaryText,
                             fontSize = 13.5.sp,
                             lineHeight = 20.sp,
@@ -565,6 +577,12 @@ fun PulseAgentScreen(
                     }
                 }
 
+                Column(
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (compact) Modifier else Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    ),
+                    verticalArrangement = Arrangement.Bottom
+                ) {
                 listenerFeedback()
 
                 // Bottom Editorial Context Strip (Suggested Mix + Now Playing above FloatingGlassDock)
@@ -598,6 +616,7 @@ fun PulseAgentScreen(
                         accentColor = colors.primaryAccent,
                         onClick = onOpenNowPlaying
                     )
+                }
                 }
                 }
             }

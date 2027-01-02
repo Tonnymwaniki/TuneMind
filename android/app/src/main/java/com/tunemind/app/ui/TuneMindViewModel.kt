@@ -285,6 +285,12 @@ class TuneMindViewModel : ViewModel() {
             _billingState.value = mgr.state.value
             viewModelScope.launch {
                 mgr.state.collect { st ->
+                    val previous = _billingState.value
+                    if (st.entitlementOwner != previous.entitlementOwner ||
+                        (st.hasAiFeatureAccess && !previous.hasAiFeatureAccess)) {
+                        // A plan prompt opened during verification must not cover newly confirmed access.
+                        dismissPaywall()
+                    }
                     _billingState.value = st
                 }
             }
@@ -5592,7 +5598,9 @@ class TuneMindViewModel : ViewModel() {
                     onBillingRestriction = { code, message ->
                         _forYouSyncError.value = message
                         if (!_billingState.value.aiOpenAccess && code == "PRO_TRIAL_REQUIRED") {
-                            openPaywall(message, focusTopUps = false)
+                            if (_billingState.value.hasActivePremiumAccess || !_billingState.value.entitlementConfirmed) {
+                                refreshBillingEntitlement(ctx)
+                            } else openPaywall(message, focusTopUps = false)
                         } else if (!_billingState.value.aiOpenAccess && code == "PRO_FAIR_USE_REACHED") {
                             openPaywall(message, focusTopUps = true)
                         }

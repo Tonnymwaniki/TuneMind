@@ -465,6 +465,8 @@ fun ProfileScreen(
 
                 val subscriptionSubtitle = when {
                     billingState.hasReviewerAccess -> "Ultra · Complimentary reviewer access"
+                    billingState.hasActiveTrial -> "7-day free trial · View usage"
+                    !billingState.entitlementConfirmed -> "Check your plan and usage"
                     billingState.hasActivePremiumAccess && billingState.tier == com.tunemind.app.billing.TuneMindTier.ULTRA ->
                         "TuneMind Ultra · View monthly usage & billing"
                     billingState.hasActivePremiumAccess ->

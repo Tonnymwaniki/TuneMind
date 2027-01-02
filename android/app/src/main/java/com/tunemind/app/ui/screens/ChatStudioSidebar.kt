@@ -513,8 +513,10 @@ internal fun ChatStudioSidebarDrawer(
             val displayAccount = accountLabel?.takeIf { it.isNotBlank() } ?: "TuneMind Listener"
             val initials = displayAccount.trim().take(1).uppercase()
             val tierLabel = when {
-                billingState.tier == TuneMindTier.ULTRA || billingState.reviewer != null -> "ULTRA"
-                billingState.tier == TuneMindTier.PRO -> "PRO"
+                !billingState.entitlementConfirmed -> "…"
+                billingState.hasActiveTrial -> "TRIAL"
+                billingState.hasReviewerAccess || (billingState.hasPaidAccess && billingState.tier == TuneMindTier.ULTRA) -> "ULTRA"
+                billingState.hasPaidAccess -> "PRO"
                 else -> "FREE"
             }
             Row(

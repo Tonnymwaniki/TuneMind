@@ -53,6 +53,8 @@ import com.tunemind.app.util.PermissionUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.tunemind.app.billing.AiEntry
+import com.tunemind.app.billing.aiEntry
 import kotlinx.coroutines.withContext
 
 /** Keep playback and saved pager state mounted while another screen owns the window. */
@@ -430,7 +432,8 @@ open class MainActivity : ComponentActivity() {
         val kidsModeEnabled by AgentSettingsStore.kidsModeEnabled.collectAsState()
         val tuneMindPlaylists by vm.tuneMindPlaylists.collectAsState()
         val playbackLaunchFeedback by vm.playbackLaunchFeedback.collectAsState()
-        val snapshot by vm.billingState.collectAsState()
+        val billingManager = remember(context) { com.tunemind.app.billing.TuneMindBillingManager.getInstance(context) }
+        val snapshot by billingManager.state.collectAsState()
         val billingState = if (snapshot.entitlementOwner.isNotEmpty() &&
             snapshot.entitlementOwner != authSession.userId) com.tunemind.app.billing.BillingUiState() else snapshot
         val reviewer = billingState.reviewer
@@ -461,14 +464,28 @@ open class MainActivity : ComponentActivity() {
         }
         val hasAiFeatureAccess = authSession.isSupabaseAuthenticated &&
             billingState.hasAiFeatureAccess && (billingState.aiOpenAccess || !premiumExpired || !billingState.paywallEnforced)
+        val accessDecision = billingState.aiEntry(authSession.userId)
+        var pendingChat by remember(authSession.userId) { mutableStateOf<String?>(null) }
         val requireAiFeatureAccess: () -> Boolean = {
             if (!authSession.isSupabaseAuthenticated) {
                 com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Sign in", "Sign in to use this feature.")
                 false
             } else {
-                val allowed = hasAiFeatureAccess && billingState.hasAiFeatureAccess
-                if (!allowed) vm.openPaywall()
-                allowed
+                when (billingManager.state.value.aiEntry(authSession.userId)) {
+                    AiEntry.ALLOW -> true
+                    AiEntry.UPGRADE -> { vm.openPaywall(); false }
+                    AiEntry.CHECK -> {
+                        vm.refreshBillingEntitlement(context)
+                        com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo(
+                            "Checking access", "Connect to the internet and try again in a moment.")
+                        false
+                    }
+                    AiEntry.UNAVAILABLE -> {
+                        com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo(
+                            "AI unavailable", "Please try again later.")
+                        false
+                    }
+                }
             }
         }
         val showPaywallSheet by vm.showPaywallSheet.collectAsState()
@@ -1168,11 +1185,12 @@ open class MainActivity : ComponentActivity() {
                     vm.reportPlaybackLaunchResult(result)
                 },
                 onProTrialRequired = { reason ->
-                    val openAccess = com.tunemind.app.billing.TuneMindBillingManager.getInstance(context).state.value.aiOpenAccess
-                    if (openAccess) {
-                        com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Chat unavailable", reason)
-                    } else {
+                    val access = billingManager.state.value
+                    if (access.aiEntry(access.entitlementOwner) == AiEntry.UPGRADE) {
                         vm.openPaywall(reason)
+                    } else {
+                        vm.refreshBillingEntitlement(context)
+                        com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo("Chat unavailable", reason)
                     }
                 }
             )
@@ -1370,6 +1388,34 @@ open class MainActivity : ComponentActivity() {
                     else com.tunemind.app.ui.screens.ListeningStudioTab.ACTIVITY
                 }
             }
+        }
+
+        // Wait for the authenticated check before acting on a cold-start Chat tap.
+        // Never open a microphone or replay a submitted request automatically.
+        val openChat: (String) -> Unit = { mode ->
+            if (authSession.isSupabaseAuthenticated && accessDecision == AiEntry.CHECK) {
+                pendingChat = mode
+            } else if (requireAiFeatureAccess()) {
+                if (mode == "lyrics") agentVoiceManager.selectChatMode("lyrics")
+                updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                showAgentCompanionScreen = true
+            }
+        }
+        LaunchedEffect(pendingChat, authSession.userId, authSession.isSupabaseAuthenticated) {
+            val mode = pendingChat ?: return@LaunchedEffect
+            val owner = authSession.userId
+            if (authSession.isSupabaseAuthenticated) {
+                val checked = billingManager.refreshEntitlementFromBackend()
+                if (checked.aiEntry(owner) == AiEntry.CHECK) {
+                    com.tunemind.app.ui.feedback.TuneMindFeedbackCenter.showInfo(
+                        "Couldn’t check access", "Check your connection and try again.")
+                } else if (requireAiFeatureAccess()) {
+                    if (mode == "lyrics") agentVoiceManager.selectChatMode("lyrics")
+                    updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
+                    showAgentCompanionScreen = true
+                }
+            }
+            pendingChat = null
         }
 
         LaunchedEffect(pendingOpenPricing) {
@@ -1797,10 +1843,12 @@ open class MainActivity : ComponentActivity() {
                                     vm.ensureTodayForYouLoaded()
                                 },
                                 hasProAccess = hasAiFeatureAccess,
+                                accessPending = accessDecision == AiEntry.CHECK,
                                 premiumAiEnabled = billingState.premiumAiEnabled,
                                 aiOpenAccess = billingState.aiOpenAccess,
                                 onOpenProUpgrade = { reason ->
-                                    if (billingState.aiOpenAccess) showProfileScreen = true
+                                    if (accessDecision == AiEntry.CHECK) vm.refreshBillingEntitlement(context)
+                                    else if (billingState.aiOpenAccess) showProfileScreen = true
                                     else vm.openPaywall(reason)
                                 },
                                 onSaveForYou = { rec, saved ->
@@ -1962,23 +2010,12 @@ open class MainActivity : ComponentActivity() {
                                 isRealtimeMicCapturing = realtimeState.isMicCapturing,
                                 activeToolStatus = if (realtimeState.isSessionActive) realtimeState.activeToolStatus else "",
                                 chatMessages = chatMessages,
-                                onOpenChatCompanion = {
-                                    if (requireAiFeatureAccess()) {
-                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
-                                        showAgentCompanionScreen = true
-                                    }
-                                }
+                                onOpenChatCompanion = { openChat("chat") }
                             )
                         }
                         2 -> {
                             RhythmDnaScreen(
-                                onOpenSongDetective = {
-                                    if (requireAiFeatureAccess()) {
-                                        agentVoiceManager.selectChatMode("lyrics")
-                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
-                                        showAgentCompanionScreen = true
-                                    }
-                                },
+                                onOpenSongDetective = { openChat("lyrics") },
                                 recentTracks = combinedRecentTracks,
                                 hearingInsights = hearingInsights,
                                 selectedTargetPlayer = selectedTargetPlayer,
@@ -2082,10 +2119,7 @@ open class MainActivity : ComponentActivity() {
                         onSelectPage = { targetPage ->
                             coroutineScope.launch {
                                 if (targetPage == 1 && pagerState.currentPage == 1) {
-                                    if (requireAiFeatureAccess()) {
-                                        updateAgentModeTab(com.tunemind.app.ui.screens.AgentModeTab.CHAT)
-                                        showAgentCompanionScreen = true
-                                    }
+                                    openChat("chat")
                                 } else {
                                     pagerState.animateScrollToPage(targetPage)
                                 }
@@ -2876,6 +2910,7 @@ open class MainActivity : ComponentActivity() {
 
                     if (baseVisible) com.tunemind.app.ui.components.NetworkConnectivityBanner(
                         onRetrySync = {
+                            vm.refreshBillingEntitlement(context)
                             vm.refreshCrossAppIntelligence()
                         }
                     )

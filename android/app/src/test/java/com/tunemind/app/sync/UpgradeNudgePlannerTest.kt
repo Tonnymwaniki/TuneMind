@@ -87,6 +87,7 @@ class UpgradeNudgePlannerTest {
     @Test
     fun `billing state computes near daily limit and active boost flags accurately`() {
         val nearCap = BillingUiState(
+            billingSource = "google_play",
             tier = TuneMindTier.PRO,
             hasProAccess = true,
             entitlementConfirmed = true,

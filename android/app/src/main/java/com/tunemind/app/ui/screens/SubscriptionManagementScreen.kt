@@ -84,7 +84,11 @@ fun SubscriptionManagementScreen(
     val isUltra = isSubscribed && billingState.tier == TuneMindTier.ULTRA
 
     val reviewing = billingState.hasReviewerAccess
+    val trial = billingState.hasActiveTrial
+    val awaitingAccess = signedIn && !billingState.entitlementConfirmed
     val planTitle = when {
+        awaitingAccess -> "Checking access"
+        trial -> "7-day free trial"
         reviewing -> "Ultra · Reviewer access"
         isUltra -> "TuneMind Ultra"
         isPro -> "TuneMind Pro"
@@ -122,7 +126,7 @@ fun SubscriptionManagementScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = "CURRENT PLAN",
                         color = theme.secondaryText,
@@ -160,7 +164,7 @@ fun SubscriptionManagementScreen(
                             )
                         }
                         Text(
-                            text = if (isSubscribed) "Active" else "Free",
+                            text = if (awaitingAccess) "Pending" else if (isSubscribed) "Active" else "Free",
                             color = if (isSubscribed) theme.primaryAccent else theme.secondaryText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -170,6 +174,8 @@ fun SubscriptionManagementScreen(
             }
 
             val planSubtext = when {
+                awaitingAccess -> "Connect to the internet to confirm your current plan."
+                trial -> "Your free trial ends on $formattedDate. It won’t renew automatically."
                 reviewing -> {
                     val ends = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
                         .format(Date(billingState.reviewer!!.expiresAtMs))
@@ -192,7 +198,7 @@ fun SubscriptionManagementScreen(
                 lineHeight = 19.sp
             )
 
-            if (!isSubscribed) {
+            if (!isSubscribed && !awaitingAccess) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Button(
                     onClick = onOpenPlans,
@@ -373,12 +379,14 @@ fun SubscriptionManagementScreen(
             )
 
             if (signedIn && (!reviewing || billingState.hasPaidAccess)) {
-                StudioHairlineDivider()
-                StudioDestinationRow(
-                    title = "Manage in Google Play",
-                    subtitle = "Payment method, renewal date, or cancellation",
-                    onClick = onManageInPlay
-                )
+                if (billingState.hasPaidAccess) {
+                    StudioHairlineDivider()
+                    StudioDestinationRow(
+                        title = "Manage in Google Play",
+                        subtitle = "Payment method, renewal date, or cancellation",
+                        onClick = onManageInPlay
+                    )
+                }
                 StudioHairlineDivider()
                 StudioDestinationRow(
                     title = "Restore purchases",
@@ -400,6 +408,8 @@ fun SubscriptionManagementScreen(
                                 try {
                                     val updated = onRefreshAccess()
                                     feedback = when {
+                                        !updated.entitlementConfirmed -> "Couldn’t verify access. Check your connection and try again."
+                                        updated.hasActiveTrial -> "Your 7-day free trial is active."
                                         updated.hasReviewerAccess -> "Complimentary Ultra reviewer access is active."
                                         updated.hasPaidAccess ->
                                             "${if (updated.tier == TuneMindTier.ULTRA) "TuneMind Ultra" else "TuneMind Pro"} verified and up to date."
