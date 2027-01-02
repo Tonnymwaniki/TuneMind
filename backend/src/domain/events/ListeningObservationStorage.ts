@@ -93,23 +93,36 @@ export class ListeningObservationStorage {
   }
 
   /** Keyset scan for internal consumers, never exposed as a cross-account API. */
-  async *scan(owner?: string, descending = false): AsyncGenerator<StoredEvent> {
+  async *scan(owner?: string, descending = false, maxRows?: number): AsyncGenerator<StoredEvent> {
     if (!this.usesSupabase()) {
       const events = this.file().listAll(owner);
-      yield* (descending ? events.reverse() : events);
+      const ordered = descending ? [...events].reverse() : events;
+      let yielded = 0;
+      for (const ev of ordered) {
+        yield ev;
+        yielded++;
+        if (maxRows !== undefined && yielded >= maxRows) return;
+      }
       return;
     }
     const db = adminDatabase();
     let cursor: number | undefined;
+    let yielded = 0;
     for (;;) {
-      let page = db.from(table).select(columns).order('sequence', { ascending: !descending }).limit(pageSize);
+      const remaining = maxRows !== undefined ? Math.min(pageSize, maxRows - yielded) : pageSize;
+      if (remaining <= 0) return;
+      let page = db.from(table).select(columns).order('sequence', { ascending: !descending }).limit(remaining);
       if (owner) page = page.eq('user_id', owner);
       if (cursor !== undefined) page = descending ? page.lt('sequence', cursor) : page.gt('sequence', cursor);
       const { data, error } = await page.abortSignal(AbortSignal.timeout(requestTimeoutMs));
       if (error) throw new Error(`Listening observation scan failed (${error.code || 'database error'})`);
       const rows = data as SequencedObservation[];
       if (!rows.length) return;
-      for (const row of rows) yield toStoredEvent(row);
+      for (const row of rows) {
+        yield toStoredEvent(row);
+        yielded++;
+        if (maxRows !== undefined && yielded >= maxRows) return;
+      }
       cursor = rows[rows.length - 1].sequence;
     }
   }

@@ -139,8 +139,11 @@ export class TelemetryReasoningPoller {
 
     this.isPolling = true;
     try {
+      // Bound scan to the most recent 400 observations (descending via PK/owner index) instead of
+      // scanning the entire 300MB+ listening_observations table on every 30-minute tick.
       const allEvents: StoredEvent[] = [];
-      for await (const event of this.store.scan(targetUserId)) allEvents.push(event);
+      for await (const event of this.store.scan(targetUserId, true, 400)) allEvents.push(event);
+      allEvents.reverse();
       this.lastPolledAt = new Date().toISOString();
 
       if (allEvents.length === 0) {

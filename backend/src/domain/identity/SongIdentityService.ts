@@ -118,6 +118,9 @@ export class SongIdentityService {
   private static platformIndex = new Map<string, RecordingPlatformIdentity>(); // `${platform}|${extId}`
   private static platformLinksByRecording = new Map<string, RecordingPlatformIdentity[]>();
   private static legacyAliasToRecordingId = new Map<string, string>();
+  private static persistedRecordingFp = new Map<string, string>();
+  private static persistedPlatformFp = new Map<string, string>();
+  private static readonly MAX_PERSIST_CACHE = 5_000;
   private static auditLog: IdentityMatchAuditEntry[] = [];
 
   static clearInMemoryStateForTests(): void {
@@ -485,6 +488,42 @@ export class SongIdentityService {
     }
   }
 
+  private static recordingFingerprint(rec: RecordingIdentity): string {
+    return [
+      rec.canonicalTitle,
+      rec.primaryArtistName,
+      rec.albumName || '',
+      rec.durationMs,
+      rec.artworkReference || '',
+      rec.recordingVersion,
+      rec.versionQualifier,
+      rec.isrc || '',
+      rec.identityConfidence,
+      rec.identityStatus
+    ].join('|');
+  }
+
+  private static platformFingerprint(p: RecordingPlatformIdentity): string {
+    return [
+      p.recordingId,
+      p.platform,
+      p.externalTrackId || '',
+      p.externalAlbumId || '',
+      p.externalArtistId || '',
+      p.matchingMethod,
+      p.matchingConfidence,
+      p.verificationStatus
+    ].join('|');
+  }
+
+  private static putBounded(map: Map<string, string>, key: string, val: string): void {
+    if (map.size >= this.MAX_PERSIST_CACHE && !map.has(key)) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(key, val);
+  }
+
   private static async persistToSupabase(
     rec: RecordingIdentity,
     platformLink: RecordingPlatformIdentity | null,
@@ -493,43 +532,52 @@ export class SongIdentityService {
     const admin = getSupabaseAdminClient();
     if (!admin) return;
     try {
-      await admin.from('recording_identities').upsert({
-        recording_id: rec.recordingId,
-        canonical_title: rec.canonicalTitle,
-        primary_artist_id: rec.primaryArtistId,
-        primary_artist_name: rec.primaryArtistName,
-        album_id: rec.albumId,
-        album_name: rec.albumName,
-        duration_ms: rec.durationMs,
-        artwork_reference: rec.artworkReference,
-        recording_version: rec.recordingVersion,
-        version_qualifier: rec.versionQualifier,
-        version_aware_key: rec.versionAwareKey,
-        isrc: rec.isrc,
-        identity_confidence: rec.identityConfidence,
-        identity_status: rec.identityStatus,
-        schema_version: rec.schemaVersion,
-        updated_at: rec.updatedAt
-      }, { onConflict: 'recording_id' });
-
-      if (platformLink) {
-        await admin.from('recording_platform_identities').upsert({
-          platform_identity_id: platformLink.platformIdentityId,
-          recording_id: platformLink.recordingId,
-          platform: platformLink.platform,
-          external_track_id: platformLink.externalTrackId,
-          external_album_id: platformLink.externalAlbumId,
-          external_artist_id: platformLink.externalArtistId,
-          source_metadata: platformLink.sourceMetadata,
-          matching_method: platformLink.matchingMethod,
-          matching_confidence: platformLink.matchingConfidence,
-          verification_status: platformLink.verificationStatus,
-          first_observed_at: platformLink.firstObservedAt,
-          last_observed_at: platformLink.lastObservedAt
-        }, { onConflict: 'platform_identity_id' });
+      const recFp = this.recordingFingerprint(rec);
+      if (this.persistedRecordingFp.get(rec.recordingId) !== recFp) {
+        this.putBounded(this.persistedRecordingFp, rec.recordingId, recFp);
+        await admin.from('recording_identities').upsert({
+          recording_id: rec.recordingId,
+          canonical_title: rec.canonicalTitle,
+          primary_artist_id: rec.primaryArtistId,
+          primary_artist_name: rec.primaryArtistName,
+          album_id: rec.albumId,
+          album_name: rec.albumName,
+          duration_ms: rec.durationMs,
+          artwork_reference: rec.artworkReference,
+          recording_version: rec.recordingVersion,
+          version_qualifier: rec.versionQualifier,
+          version_aware_key: rec.versionAwareKey,
+          isrc: rec.isrc,
+          identity_confidence: rec.identityConfidence,
+          identity_status: rec.identityStatus,
+          schema_version: rec.schemaVersion,
+          updated_at: rec.updatedAt
+        }, { onConflict: 'recording_id', ignoreDuplicates: true });
       }
 
-      if (audit.decision !== 'matched_existing') {
+      if (platformLink) {
+        const platFp = this.platformFingerprint(platformLink);
+        if (this.persistedPlatformFp.get(platformLink.platformIdentityId) !== platFp) {
+          this.putBounded(this.persistedPlatformFp, platformLink.platformIdentityId, platFp);
+          await admin.from('recording_platform_identities').upsert({
+            platform_identity_id: platformLink.platformIdentityId,
+            recording_id: platformLink.recordingId,
+            platform: platformLink.platform,
+            external_track_id: platformLink.externalTrackId,
+            external_album_id: platformLink.externalAlbumId,
+            external_artist_id: platformLink.externalArtistId,
+            source_metadata: platformLink.sourceMetadata,
+            matching_method: platformLink.matchingMethod,
+            matching_confidence: platformLink.matchingConfidence,
+            verification_status: platformLink.verificationStatus,
+            first_observed_at: platformLink.firstObservedAt,
+            last_observed_at: platformLink.lastObservedAt
+          }, { onConflict: 'platform_identity_id', ignoreDuplicates: true });
+        }
+      }
+
+      // Only log genuinely interesting disambiguation conflicts — never flood audit_log on routine syncs/restarts.
+      if (audit.decision === 'kept_separate_version' || audit.decision === 'kept_separate_ambiguous') {
         await admin.from('identity_match_audit_log').insert({
           recording_id: audit.recordingId,
           candidate_title: audit.candidateTitle,

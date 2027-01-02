@@ -184,6 +184,28 @@ function derivePlaylistOrigin(playlist: IncomingPlaylist): string {
 }
 
 export class TrackCardStore {
+  private static seenPlayEventIds = new Set<string>();
+  private static lastPlaylistSignatureByUser = new Map<string, string>();
+  private static readonly MAX_SEEN_PLAY_EVENTS = 15_000;
+  private static readonly MAX_PLAYLIST_SIG_USERS = 1_000;
+
+  private static rememberPlayEventId(eventId: string): void {
+    if (!eventId) return;
+    if (this.seenPlayEventIds.size >= this.MAX_SEEN_PLAY_EVENTS && !this.seenPlayEventIds.has(eventId)) {
+      const oldest = this.seenPlayEventIds.values().next().value;
+      if (oldest !== undefined) this.seenPlayEventIds.delete(oldest);
+    }
+    this.seenPlayEventIds.add(eventId);
+  }
+
+  private static rememberPlaylistSignature(userId: string, signature: string): void {
+    if (this.lastPlaylistSignatureByUser.size >= this.MAX_PLAYLIST_SIG_USERS && !this.lastPlaylistSignatureByUser.has(userId)) {
+      const oldest = this.lastPlaylistSignatureByUser.keys().next().value;
+      if (oldest !== undefined) this.lastPlaylistSignatureByUser.delete(oldest);
+    }
+    this.lastPlaylistSignatureByUser.set(userId, signature);
+  }
+
   static async syncSnapshot(userId: string, payload: TrackCardSyncPayload): Promise<TrackCardSyncResult> {
     const cleanUserId = String(userId || '').trim();
     const incomingCards = Array.isArray(payload.track_cards) ? payload.track_cards.filter(Boolean) : [];
@@ -252,7 +274,7 @@ export class TrackCardStore {
       const existingByKey = new Map<string, any>();
       const { data: existingRows, error: fetchErr } = await adminClient
         .from('track_cards')
-        .select('id, canonical_track_key, track_id, title, artist, album, genre, duration_ms, spotify_uri, ytm_video_id, album_art_url, preview_url, primary_source_package, source_packages, verified_play_count, total_listened_ms, first_played_at, last_played_at, is_liked, is_in_vault')
+        .select('id, recording_id, recording_version, canonical_track_key, track_id, title, artist, album, genre, duration_ms, spotify_uri, ytm_video_id, album_art_url, preview_url, primary_source_package, source_packages, verified_play_count, total_listened_ms, first_played_at, last_played_at, is_liked, is_in_vault')
         .eq('user_id', cleanUserId);
 
       if (fetchErr) {
@@ -326,6 +348,26 @@ export class TrackCardStore {
           row.total_listened_ms = Number(ex.total_listened_ms || 0);
           row.first_played_at = ex.first_played_at || toIsoOrNull(card.first_played_at_ms);
           row.last_played_at = ex.last_played_at || toIsoOrNull(card.last_played_at_ms);
+
+          // Skip redundant Postgres UPDATE when none of the stored track_card columns changed
+          const existingPkgsSorted = Array.isArray(ex.source_packages) ? [...ex.source_packages].sort().join(',') : '';
+          const nextPkgsSorted = [...mergedPkgs].sort().join(',');
+          const unchanged =
+            String(ex.title || '') === row.title &&
+            String(ex.artist || '') === row.artist &&
+            String(ex.album || '') === row.album &&
+            String(ex.genre || '') === row.genre &&
+            Number(ex.duration_ms || 0) === row.duration_ms &&
+            (ex.spotify_uri || null) === row.spotify_uri &&
+            (ex.ytm_video_id || null) === row.ytm_video_id &&
+            (ex.album_art_url || null) === row.album_art_url &&
+            (ex.preview_url || null) === row.preview_url &&
+            String(ex.primary_source_package || '') === row.primary_source_package &&
+            existingPkgsSorted === nextPkgsSorted &&
+            Boolean(ex.is_liked) === row.is_liked &&
+            Boolean(ex.is_in_vault) === row.is_in_vault &&
+            (!ex.recording_id || String(ex.recording_id) === String(row.recording_id));
+          if (unchanged) continue;
         } else {
           row.verified_play_count = 0;
           row.total_listened_ms = 0;
@@ -393,17 +435,8 @@ export class TrackCardStore {
           artist: ev.artist,
           album: ev.album
         }).recordingId;
-        if (ev.source_package && (ev.title || key)) {
-          void SongIdentityService.resolveOrRegister({
-            recordingId: recId,
-            trackId: ev.track_id,
-            title: ev.title || key.split('|')[0],
-            artist: ev.artist || key.split('|')[1],
-            album: ev.album,
-            durationMs: ev.track_duration_ms,
-            sourcePackage: ev.source_package
-          });
-        }
+
+        if (this.seenPlayEventIds.has(eventId)) continue;
 
         const playedAtIso = toIsoOrNull(ev.played_at_ms) || nowIso;
         eventRows.push({
@@ -441,6 +474,9 @@ export class TrackCardStore {
             console.warn('[TrackCardStore] track_play_events insert notice:', evErr.message);
           } else {
             insertedPlayEvents += chunk.length;
+            for (const row of chunk) {
+              this.rememberPlayEventId(String(row.play_event_id));
+            }
           }
         }
       }
@@ -467,7 +503,23 @@ export class TrackCardStore {
             updated_at: toIsoOrNull(pl.updated_at_ms) || nowIso
           }));
 
-        if (playlistRows.length > 0) {
+        const playlistSignature = JSON.stringify({
+          p: playlistRows.map((r) => [r.id, r.name, r.description, r.mood_or_audience, r.cover_image_url]),
+          i: rawPlaylists.map((pl) => [
+            String(pl.id || '').trim(),
+            Array.isArray(pl.items)
+              ? pl.items.map((it, idx) => [
+                  String(it.entry_id || `${pl.id}::${idx}`).trim(),
+                  sanitizeKey(it.canonical_track_key),
+                  Number.isFinite(it.position_index) ? Number(it.position_index) : idx
+                ])
+              : []
+          ])
+        });
+
+        const skipUnchangedPlaylists = this.lastPlaylistSignatureByUser.get(cleanUserId) === playlistSignature;
+
+        if (!skipUnchangedPlaylists && playlistRows.length > 0) {
           const { error: plErr } = await adminClient
             .from('user_playlists')
             .upsert(playlistRows, { onConflict: 'id' });
@@ -478,47 +530,50 @@ export class TrackCardStore {
           }
         }
 
-        // Batched replace of playlist items (eliminates N+1 per-playlist DB round-trips)
+        // Batched replace of playlist items ONLY when playlists actually changed (eliminates delete+insert Disk IO churn)
         const playlistIdsToReplace: string[] = [];
         const allItemRows: any[] = [];
-        for (const pl of rawPlaylists) {
-          const pid = String(pl.id || '').trim();
-          if (!pid || !Array.isArray(pl.items)) continue;
-          playlistIdsToReplace.push(pid);
+        if (!skipUnchangedPlaylists) {
+          for (const pl of rawPlaylists) {
+            const pid = String(pl.id || '').trim();
+            if (!pid || !Array.isArray(pl.items)) continue;
+            playlistIdsToReplace.push(pid);
 
-          for (let idx = 0; idx < pl.items.length; idx++) {
-            const item = pl.items[idx];
-            const cardId = cardIdByKey.get(sanitizeKey(item.canonical_track_key));
-            const entryId = String(item.entry_id || `${pid}::${idx}`).trim();
-            if (!cardId || !entryId) continue;
-            allItemRows.push({
-              entry_id: entryId,
-              playlist_id: pid,
-              track_card_id: cardId,
-              position_index: Number.isFinite(item.position_index) ? Number(item.position_index) : idx,
-              source_player: String(item.source_player || 'unknown_player').trim(),
-              added_by: String(item.added_by || 'USER').trim().toUpperCase(),
-              added_at: toIsoOrNull(item.added_at_ms) || nowIso
-            });
-          }
-        }
-
-        if (playlistIdsToReplace.length > 0) {
-          await adminClient.from('user_playlist_items').delete().in('playlist_id', playlistIdsToReplace);
-        }
-
-        if (allItemRows.length > 0) {
-          for (let i = 0; i < allItemRows.length; i += 200) {
-            const chunk = allItemRows.slice(i, i + 200);
-            const { error: itemErr } = await adminClient
-              .from('user_playlist_items')
-              .upsert(chunk, { onConflict: 'entry_id' });
-            if (itemErr) {
-              console.warn('[TrackCardStore] user_playlist_items upsert notice:', itemErr.message);
-            } else {
-              upsertedPlaylistItems += chunk.length;
+            for (let idx = 0; idx < pl.items.length; idx++) {
+              const item = pl.items[idx];
+              const cardId = cardIdByKey.get(sanitizeKey(item.canonical_track_key));
+              const entryId = String(item.entry_id || `${pid}::${idx}`).trim();
+              if (!cardId || !entryId) continue;
+              allItemRows.push({
+                entry_id: entryId,
+                playlist_id: pid,
+                track_card_id: cardId,
+                position_index: Number.isFinite(item.position_index) ? Number(item.position_index) : idx,
+                source_player: String(item.source_player || 'unknown_player').trim(),
+                added_by: String(item.added_by || 'USER').trim().toUpperCase(),
+                added_at: toIsoOrNull(item.added_at_ms) || nowIso
+              });
             }
           }
+
+          if (playlistIdsToReplace.length > 0) {
+            await adminClient.from('user_playlist_items').delete().in('playlist_id', playlistIdsToReplace);
+          }
+
+          if (allItemRows.length > 0) {
+            for (let i = 0; i < allItemRows.length; i += 200) {
+              const chunk = allItemRows.slice(i, i + 200);
+              const { error: itemErr } = await adminClient
+                .from('user_playlist_items')
+                .upsert(chunk, { onConflict: 'entry_id' });
+              if (itemErr) {
+                console.warn('[TrackCardStore] user_playlist_items upsert notice:', itemErr.message);
+              } else {
+                upsertedPlaylistItems += chunk.length;
+              }
+            }
+          }
+          this.rememberPlaylistSignature(cleanUserId, playlistSignature);
         }
       }
 
